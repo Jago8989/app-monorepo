@@ -53,11 +53,14 @@ const settings: IVaultSettings = {
     },
   },
 
+  customRpcEnabled: true,
+
   minTransferAmount: '0.001',
 
   withMemo: true,
   memoMaxLength: 10,
   numericOnlyMemo: true,
+  supportMemoValidation: true,
 
   cannotSendToSelf: true,
   hasFrozenBalance: true,

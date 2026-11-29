@@ -30,9 +30,8 @@ const DotMapInputDemo = () => {
 
 const DotMapGallery = () => (
   <Layout
-    description=""
-    suggestions={[]}
-    boundaryConditions={[]}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="DotMap"
     elements={[
       {
         title: '12 words',

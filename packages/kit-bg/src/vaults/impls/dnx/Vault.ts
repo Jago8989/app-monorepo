@@ -2,17 +2,20 @@
 import BigNumber from 'bignumber.js';
 import { isEmpty } from 'lodash';
 
+import { EOutputsTypeForCoinSelect } from '@onekeyhq/core/src/chains/btc/types';
 import type {
   IEncodedTxDnx,
   IUnspentOutput,
 } from '@onekeyhq/core/src/chains/dnx/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
-import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import type { ISignedTxPro, IUnsignedTxPro } from '@onekeyhq/core/src/types';
 import { coinSelect } from '@onekeyhq/core/src/utils/coinSelectUtils';
 import {
   InsufficientBalance,
   NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
+  TooManyTransactionInputs,
 } from '@onekeyhq/shared/src/errors';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
@@ -26,6 +29,10 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
 import type { IOnChainHistoryTx } from '@onekeyhq/shared/types/history';
 import type { IFetchTokenDetailItem } from '@onekeyhq/shared/types/token';
 import {
@@ -47,10 +54,12 @@ import { KeyringHardware } from './KeyringHardware';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { ClientDnx } from './sdkDnx/ClientDnx';
 
 import type { IDBUtxoAccount, IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -63,6 +72,11 @@ import type {
 } from '../../types';
 
 const DEFAULT_TX_FEE = 1_000_000;
+
+// Classic-family firmware statically allocates ring-signature buffers for at
+// most 10 inputs (MAX_INPUTS_COUNT in legacy/firmware/dynex.h) and rejects
+// DnxSignTx with more inputs after PIN entry ("Invalid number of inputs").
+const MAX_TX_INPUTS_COUNT = 10;
 
 export default class Vault extends VaultBase {
   override coreApi = coreChainApi.dynex.hd;
@@ -114,11 +128,13 @@ export default class Vault extends VaultBase {
     const { tokenInfo } = transferInfo;
 
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
 
     if (!tokenInfo) {
-      throw new Error(
+      throw new OneKeyLocalError(
         'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
       );
     }
@@ -214,10 +230,12 @@ export default class Vault extends VaultBase {
       address: '',
       path: '',
       ...output,
+      amount: new BigNumber(output.amount).toFixed(),
     }));
 
     const outputsForCoinSelect = [
       {
+        type: EOutputsTypeForCoinSelect.Payment,
         address: '',
         value: finalAmount.plus(fee).toNumber(),
       },
@@ -228,6 +246,17 @@ export default class Vault extends VaultBase {
       outputsForCoinSelect,
       feeRate: '0',
     });
+
+    // Fail fast before the device-side check so the user gets an actionable
+    // message instead of a raw firmware error after entering the PIN.
+    if ((inputsFromCoinSelect?.length ?? 0) > MAX_TX_INPUTS_COUNT) {
+      throw new TooManyTransactionInputs({
+        info: {
+          number: inputsFromCoinSelect?.length ?? 0,
+          max: MAX_TX_INPUTS_COUNT,
+        },
+      });
+    }
 
     return {
       finalAmount: finalAmount.toFixed(),
@@ -500,5 +529,39 @@ export default class Vault extends VaultBase {
     }
 
     return hasLocalTxOutInPending;
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const start = performance.now();
+    const client = new ClientDnx({ url: params.rpcUrl });
+    const bestBlockNumber = await client.getBlockCount();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const client = new ClientDnx({ url: rpcUrl });
+    await client.broadcastTransaction({
+      rawTx: signedTx.rawTx,
+    });
+    console.log('broadcastTransaction END:', {
+      txid: signedTx.txid,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: signedTx.txid,
+    };
   }
 }

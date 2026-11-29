@@ -1,7 +1,5 @@
 import { memo, useCallback, useMemo } from 'react';
 
-import { RefreshControl, useWindowDimensions } from 'react-native';
-
 import type { IPageNavigationProp } from '@onekeyhq/components';
 import {
   Icon,
@@ -10,19 +8,15 @@ import {
   Page,
   ScrollView,
   SizableText,
-  Skeleton,
   Stack,
-  Tab,
   XStack,
 } from '@onekeyhq/components';
-import { getTokens } from '@onekeyhq/components/src/hooks';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type { ITabHomeParamList } from '@onekeyhq/shared/src/routes';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 
 import { AccountSelectorProviderMirror } from '../../../components/AccountSelector';
 import useAppNavigation from '../../../hooks/useAppNavigation';
-import { useAccountSelectorActions } from '../../../states/jotai/contexts/accountSelector';
+import { useAccountSelectorActions } from '../../../states/jotai/contexts/accountSelector/actions';
 
 import HeaderView from './HeaderView';
 
@@ -66,15 +60,10 @@ const ListRoute = () => (
 );
 
 function HomePage() {
-  const screenWidth = useWindowDimensions().width;
-  const sideBarWidth = getTokens().size.sideBarWidth.val;
   const actions = useAccountSelectorActions();
 
-  const onRefresh = useCallback(() => {
-    // tabsViewRef?.current?.setRefreshing(true);
-  }, []);
-
-  const data = useMemo(
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const _data = useMemo(
     () => [
       {
         title: 'Label',
@@ -96,7 +85,8 @@ function HomePage() {
     [],
   );
 
-  const renderHeaderView = useCallback(() => <HeaderView />, []);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const _renderHeaderView = useCallback(() => <HeaderView />, []);
 
   const navigation = useAppNavigation<IPageNavigationProp<ITabHomeParamList>>();
 
@@ -129,12 +119,11 @@ function HomePage() {
               onPress={navigateAccountManagerStacks}
               maxWidth="$40"
             >
-              <Image size="$6" borderRadius="$1">
-                <Image.Source src="https://placehold.co/120x120?text=A" />
-                <Image.Fallback>
-                  <Skeleton w="$6" h="$6" />
-                </Image.Fallback>
-              </Image>
+              <Image
+                size="$6"
+                borderRadius="$1"
+                source={{ uri: 'https://placehold.co/120x120?text=A' }}
+              />
               <SizableText
                 flex={1}
                 size="$bodyMdMedium"
@@ -153,7 +142,7 @@ function HomePage() {
           )}
         />
         <Page.Body alignItems="center">
-          <Tab
+          {/* <Tab
             data={data}
             ListHeaderComponent={<>{renderHeaderView()}</>}
             initialScrollIndex={3}
@@ -167,18 +156,11 @@ function HomePage() {
               <RefreshControl refreshing={false} onRefresh={onRefresh} />
             }
             showsVerticalScrollIndicator={false}
-          />
+          /> */}
         </Page.Body>
       </Page>
     ),
-    [
-      data,
-      renderHeaderView,
-      screenWidth,
-      sideBarWidth,
-      onRefresh,
-      navigateAccountManagerStacks,
-    ],
+    [navigateAccountManagerStacks],
   );
 }
 

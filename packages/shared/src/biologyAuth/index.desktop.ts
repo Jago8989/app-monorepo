@@ -1,24 +1,26 @@
 import { AuthenticationType } from 'expo-local-authentication';
 
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { BIOLOGY_AUTH_CANCEL_ERROR } from '@onekeyhq/shared/types/password';
 
 import { ETranslations } from '../locale';
 import {
   getDefaultLocale,
   getLocaleMessages,
 } from '../locale/getDefaultLocale';
+import { defaultLogger } from '../logger/logger';
 import { memoizee } from '../utils/cacheUtils';
 
 import type { IBiologyAuth } from './types';
-import type { LocalAuthenticationResult } from 'expo-local-authentication';
+import type {
+  LocalAuthenticationError,
+  LocalAuthenticationResult,
+} from 'expo-local-authentication';
 
 const isSupportBiologyAuthFn = () =>
-  new Promise<boolean>((resolve) => {
-    const result = platformEnv.isE2E
-      ? false
-      : window?.desktopApi?.canPromptTouchID();
-    resolve(!!result);
-  });
+  platformEnv.isE2E
+    ? Promise.resolve(false)
+    : globalThis?.desktopApiProxy?.security?.canPromptTouchID();
 
 export const isSupportBiologyAuth = memoizee(isSupportBiologyAuthFn, {
   promise: true,
@@ -37,8 +39,9 @@ export const biologyAuthenticate: () => Promise<LocalAuthenticationResult> =
     if (!supported) {
       return {
         success: false,
-        error: 'biologyAuthenticate no supported',
-      };
+        error:
+          'biologyAuthenticate no supported' as unknown as LocalAuthenticationError,
+      } as LocalAuthenticationResult;
     }
 
     try {
@@ -46,20 +49,46 @@ export const biologyAuthenticate: () => Promise<LocalAuthenticationResult> =
       //  so it needs the corresponding text in the system default language.
       const locale = getDefaultLocale();
       const messages = await getLocaleMessages(locale);
-      const result = await window?.desktopApi?.promptTouchID(
+      const result = await globalThis?.desktopApiProxy?.security?.promptTouchID(
         messages[ETranslations.global_unlock],
       );
-      return result.success
-        ? { success: true }
-        : {
+      if (result.success) {
+        return {
+          success: true,
+        } as LocalAuthenticationResult;
+      }
+      if (result.isSupport) {
+        if (platformEnv.isDesktopMac) {
+          // Electron rejects with the OS-language LAError description only, so
+          // a dismissal can't be told apart from a rare system failure. The
+          // system sheet handles failed matches and the password fallback
+          // itself, so treat both as a dismissal and keep the description in
+          // the logs.
+          defaultLogger.setting.page.biologyAuthDebug('touchId:rejected', {
+            reason: result.error,
+          });
+          return {
             success: false,
-            error: result.error || 'biologyAuthenticate failed',
+            error: BIOLOGY_AUTH_CANCEL_ERROR,
           };
-    } catch (e: any) {
+        }
+        return {
+          success: false,
+          error: (result.error ||
+            'biologyAuthenticate failed') as unknown as LocalAuthenticationError,
+          warning: result.error,
+        };
+      }
       return {
         success: false,
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-        error: e?.message || 'biologyAuthenticate failed',
+        error: 'not_available',
+      };
+    } catch (e: unknown) {
+      const authError = e as { message: string };
+      return {
+        success: false,
+        error: (authError?.message ||
+          'biologyAuthenticate failed') as unknown as LocalAuthenticationError,
       };
     }
   };

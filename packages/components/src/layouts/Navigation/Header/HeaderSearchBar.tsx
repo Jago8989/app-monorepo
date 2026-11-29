@@ -1,15 +1,19 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 
-import { useMedia } from 'tamagui';
+import { useMedia } from '@onekeyhq/components/src/hooks/useStyle';
 
+import { XStack } from '../../../primitives';
 import { SearchBar } from '../../SearchBar';
 
+import type { IInputAddOnProps } from '../../../forms/Input/InputAddOnItem';
 import type {
+  BlurEvent,
+  FocusEvent,
   NativeSyntheticEvent,
   TargetedEvent,
-  TextInputFocusEventData,
-  TextInputSubmitEditingEventData,
+  TextInputSubmitEditingEvent,
 } from 'react-native';
+import type { SearchBarTextEventData } from 'react-native-screens';
 
 type IHeaderSearchBarProps = {
   height?: string;
@@ -24,7 +28,7 @@ type IHeaderSearchBarProps = {
   /**
    * A callback that gets called when the text changes. It receives the current text value of the search bar.
    */
-  onChangeText?: (e: NativeSyntheticEvent<TextInputFocusEventData>) => void;
+  onChangeText?: (e: NativeSyntheticEvent<SearchBarTextEventData>) => void;
   /**
    * A callback that gets called when search bar has received focus
    */
@@ -33,7 +37,7 @@ type IHeaderSearchBarProps = {
    * A callback that gets called when the search button is pressed. It receives the current text value of the search bar.
    */
   onSearchButtonPress?: (
-    e: NativeSyntheticEvent<TextInputFocusEventData>,
+    e: NativeSyntheticEvent<SearchBarTextEventData>,
   ) => void;
   /**
    * Text displayed when search field is empty
@@ -43,6 +47,9 @@ type IHeaderSearchBarProps = {
    * Test ID for e2e testing purposes.For different search bars.
    */
   testID?: string;
+
+  addOns?: IInputAddOnProps[];
+  searchBarInputValue?: string;
 };
 
 function HeaderSearchBar({
@@ -54,6 +61,8 @@ function HeaderSearchBar({
   onChangeText,
   onSearchButtonPress,
   placeholder,
+  addOns,
+  searchBarInputValue,
 }: IHeaderSearchBarProps) {
   const media = useMedia();
 
@@ -63,58 +72,66 @@ function HeaderSearchBar({
         nativeEvent: {
           text: value,
         },
-      } as NativeSyntheticEvent<TextInputFocusEventData>);
+      } as NativeSyntheticEvent<SearchBarTextEventData>);
     },
     [onChangeText],
   );
 
   const onBlurCallback = useCallback(
-    (e: NativeSyntheticEvent<TextInputFocusEventData>) => {
+    (e: BlurEvent) => {
       onBlur?.(e);
     },
     [onBlur],
   );
 
   const onFocusCallback = useCallback(
-    (e: NativeSyntheticEvent<TextInputFocusEventData>) => {
+    (e: FocusEvent) => {
       onFocus?.(e); // Stub event object
     },
     [onFocus],
   );
 
   const onSubmitEditingCallback = useCallback(
-    (e: NativeSyntheticEvent<TextInputSubmitEditingEventData>) => {
-      onSearchButtonPress?.(e as NativeSyntheticEvent<TextInputFocusEventData>);
+    (e: TextInputSubmitEditingEvent) => {
+      onSearchButtonPress?.(e as NativeSyntheticEvent<SearchBarTextEventData>);
     },
     [onSearchButtonPress],
   );
 
+  const searchBarContainerProps = useMemo(
+    () => ({
+      alignSelf: 'stretch' as const,
+      mb: '$4' as const,
+      $gtMd: {
+        ...(!isModalScreen && {
+          width: '$52' as const,
+          alignSelf: 'auto' as const,
+          mb: '$0' as const,
+        }),
+      },
+    }),
+    [isModalScreen],
+  );
+
   return (
-    <SearchBar
-      containerProps={{
-        alignSelf: 'stretch',
-        mb: '$4',
-        mx: '$5',
-        $gtMd: {
-          ...(!isModalScreen && {
-            width: '$52',
-            alignSelf: 'auto',
-            mb: '$0',
-          }),
-        },
-      }}
-      {...(media.gtMd &&
-        !isModalScreen && {
-          size: 'small',
-        })}
-      autoFocus={autoFocus}
-      onBlur={onBlurCallback}
-      onFocus={onFocusCallback}
-      onSearchTextChange={onSearchTextChange}
-      onChangeText={handleChangeCallback}
-      onSubmitEditing={onSubmitEditingCallback}
-      placeholder={placeholder}
-    />
+    <XStack px="$5" w="100%">
+      <SearchBar
+        containerProps={searchBarContainerProps}
+        {...(media.gtMd &&
+          !isModalScreen && {
+            size: 'small',
+          })}
+        autoFocus={autoFocus}
+        onBlur={onBlurCallback}
+        onFocus={onFocusCallback}
+        onSearchTextChange={onSearchTextChange}
+        onChangeText={handleChangeCallback}
+        onSubmitEditing={onSubmitEditingCallback}
+        placeholder={placeholder}
+        addOns={addOns}
+        value={searchBarInputValue}
+      />
+    </XStack>
   );
 }
 

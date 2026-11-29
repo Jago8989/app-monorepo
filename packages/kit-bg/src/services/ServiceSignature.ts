@@ -8,7 +8,6 @@ import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import uriUtils from '@onekeyhq/shared/src/utils/uriUtils';
 import type { IDappSourceInfo } from '@onekeyhq/shared/types';
-import { ETransactionType } from '@onekeyhq/shared/types/signatureRecord';
 import type {
   IBaseSignedMessageContentType,
   IConnectedSite,
@@ -18,6 +17,7 @@ import type {
   ISignedMessage,
   ISignedTransaction,
 } from '@onekeyhq/shared/types/signatureRecord';
+import { ETransactionType } from '@onekeyhq/shared/types/signatureRecord';
 import type { ISendTxOnSuccessData } from '@onekeyhq/shared/types/tx';
 import { EDecodedTxActionType } from '@onekeyhq/shared/types/tx';
 
@@ -85,7 +85,7 @@ class ServiceSignature extends ServiceBase {
           }
           return match;
         })
-        .sort((a, b) => b.createdAt - a.createdAt);
+        .toSorted((a, b) => b.createdAt - a.createdAt);
     }
     return items;
   }
@@ -147,7 +147,7 @@ class ServiceSignature extends ServiceBase {
           }
           return match;
         })
-        .sort((a, b) => b.createdAt - a.createdAt);
+        .toSorted((a, b) => b.createdAt - a.createdAt);
     }
     return items;
   }
@@ -188,6 +188,34 @@ class ServiceSignature extends ServiceBase {
       });
       console.error(errMsg);
     }
+  }
+
+  @backgroundMethod()
+  public async getFirstConnectedSites() {
+    const { records } = await localDb.getAllRecords({
+      name: ELocalDBStoreNames.ConnectedSite,
+    });
+    return records?.[0];
+  }
+
+  @backgroundMethod()
+  public async getAllConnectedSites(query?: {
+    limit?: number;
+    offset?: number;
+  }) {
+    const { records } = await localDb.getAllRecords({
+      name: ELocalDBStoreNames.ConnectedSite,
+      limit: query?.limit,
+      offset: query?.offset,
+    });
+    return records;
+  }
+
+  @backgroundMethod()
+  public async getAllConnectedSitesCount() {
+    return localDb.getRecordsCount({
+      name: ELocalDBStoreNames.ConnectedSite,
+    });
   }
 
   @backgroundMethod()
@@ -236,7 +264,7 @@ class ServiceSignature extends ServiceBase {
           }
           return match;
         })
-        .sort((a, b) => b.createdAt - a.createdAt);
+        .toSorted((a, b) => b.createdAt - a.createdAt);
     }
     return items;
   }
@@ -303,6 +331,23 @@ class ServiceSignature extends ServiceBase {
           label: stakingInfo.label,
           send: stakingInfo.send,
           receive: stakingInfo.receive,
+        },
+      });
+      return;
+    }
+    const hasPrivateMetadata = Boolean(
+      (signedTx.encodedTx as { privacy?: unknown } | undefined)?.privacy ||
+      (decodedTx.extraInfo as { privacy?: unknown } | undefined)?.privacy,
+    );
+    if (hasPrivateMetadata) {
+      // Do not archive clear token, amount, or recipient for private transactions.
+      await this.addSignedTransaction({
+        networkId,
+        address,
+        title,
+        hash: signedTx.txid,
+        data: {
+          type: ETransactionType.CONTRACT_INTERACTION,
         },
       });
       return;

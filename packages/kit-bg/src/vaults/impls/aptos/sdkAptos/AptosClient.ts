@@ -1,17 +1,23 @@
-import {
-  AptosClient as BaseAptosClient,
-  Network,
-  NetworkToNodeAPI,
-} from 'aptos';
+import { Aptos, AptosConfig, Network } from '@aptos-labs/ts-sdk';
 
 import type { IBackgroundApi } from '@onekeyhq/kit-bg/src/apis/IBackgroundApi';
+import { InvalidAccount, OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 
-import type { MaybeHexString, PaginationArgs, Types } from 'aptos';
+import type {
+  AccountAddressInput,
+  LedgerVersionArg,
+  MoveModuleBytecode,
+  MoveResource,
+  PaginationArgs,
+  TransactionResponse,
+} from '@aptos-labs/ts-sdk';
 
-export class AptosClient extends BaseAptosClient {
+export class AptosClient {
   backgroundApi: IBackgroundApi;
 
   networkId: string;
+
+  aptos: Aptos;
 
   constructor({
     backgroundApi,
@@ -20,51 +26,83 @@ export class AptosClient extends BaseAptosClient {
     backgroundApi: any;
     networkId: string;
   }) {
-    super(NetworkToNodeAPI[Network.MAINNET]);
+    const config = new AptosConfig({ network: Network.MAINNET });
+    this.aptos = new Aptos(config);
     this.backgroundApi = backgroundApi;
     this.networkId = networkId;
   }
 
-  override async getAccountModules(
+  getAccountModule(
     accountAddress: string,
-    query?: any,
-  ): Promise<Types.MoveModuleBytecode[]> {
-    const out = await this.proxyRequest<Types.MoveModuleBytecode[]>(
-      'getAccountModules',
-      [accountAddress, query],
-    );
-    return out;
+    moduleName: string,
+    _options?: LedgerVersionArg,
+  ): Promise<MoveModuleBytecode> {
+    return this.proxyRequest('getAccountModule', [accountAddress, moduleName]);
   }
 
-  override getChainId(): Promise<number> {
+  getChainId(): Promise<number> {
     return this.proxyRequest('getChainId', []);
   }
 
-  override getAccount(
-    accountAddress: MaybeHexString,
+  async getAccount(
+    accountAddress: AccountAddressInput,
   ): Promise<{ sequence_number: string; authentication_key: string }> {
-    return this.proxyRequest('getAccount', [accountAddress]);
+    try {
+      return await this.proxyRequest('getAccount', [accountAddress]);
+    } catch (error: any) {
+      const { message } = error;
+
+      if (
+        typeof message === 'string' &&
+        message.includes('account_not_found')
+      ) {
+        try {
+          const { message: errorMessage } = JSON.parse(message);
+          throw new InvalidAccount({
+            message: errorMessage,
+          });
+        } catch (_) {
+          throw new InvalidAccount({
+            message,
+          });
+        }
+      }
+      throw error;
+    }
   }
 
-  override getTransactionByHash(txnHash: string): Promise<Types.Transaction> {
-    return this.proxyRequest('getTransactionByHash', [txnHash]);
+  getTransactionByHash(txnHash: string): Promise<TransactionResponse> {
+    return this.proxyRequest<TransactionResponse>('getTransactionByHash', [
+      txnHash,
+    ]);
   }
 
-  override getAccountTransactions(
-    accountAddress: MaybeHexString,
-    query?: PaginationArgs | undefined,
-  ): Promise<Types.Transaction[]> {
-    return this.proxyRequest('getAccountTransactions', [accountAddress, query]);
+  getTransactions(query?: PaginationArgs): Promise<TransactionResponse[]> {
+    return this.aptos.transaction.getTransactions({ options: query });
   }
 
-  override getAccountResources(
-    accountAddress: MaybeHexString,
-    query?: { ledgerVersion?: (number | bigint) | undefined } | undefined,
-  ): Promise<{ type: string; data: any }[]> {
+  getAccountTransactions(
+    accountAddress: AccountAddressInput,
+    query?: PaginationArgs,
+  ): Promise<TransactionResponse[]> {
+    return this.proxyRequest<TransactionResponse[]>('getAccountTransactions', [
+      accountAddress,
+      query,
+    ]);
+  }
+
+  getAccountResources(
+    accountAddress: AccountAddressInput,
+    query?: { ledgerVersion?: (number | bigint) | undefined },
+  ): Promise<MoveResource[]> {
     return this.proxyRequest('getAccountResources', [accountAddress, query]);
   }
 
-  override getLedgerInfo(): Promise<{
+  getGasPriceEstimation(): Promise<{ gas_estimate: number }> {
+    return this.proxyRequest('estimateGasPrice');
+  }
+
+  getLedgerInfo(): Promise<{
     chain_id: number;
     epoch: string;
     ledger_version: string;
@@ -94,7 +132,7 @@ export class AptosClient extends BaseAptosClient {
       });
     const response = res?.[0];
     if (!response) {
-      throw new Error('No response received from the proxy');
+      throw new OneKeyLocalError('No response received from the proxy');
     }
 
     return response;

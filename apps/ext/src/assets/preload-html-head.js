@@ -1,9 +1,17 @@
+// oxlint-disable unicorn/prefer-global-this
+/* eslint-disable unicorn/prefer-global-this */
+
 /*
 - packages/shared/src/web/index.html.ejs
 - packages/kit/src/store/reducers/settings.ts # setThemePreloadToLocalStorage
 - apps/ext/src/assets/preload-html-head.js
  */
 (function () {
+  // Keep startup time stamp for ext without relying on inline scripts (blocked by CSP).
+  if (typeof window.$$onekeyStartupTimeAt === 'undefined') {
+    window.$$onekeyStartupTimeAt = Date.now();
+  }
+
   // $$onekeyPerfTrace start ----------------------------------------------
   window.$$onekeyPerfTrace = {
     timeline: [],
@@ -26,10 +34,51 @@
         window.$$onekeyPerfTrace.timeline.slice(-200);
     },
   };
-  window.$$onekeyPerfTrace.log({
+  window.$$onekeyPerfTrace?.log({
     name: 'APP_START: preload-html-head.js start',
   });
   // $$onekeyPerfTrace end ----------------------------------------------
+
+  // Record html render time for ext without inline scripts.
+  // (The element exists by DOMContentLoaded at the latest.)
+  try {
+    document.addEventListener(
+      'DOMContentLoaded',
+      () => {
+        const rootElement = document.getElementById('root');
+        if (rootElement) {
+          rootElement.setAttribute(
+            'data-html-render-time',
+            Date.now().toString(),
+          );
+        }
+      },
+      { once: true },
+    );
+  } catch (_error) {
+    // noop
+  }
+
+  // firstLaunchLegacyProbe start ----------------------------------------------
+  // Sample legacy install evidence before app JS writes to localStorage.
+  try {
+    if (localStorage.getItem('1k_fl_launched') === null) {
+      let legacy = localStorage.getItem('ONEKEY_THEME_PRELOAD') !== null;
+      if (!legacy) {
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('onekey-app-setting\\')) {
+            legacy = true;
+            break;
+          }
+        }
+      }
+      window.__ONEKEY_LEGACY_INSTALL__ = legacy;
+    }
+  } catch (_error) {
+    // Private browsing / disabled storage / sandboxed iframe: fail closed.
+  }
+  // firstLaunchLegacyProbe end ----------------------------------------------
 
   // themePreload start ----------------------------------------------
   const theme = localStorage.getItem('ONEKEY_THEME_PRELOAD');
@@ -39,17 +88,24 @@
   // packages/components/tamagui.config.ts
   // darkColors.bgApp
   const darkColor = '#0f0f0f';
+  function applyThemeColor(color) {
+    document.documentElement.style.backgroundColor = color;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', color);
+    }
+  }
   if (theme === 'dark') {
-    document.documentElement.style.backgroundColor = darkColor;
+    applyThemeColor(darkColor);
   } else if (theme === 'light') {
-    document.documentElement.style.backgroundColor = lightColor;
+    applyThemeColor(lightColor);
   } else if (window.matchMedia) {
     const color = window.matchMedia('(prefers-color-scheme: dark)').matches
       ? darkColor
       : lightColor;
-    document.documentElement.style.backgroundColor = color;
+    applyThemeColor(color);
   } else {
-    document.documentElement.style.backgroundColor = lightColor;
+    applyThemeColor(lightColor);
   }
   // themePreload end ----------------------------------------------
 
@@ -102,7 +158,7 @@ window.removeEventListener('resize',handler);
 
   try {
     optimizeResize();
-  } catch (error) {
+  } catch (_error) {
     // const e = error as Error | undefined;
   } finally {
     // noop

@@ -7,18 +7,18 @@ import {
 } from '@onekeyhq/core/src/chains/btc/sdkBtc';
 import { verifyNexaAddressPrefix } from '@onekeyhq/core/src/chains/nexa/sdkNexa';
 import {
-  decrypt,
-  encodeSensitiveText,
+  decryptAsync,
+  encodeSensitiveTextAsync,
   encryptImportedCredential,
   fixV4VerifyStringToV5,
   revealEntropyToMnemonic,
-  sha256,
 } from '@onekeyhq/core/src/secret';
 import {
   ECoreApiExportedSecretKeyType,
   type ICoreCredentialsInfo,
 } from '@onekeyhq/core/src/types';
 import { WALLET_TYPE_HD } from '@onekeyhq/shared/src/consts/dbConsts';
+import { v4CoinTypeToNetworkId } from '@onekeyhq/shared/src/consts/v4CoinTypeToNetworkId';
 import {
   COINTYPE_ADA,
   COINTYPE_BTC,
@@ -34,6 +34,7 @@ import {
   COINTYPE_SUI,
   COINTYPE_TBTC,
 } from '@onekeyhq/shared/src/engine/engineConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import deviceUtils from '@onekeyhq/shared/src/utils/deviceUtils';
@@ -45,7 +46,6 @@ import v5localDb from '../../dbs/local/localDb';
 import simpleDb from '../../dbs/simple/simpleDb';
 import { vaultFactory } from '../../vaults/factory';
 
-import { v4CoinTypeToNetworkId } from './v4CoinTypeToNetworkId';
 import v4dbHubs from './v4dbHubs';
 import { EV4LocalDBStoreNames } from './v4local/v4localDBStoreNames';
 import { V4MigrationManagerBase } from './V4MigrationManagerBase';
@@ -98,7 +98,10 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
     if (v4dbCredential.id.startsWith('imported-')) {
       const credentialImported = credential as IV4DBImportedCredentialRaw;
       const privateKey = bufferUtils.bytesToHex(
-        decrypt(encodedPassword, credentialImported.privateKey),
+        await decryptAsync({
+          password: encodedPassword,
+          data: credentialImported.privateKey,
+        }),
       );
       const v4account = await v4dbHubs.v4localDb.getRecordById({
         name: EV4LocalDBStoreNames.Account,
@@ -106,12 +109,12 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
       });
       const networkId = v4CoinTypeToNetworkId[v4account.coinType];
       if (!networkId) {
-        throw new Error(
+        throw new OneKeyLocalError(
           `Unsupported coinType for migration: ${v4account.coinType}`,
         );
       }
       const credentials: ICoreCredentialsInfo = {
-        imported: encryptImportedCredential({
+        imported: await encryptImportedCredential({
           credential: {
             privateKey,
           },
@@ -120,6 +123,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
       };
       const { deriveInfo } =
         await this.backgroundApi.serviceNetwork.getDeriveTypeByTemplate({
+          accountId: v4account.id,
           networkId,
           template: await this.fixV4AccountTemplate({
             v4account,
@@ -167,7 +171,9 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
         dbCredentialRaw: credentialImported,
       };
     }
-    throw new Error(`Unsupported credential type: ${v4dbCredential.id}`);
+    throw new OneKeyLocalError(
+      `Unsupported credential type: ${v4dbCredential.id}`,
+    );
   }
 
   async decryptV4HdCredential({
@@ -182,7 +188,10 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
     if (v4dbCredential.id.startsWith('hd-')) {
       const credentialHD = credential as IV4DBHdCredentialRaw;
       // TODO fallback to v4 password prompt
-      const entropy = decrypt(encodedPassword, credentialHD.entropy);
+      const entropy = await decryptAsync({
+        password: encodedPassword,
+        data: credentialHD.entropy,
+      });
       const wallet = await v4dbHubs.v4localDb.getRecordById({
         name: EV4LocalDBStoreNames.Wallet,
         id: v4dbCredential.id,
@@ -195,7 +204,9 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
         dbCredentialRaw: credentialHD,
       };
     }
-    throw new Error(`Unsupported credential type: ${v4dbCredential.id}`);
+    throw new OneKeyLocalError(
+      `Unsupported credential type: ${v4dbCredential.id}`,
+    );
   }
 
   async getV4Credentials() {
@@ -251,7 +262,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
           (accountUtils.isImportedWallet({ walletId: w.wallet.id }) &&
             w.wallet.accounts.length > 0),
       )
-      .sort((a, b) => {
+      .toSorted((a, b) => {
         if (a.wallet.type === b.wallet.type) {
           return natsort({ insensitive: true })(a.wallet.id, b.wallet.id);
         }
@@ -612,8 +623,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
     v4account: IV4DBAccount;
     v5wallet: IDBWallet;
   }) {
-    const { serviceAccount, servicePassword, serviceNetwork } =
-      this.backgroundApi;
+    const { serviceAccount, serviceNetwork } = this.backgroundApi;
 
     return v4dbHubs.logger.runAsyncWithCatch(
       async () => {
@@ -659,11 +669,21 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
                 pathIndex: index,
               }) === indexedAccount.name
             ) {
-              await serviceAccount.setAccountName({
-                indexedAccountId: indexedAccount.id,
-                name: v4account.name,
-                skipEventEmit: true,
-              });
+              if (v5wallet.xfp && indexedAccount.id) {
+                await serviceAccount.setUniversalIndexedAccountName({
+                  indexedAccountId: indexedAccount.id,
+                  name: v4account.name,
+                  index: indexedAccount.index,
+                  walletXfp: v5wallet.xfp,
+                  skipEventEmit: true,
+                });
+              } else {
+                await serviceAccount.setAccountName({
+                  indexedAccountId: indexedAccount.id,
+                  name: v4account.name,
+                  skipEventEmit: true,
+                });
+              }
             }
           }
 
@@ -672,7 +692,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
               await simpleDb.v4MigrationResult.saveMigratedIndexedAccountId({
                 v5indexedAccountId: indexedAccountAdded.id,
               });
-            } catch (error) {
+            } catch (_error) {
               //
             }
           }
@@ -682,6 +702,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
             if (networkId) {
               const { deriveType, deriveInfo } =
                 await serviceNetwork.getDeriveTypeByTemplate({
+                  accountId: v4account.id,
                   networkId,
                   template: await this.fixV4AccountTemplate({
                     v4account,
@@ -752,7 +773,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
     return this.decryptV4ImportedCredential({
       v4dbCredential,
       encodedPassword: password
-        ? encodeSensitiveText({ text: password })
+        ? await encodeSensitiveTextAsync({ text: password })
         : await this.backgroundApi.serviceV4Migration.getMigrationPasswordV4(),
     });
   }
@@ -772,6 +793,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
       this.backgroundApi;
 
     const deriveTypes = await serviceNetwork.getAccountImportingDeriveTypes({
+      accountId: v4account.id,
       networkId,
       input: await servicePassword.encodeSensitiveText({
         text: input,
@@ -798,7 +820,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
           async () => {
             const result = await serviceAccount.addWatchingAccount({
               input,
-              name: v4account.name,
+              fallbackName: v4account.name,
               networkId,
               deriveType,
               isUrlAccount: false,
@@ -837,9 +859,6 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
     onAccountMigrated,
     isResumeMode,
   }: IV4RunWalletMigrationParams) {
-    const { serviceAccount, servicePassword, serviceNetwork } =
-      this.backgroundApi;
-
     const v4accounts: IV4DBAccount[] = await v4dbHubs.logger.runAsyncWithCatch(
       async () =>
         this.getV4AccountsOfWallet({
@@ -963,6 +982,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
               if (networkToAddress.length) {
                 for (const [mapNetworkId, mapAddress] of networkToAddress) {
                   await v4dbHubs.logger.runAsyncWithCatch(
+                    // oxlint-disable-next-line no-loop-func
                     async () => {
                       // if (
                       //   mapAddress ===
@@ -1077,7 +1097,8 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
             if (networkId) {
               // if (
               //   v4account.address ===
-              // eslint-disable-next-line spellcheck/spell-checker
+
+              // oxlint-disable-next-line @cspell/spellchecker
               //   '====bc1qjclx3t2ykepvcqegx8tmn3nwd5ahsswenrvd90'
               // ) {
               //   debugger;
@@ -1087,6 +1108,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
               });
               const deriveTypes =
                 await serviceNetwork.getAccountImportingDeriveTypes({
+                  accountId: v4account.id,
                   networkId,
                   input: await servicePassword.encodeSensitiveText({
                     text: input,
@@ -1111,7 +1133,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
                         credential: await servicePassword.encodeSensitiveText({
                           text: v4privateKey,
                         }),
-                        name: v4account.name,
+                        fallbackName: v4account.name,
                         networkId,
                         deriveType,
                         skipAddIfNotEqualToAddress: v4account.address,
@@ -1262,7 +1284,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
             if (isString(v4device?.payloadJson)) {
               try {
                 v4devicePayloadJson = JSON.parse(v4device.payloadJson || '{}');
-              } catch (error) {
+              } catch (_error) {
                 //
               }
             }
@@ -1276,7 +1298,12 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
           let v5deviceSettings: IDBDeviceSettings | undefined;
           if (v4devicePayloadJson) {
             v5deviceSettings = {
-              inputPinOnSoftware: !v4devicePayloadJson.onDeviceInputPin,
+              // Only an explicit v4 on-device choice carries over; the v4
+              // app-input default is dropped so these devices land on v5's
+              // on-device default (OK-61489).
+              inputPinOnSoftware: v4devicePayloadJson.onDeviceInputPin
+                ? false
+                : undefined,
               inputPinOnSoftwareSupport: undefined,
             };
           }
@@ -1455,6 +1482,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
             }),
           });
           await v4dbHubs.logger.runAsyncWithCatch(
+            // oxlint-disable-next-line no-loop-func
             async () => {
               await this.fixV4AccountMissingFields({ v4account });
 
@@ -1585,8 +1613,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
     onWalletMigrated,
     isResumeMode,
   }: IV4RunWalletMigrationParams) {
-    const { serviceAccount, servicePassword, serviceNetwork } =
-      this.backgroundApi;
+    const { serviceAccount, servicePassword } = this.backgroundApi;
     const mnemonic = await v4dbHubs.logger.runAsyncWithCatch(
       async () => {
         const { mnemonic: mnemonicText } = await this.revealV4HdMnemonic({
@@ -1620,12 +1647,7 @@ export class V4MigrationForAccount extends V4MigrationManagerBase {
                 mnemonic: await servicePassword.encodeSensitiveText({
                   text: mnemonic,
                 }),
-                walletHashBuilder: () => {
-                  const text = `${mnemonic}--4863FBE1-7B9B-4006-91D0-24212CCCC375--${v4wallet.id}`;
-                  const buff = sha256(bufferUtils.toBuffer(text, 'utf8'));
-                  const walletHash = bufferUtils.bytesToHex(buff);
-                  return walletHash;
-                },
+                isWalletBackedUp: true,
               });
             v5dbWallet = v5walletSaved;
           }

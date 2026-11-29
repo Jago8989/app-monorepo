@@ -1,4 +1,4 @@
-import { TransactionBlock } from '@mysten/sui.js';
+import { normalizeSuiAddress } from '@mysten/sui/utils';
 import { web3Errors } from '@onekeyfe/cross-inpage-provider-errors';
 import { IInjectedProviderNames } from '@onekeyfe/cross-inpage-provider-types';
 
@@ -8,14 +8,20 @@ import {
   backgroundClass,
   providerApiMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import { EMessageTypesCommon } from '@onekeyhq/shared/types/message';
 import type {
+  IOneKeySuiSignAndExecuteTransactionInput,
+  IOneKeySuiSignAndExecuteTransactionOutput,
+  IOneKeySuiSignTransactionInput,
+  IOneKeySuiSignTransactionOutput,
   ISignAndExecuteTransactionBlockInput,
   ISignMessageInput,
   ISignTransactionBlockInput,
   ISignTransactionBlockOutput,
+  ISuiSignMessageOutput,
 } from '@onekeyhq/shared/types/ProviderApis/ProviderApiSui.type';
 
 import { vaultFactory } from '../vaults/factory';
@@ -23,10 +29,7 @@ import { vaultFactory } from '../vaults/factory';
 import ProviderApiBase from './ProviderApiBase';
 
 import type { IProviderBaseBackgroundNotifyInfo } from './ProviderApiBase';
-import type {
-  SignedMessage,
-  SuiTransactionBlockResponse,
-} from '@mysten/sui.js';
+import type { SuiTransactionBlockResponse } from '@mysten/sui/jsonRpc';
 import type { IJsBridgeMessagePayload } from '@onekeyfe/cross-inpage-provider-types';
 
 @backgroundClass()
@@ -147,14 +150,20 @@ class ProviderApiSui extends ProviderApiBase {
   @providerApiMethod()
   public async signAndExecuteTransactionBlock(
     request: IJsBridgeMessagePayload,
-    params: ISignAndExecuteTransactionBlockInput,
+    params: Omit<ISignAndExecuteTransactionBlockInput, 'transactionBlock'>,
   ): Promise<SuiTransactionBlockResponse> {
     defaultLogger.discovery.dapp.dappRequest({ request });
-    const { accountInfo: { accountId, networkId, address } = {} } = (
+    const { account, accountInfo: { accountId, networkId, address } = {} } = (
       await this.getAccountsInfo(request)
     )[0];
+    this.assertAccountAddress(
+      account,
+      params.account?.address,
+      normalizeSuiAddress,
+    );
+    this.assertAccountAddress(account, address, normalizeSuiAddress);
     const encodedTx: IEncodedTxSui = {
-      rawTx: TransactionBlock.from(params.blockSerialize).serialize(),
+      rawTx: params.blockSerialize,
       sender: address ?? '',
     };
     const result =
@@ -172,7 +181,7 @@ class ProviderApiSui extends ProviderApiBase {
 
     const tx = await vault.waitPendingTransaction(result.txid, params.options);
 
-    if (!tx) throw new Error('Transaction not found');
+    if (!tx) throw new OneKeyLocalError('Transaction not found');
 
     return Promise.resolve(tx);
   }
@@ -180,14 +189,20 @@ class ProviderApiSui extends ProviderApiBase {
   @providerApiMethod()
   public async signTransactionBlock(
     request: IJsBridgeMessagePayload,
-    params: ISignTransactionBlockInput,
+    params: Omit<ISignTransactionBlockInput, 'transactionBlock'>,
   ): Promise<ISignTransactionBlockOutput> {
     defaultLogger.discovery.dapp.dappRequest({ request });
-    const { accountInfo: { accountId, networkId, address } = {} } = (
+    const { account, accountInfo: { accountId, networkId, address } = {} } = (
       await this.getAccountsInfo(request)
     )[0];
+    this.assertAccountAddress(
+      account,
+      params.account?.address,
+      normalizeSuiAddress,
+    );
+    this.assertAccountAddress(account, address, normalizeSuiAddress);
     const encodedTx: IEncodedTxSui = {
-      rawTx: TransactionBlock.from(params.blockSerialize).serialize(),
+      rawTx: params.blockSerialize,
       sender: address ?? '',
     };
 
@@ -212,11 +227,16 @@ class ProviderApiSui extends ProviderApiBase {
   public async signMessage(
     request: IJsBridgeMessagePayload,
     params: ISignMessageInput,
-  ): Promise<SignedMessage> {
+  ): Promise<ISuiSignMessageOutput> {
     defaultLogger.discovery.dapp.dappRequest({ request });
-    const { accountInfo: { accountId, networkId, address } = {} } = (
+    const { account, accountInfo: { accountId, networkId } = {} } = (
       await this.getAccountsInfo(request)
     )[0];
+    this.assertAccountAddress(
+      account,
+      params.account?.address,
+      normalizeSuiAddress,
+    );
 
     const result = (await this.backgroundApi.serviceDApp.openSignMessageModal({
       request,
@@ -249,6 +269,105 @@ class ProviderApiSui extends ProviderApiBase {
       bytes: result.messageBytes,
       signature: result.signature,
     };
+  }
+
+  @providerApiMethod()
+  public async signTransaction(
+    request: IJsBridgeMessagePayload,
+    params: IOneKeySuiSignTransactionInput,
+  ): Promise<IOneKeySuiSignTransactionOutput> {
+    defaultLogger.discovery.dapp.dappRequest({ request });
+    const { account, accountInfo: { accountId, networkId, address } = {} } = (
+      await this.getAccountsInfo(request)
+    )[0];
+
+    this.assertAccountAddress(
+      account,
+      params.account?.address,
+      normalizeSuiAddress,
+    );
+    this.assertAccountAddress(account, address, normalizeSuiAddress);
+
+    const dAppAccount = params.account;
+    if (
+      dAppAccount?.address &&
+      normalizeSuiAddress(address ?? '') !==
+        normalizeSuiAddress(dAppAccount.address)
+    ) {
+      throw new OneKeyLocalError('Sender address mismatch');
+    }
+
+    const encodedTx: IEncodedTxSui = {
+      rawTx: params.transaction,
+      sender: address ?? '',
+    };
+    const result =
+      await this.backgroundApi.serviceDApp.openSignAndSendTransactionModal({
+        request,
+        encodedTx,
+        accountId: accountId ?? '',
+        networkId: networkId ?? '',
+        signOnly: true,
+      });
+
+    if (!result.signature) throw web3Errors.provider.unauthorized();
+
+    return Promise.resolve({
+      bytes: result.rawTx,
+      signature: result.signature,
+    });
+  }
+
+  @providerApiMethod()
+  public async signAndExecuteTransaction(
+    request: IJsBridgeMessagePayload,
+    params: IOneKeySuiSignAndExecuteTransactionInput,
+  ): Promise<IOneKeySuiSignAndExecuteTransactionOutput> {
+    defaultLogger.discovery.dapp.dappRequest({ request });
+    const { account, accountInfo: { accountId, networkId, address } = {} } = (
+      await this.getAccountsInfo(request)
+    )[0];
+
+    this.assertAccountAddress(
+      account,
+      params.account?.address,
+      normalizeSuiAddress,
+    );
+    this.assertAccountAddress(account, address, normalizeSuiAddress);
+
+    const dAppAccount = params.account;
+    if (
+      dAppAccount?.address &&
+      normalizeSuiAddress(address ?? '') !==
+        normalizeSuiAddress(dAppAccount.address)
+    ) {
+      throw new OneKeyLocalError('Sender address mismatch');
+    }
+
+    const encodedTx: IEncodedTxSui = {
+      rawTx: params.transaction,
+      sender: address ?? '',
+    };
+    const result =
+      await this.backgroundApi.serviceDApp.openSignAndSendTransactionModal({
+        request,
+        encodedTx,
+        accountId: accountId ?? '',
+        networkId: networkId ?? '',
+      });
+
+    const vault = (await vaultFactory.getVault({
+      accountId: accountId ?? '',
+      networkId: networkId ?? '',
+    })) as IVaultSui;
+
+    const tx = await vault.waitPendingTransaction(result.txid, {
+      showRawEffects: true,
+    });
+
+    if (!tx) throw new OneKeyLocalError('Transaction not found');
+
+    return Promise.resolve(tx);
   }
 }
 

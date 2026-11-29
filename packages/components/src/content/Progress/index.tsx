@@ -1,27 +1,55 @@
-import { useCallback, useMemo, useState } from 'react';
-
-import { Progress as TMProgress } from 'tamagui';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
-import { View } from '../../primitives';
+import { View } from '../../primitives/View';
 
+import { Progress as TMProgress } from './Progress';
+
+import type { IProgressProps as TMProgressProps } from './Progress';
 import type { LayoutChangeEvent } from 'react-native';
-import type { ProgressProps as TMProgressProps } from 'tamagui';
 
 export type IProgressProps = {
+  progressColor?: IProgressProps['backgroundColor'];
+  indicatorColor?: IProgressProps['backgroundColor'];
   size?: 'small' | 'medium';
+  /**
+   * Whether to animate the progress bar
+   * @default true
+   * @platform web
+   */
+  animated?: boolean;
 } & Omit<TMProgressProps, 'size'>;
 
 const DEFAULT_MAX = 100;
+
+const INDICATOR_DELAY = 300;
+const useLazyShowIndicator: (value: number) => [boolean, number] =
+  platformEnv.isNative
+    ? (value: number) => [true, value]
+    : (value: number) => {
+        const [showIndicator, setIsShowIndicator] = useState(false);
+        const [rawValue, setRawValue] = useState(0);
+        useEffect(() => {
+          setTimeout(() => {
+            setIsShowIndicator(true);
+            setTimeout(() => {
+              setRawValue(value);
+            }, INDICATOR_DELAY);
+          }, INDICATOR_DELAY);
+        }, [value]);
+        return [showIndicator, rawValue];
+      };
+
 export function Progress({
   size,
   value,
-  colors = [],
+  animated,
+  progressColor = '$neutral5',
+  indicatorColor = '$bgPrimary',
   gap = 0,
   ...props
 }: Omit<IProgressProps, 'max' | 'gap'> & {
-  colors?: IProgressProps['backgroundColor'][];
   gap?: number;
 }) {
   const h = useMemo(() => (size === 'medium' ? '$1' : '$0.5'), [size]);
@@ -29,27 +57,39 @@ export function Progress({
     () => (Number(value) > DEFAULT_MAX ? DEFAULT_MAX : value || 0),
     [value],
   );
+  const [showIndicator, progressValue] = useLazyShowIndicator(val);
   const [width, setWidth] = useState(0);
-  const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setWidth(event.nativeEvent.layout.width);
-  }, []);
+  const onLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (gap) {
+        setWidth(event.nativeEvent.layout.width);
+      }
+    },
+    [gap],
+  );
   return (
     <TMProgress
-      backgroundColor={colors[0] || '$neutral5'}
+      backgroundColor={progressColor}
       h={h}
-      value={val}
+      value={
+        // @platform android
+        // passing floating point values can cause crashes as the underlying implementation expects long type
+        platformEnv.isNativeAndroid ? Math.round(progressValue) : progressValue
+      }
       onLayout={onLayout}
       max={DEFAULT_MAX}
-      {...props}
+      {...(props as any)}
     >
-      <TMProgress.Indicator
-        // https://github.com/tamagui/tamagui/issues/2753
-        // https://github.com/tamagui/tamagui/issues/2847
-        // Enabling animation on Native platforms causes the progress bar to fail initial rendering
-        animation={platformEnv.isNative ? null : 'quick'}
-        backgroundColor={colors[1] || '$bgPrimary'}
-        borderRadius="$full"
-      />
+      {showIndicator ? (
+        <TMProgress.Indicator
+          // https://github.com/tamagui/tamagui/issues/2753
+          // https://github.com/tamagui/tamagui/issues/2847
+          // Enabling animation on Native platforms causes the progress bar to fail initial rendering
+          transition={!platformEnv.isNative && animated ? 'quick' : null}
+          backgroundColor={indicatorColor}
+          borderRadius="$full"
+        />
+      ) : null}
       {gap ? (
         <View
           h={h}

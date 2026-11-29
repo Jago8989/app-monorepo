@@ -1,28 +1,73 @@
 /* eslint-disable new-cap */
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
 
-// eslint-disable-next-line import/order
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import externalWalletFactory from '../connectors/externalWalletFactory';
+import localDb from '../dbs/local/localDb';
 import simpleDb from '../dbs/simple/simpleDb';
 import { vaultFactory } from '../vaults/factory';
 
 import BackgroundApiBase from './BackgroundApiBase';
+import { initializeBackgroundApiAfterRuntimeLaunchGate } from './backgroundApiRuntimeLaunch';
+import { createLazyServiceProxy } from './lazyServiceProxy';
 
 import type { IBackgroundApi } from './IBackgroundApi';
+import type { ILazyServiceProxy } from './lazyServiceProxy';
+import type ServiceCloudBackup from '../services/ServiceCloudBackup';
+import type ServiceDemo from '../services/ServiceDemo';
+import type ServiceHyperliquidCache from '../services/ServiceHyperLiquid/ServiceHyperliquidCache';
+import type ServiceHyperliquidExchange from '../services/ServiceHyperLiquid/ServiceHyperliquidExchange';
+import type ServiceHyperliquidReferral from '../services/ServiceHyperLiquid/ServiceHyperliquidReferral';
+import type ServiceHyperliquidSubscription from '../services/ServiceHyperLiquid/ServiceHyperliquidSubscription';
+import type ServiceHyperliquidWallet from '../services/ServiceHyperLiquid/ServiceHyperliquidWallet';
+import type ServiceIdentityExit from '../services/ServiceIdentityExit/ServiceIdentityExit';
+import type ServiceLiveActivity from '../services/ServiceLiveActivity';
+import type ServiceStarknetPrivacy from '../services/ServiceStarknetPrivacy';
+import type ServiceSwap from '../services/ServiceSwap';
+import type ServiceThirdPartyHardware from '../services/ServiceThirdPartyHardware';
+import type ServiceUnifoldDeposit from '../services/ServiceUnifoldDeposit';
+
+type ILazyServiceModule<T extends object> = {
+  default: new (params: { backgroundApi: IBackgroundApi }) => T;
+};
 
 class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
   constructor() {
     super();
     vaultFactory.setBackgroundApi(this);
     externalWalletFactory.setBackgroundApi(this);
-    void this.serviceBootstrap.init();
+    localDb.setBackgroundApi(this);
+    void initializeBackgroundApiAfterRuntimeLaunchGate(
+      () => this.serviceBootstrap,
+    );
   }
 
   simpleDb = simpleDb;
+
+  localDb = localDb;
   // validator = this.engine.validator;
 
   // vaultFactory = this.engine.vaultFactory;
+
+  private buildLazyService<T extends object>(
+    propertyName: keyof IBackgroundApi,
+    loader: () => Promise<ILazyServiceModule<T>>,
+  ): ILazyServiceProxy<T> {
+    const value = createLazyServiceProxy<T>({
+      serviceName: String(propertyName),
+      loader: () =>
+        loader().then(
+          ({ default: Service }) =>
+            new Service({
+              backgroundApi: this,
+            }),
+        ),
+    });
+    Object.defineProperty(this, propertyName, { value });
+    return value;
+  }
 
   get walletConnect() {
     const ProviderApiWalletConnect =
@@ -54,14 +99,11 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
-  get serviceDemo() {
-    const Service =
-      require('../services/ServiceDemo') as typeof import('../services/ServiceDemo');
-    const value = new Service.default({
-      backgroundApi: this,
-    });
-    Object.defineProperty(this, 'serviceDemo', { value });
-    return value;
+  get serviceDemo(): ILazyServiceProxy<ServiceDemo> {
+    return this.buildLazyService(
+      'serviceDemo',
+      () => import('../services/ServiceDemo'),
+    );
   }
 
   get serviceV4Migration() {
@@ -81,6 +123,29 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'servicePassword', { value });
+    return value;
+  }
+
+  get serviceTravelMode() {
+    if (platformEnv.isNative) {
+      const Service =
+        require('../services/ServiceTravelMode') as typeof import('../services/ServiceTravelMode');
+      const value = new Service.default({
+        backgroundApi: this,
+      });
+      Object.defineProperty(this, 'serviceTravelMode', { value });
+      return value;
+    }
+    throw new OneKeyLocalError('Travel Mode is only supported on mobile');
+  }
+
+  get serviceWebviewPerp() {
+    const Service =
+      require('../services/ServiceWebviewPerp') as typeof import('../services/ServiceWebviewPerp');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceWebviewPerp', { value });
     return value;
   }
 
@@ -134,6 +199,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
+  get serviceAddressRiskCheck() {
+    const Service =
+      require('../services/ServiceAddressRiskCheck') as typeof import('../services/ServiceAddressRiskCheck');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceAddressRiskCheck', { value });
+    return value;
+  }
+
   get serviceSend() {
     const ServiceSend =
       require('../services/ServiceSend') as typeof import('../services/ServiceSend');
@@ -144,14 +219,35 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
-  get serviceSwap() {
-    const ServiceSwap =
-      require('../services/ServiceSwap') as typeof import('../services/ServiceSwap');
-    const value = new ServiceSwap.default({
+  get serviceBatchTxSign() {
+    const Service =
+      require('../services/ServiceBatchTxSign') as typeof import('../services/ServiceBatchTxSign');
+    const value = new Service.default({
       backgroundApi: this,
     });
-    Object.defineProperty(this, 'serviceSwap', { value });
+    Object.defineProperty(this, 'serviceBatchTxSign', { value });
     return value;
+  }
+
+  get serviceSwap(): ILazyServiceProxy<ServiceSwap> {
+    return this.buildLazyService(
+      'serviceSwap',
+      () => import('../services/ServiceSwap'),
+    );
+  }
+
+  get serviceUnifoldDeposit(): ILazyServiceProxy<ServiceUnifoldDeposit> {
+    return this.buildLazyService(
+      'serviceUnifoldDeposit',
+      () => import('../services/ServiceUnifoldDeposit'),
+    );
+  }
+
+  get serviceLiveActivity(): ILazyServiceProxy<ServiceLiveActivity> {
+    return this.buildLazyService(
+      'serviceLiveActivity',
+      () => import('../services/ServiceLiveActivity'),
+    );
   }
 
   get serviceBootstrap() {
@@ -174,6 +270,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
+  get serviceTokenViewModel() {
+    const ServiceTokenViewModel =
+      require('../services/ServiceTokenViewModel') as typeof import('../services/ServiceTokenViewModel');
+    const value = new ServiceTokenViewModel.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceTokenViewModel', { value });
+    return value;
+  }
+
   get serviceNFT() {
     const ServiceNFT =
       require('../services/ServiceNFT') as typeof import('../services/ServiceNFT');
@@ -181,6 +287,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceNFT', { value });
+    return value;
+  }
+
+  get serviceAppCleanup() {
+    const ServiceAppCleanup =
+      require('../services/ServiceAppCleanup') as typeof import('../services/ServiceAppCleanup');
+    const value = new ServiceAppCleanup.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceAppCleanup', { value });
     return value;
   }
 
@@ -194,13 +310,23 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
-  get serviceDefi() {
-    const ServiceDefi =
-      require('../services/ServiceDefi') as typeof import('../services/ServiceDefi');
-    const value = new ServiceDefi.default({
+  get serviceTransaction() {
+    const ServiceTransaction =
+      require('../services/ServiceTransaction') as typeof import('../services/ServiceTransaction');
+    const value = new ServiceTransaction.default({
       backgroundApi: this,
     });
-    Object.defineProperty(this, 'serviceDefi', { value });
+    Object.defineProperty(this, 'serviceTransaction', { value });
+    return value;
+  }
+
+  get serviceDeFi() {
+    const ServiceDeFi =
+      require('../services/ServiceDeFi') as typeof import('../services/ServiceDeFi');
+    const value = new ServiceDeFi.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceDeFi', { value });
     return value;
   }
 
@@ -214,13 +340,20 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
-  get serviceCloudBackup() {
-    const ServiceCloudBackup =
-      require('../services/ServiceCloudBackup') as typeof import('../services/ServiceCloudBackup');
-    const value = new ServiceCloudBackup.default({
+  get serviceCloudBackup(): ILazyServiceProxy<ServiceCloudBackup> {
+    return this.buildLazyService(
+      'serviceCloudBackup',
+      () => import('../services/ServiceCloudBackup'),
+    );
+  }
+
+  get serviceCloudBackupV2() {
+    const ServiceCloudBackupV2 =
+      require('../services/ServiceCloudBackupV2') as typeof import('../services/ServiceCloudBackupV2');
+    const value = new ServiceCloudBackupV2.default({
       backgroundApi: this,
     });
-    Object.defineProperty(this, 'serviceCloudBackup', { value });
+    Object.defineProperty(this, 'serviceCloudBackupV2', { value });
     return value;
   }
 
@@ -304,6 +437,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
+  get serviceWalletConnectPay() {
+    const Service =
+      require('../services/ServiceWalletConnectPay') as typeof import('../services/ServiceWalletConnectPay');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceWalletConnectPay', { value });
+    return value;
+  }
+
   get serviceNotification() {
     const Service =
       require('../services/ServiceNotification') as typeof import('../services/ServiceNotification');
@@ -311,6 +454,63 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceNotification', { value });
+    return value;
+  }
+
+  get serviceIdentityExit(): ILazyServiceProxy<ServiceIdentityExit> {
+    return this.buildLazyService(
+      'serviceIdentityExit',
+      () => import('../services/ServiceIdentityExit/ServiceIdentityExit'),
+    );
+  }
+
+  get servicePrime() {
+    const Service =
+      require('../services/ServicePrime') as typeof import('../services/ServicePrime');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'servicePrime', { value });
+    return value;
+  }
+
+  get servicePrimeFreeTrial() {
+    const Service =
+      require('../services/ServicePrimeFreeTrial') as typeof import('../services/ServicePrimeFreeTrial');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'servicePrimeFreeTrial', { value });
+    return value;
+  }
+
+  get servicePrimeCloudSync() {
+    const Service =
+      require('../services/ServicePrimeCloudSync') as typeof import('../services/ServicePrimeCloudSync');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'servicePrimeCloudSync', { value });
+    return value;
+  }
+
+  get serviceHardwarePortfolioSync() {
+    const Service =
+      require('../services/ServiceHardware/serviceHardwarePortfolioSync') as typeof import('../services/ServiceHardware/serviceHardwarePortfolioSync');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHardwarePortfolioSync', { value });
+    return value;
+  }
+
+  get serviceKeylessCloudSync() {
+    const Service =
+      require('../services/ServiceKeylessCloudSync') as typeof import('../services/ServiceKeylessCloudSync');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceKeylessCloudSync', { value });
     return value;
   }
 
@@ -331,6 +531,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceAccountProfile', { value });
+    return value;
+  }
+
+  get serviceFreshAddress() {
+    const Service =
+      require('../services/ServiceFreshAddress') as typeof import('../services/ServiceFreshAddress');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceFreshAddress', { value });
     return value;
   }
 
@@ -374,6 +584,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
+  get serviceThirdPartyHardware(): ServiceThirdPartyHardware {
+    const Service =
+      require('../services/ServiceThirdPartyHardware') as typeof import('../services/ServiceThirdPartyHardware');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceThirdPartyHardware', { value });
+    return value;
+  }
+
   get serviceFirmwareUpdate() {
     const Service =
       require('../services/ServiceFirmwareUpdate') as typeof import('../services/ServiceFirmwareUpdate');
@@ -395,9 +615,9 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
   }
 
   get serviceAddressBook() {
-    const ServiceAddressBook =
+    const Service =
       require('../services/ServiceAddressBook') as typeof import('../services/ServiceAddressBook');
-    const value = new ServiceAddressBook.default({
+    const value = new Service.default({
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceAddressBook', { value });
@@ -411,6 +631,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceAppUpdate', { value });
+    return value;
+  }
+
+  get servicePendingInstallTask() {
+    const ServicePendingInstallTask =
+      require('../services/servicePendingInstallTask') as typeof import('../services/servicePendingInstallTask');
+    const value = new ServicePendingInstallTask.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'servicePendingInstallTask', { value });
     return value;
   }
 
@@ -434,6 +664,26 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
+  get serviceMarketV2() {
+    const ServiceMarketV2 =
+      require('../services/ServiceMarketV2') as typeof import('../services/ServiceMarketV2');
+    const value = new ServiceMarketV2.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceMarketV2', { value });
+    return value;
+  }
+
+  get serviceMarketWS() {
+    const ServiceMarketWS =
+      require('../services/ServiceMarketWS') as typeof import('../services/ServiceMarketWS');
+    const value = new ServiceMarketWS.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceMarketWS', { value });
+    return value;
+  }
+
   get serviceE2E() {
     const Service =
       require('../services/ServiceE2E') as typeof import('../services/ServiceE2E');
@@ -454,6 +704,65 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
     return value;
   }
 
+  get serviceStarknetPrivacy(): ILazyServiceProxy<ServiceStarknetPrivacy> {
+    let loadedService: ServiceStarknetPrivacy | undefined;
+    let loadingPromise: Promise<ServiceStarknetPrivacy> | undefined;
+    const value = createLazyServiceProxy<
+      ServiceStarknetPrivacy,
+      Pick<
+        ServiceStarknetPrivacy,
+        'clearViewingKeyCache' | 'invalidatePendingAuthorizations'
+      >
+    >({
+      serviceName: 'serviceStarknetPrivacy',
+      loader: () => {
+        loadingPromise = import('../services/ServiceStarknetPrivacy')
+          .then(({ default: Service }) => {
+            const instance = new Service({
+              backgroundApi: this,
+            });
+            loadedService = instance;
+            return instance;
+          })
+          .catch((error: unknown) => {
+            loadingPromise = undefined;
+            throw error;
+          });
+        return loadingPromise;
+      },
+      createImmediateMembers: () => ({
+        // Skip loading the lazy privacy chunk on lock/timeout when the service
+        // was never loaded, while still clearing synchronously once loaded.
+        invalidatePendingAuthorizations: () => {
+          if (loadedService) {
+            loadedService.invalidatePendingAuthorizations();
+            return;
+          }
+          if (loadingPromise) {
+            void loadingPromise.then(
+              (service) => service.invalidatePendingAuthorizations(),
+              () => undefined,
+            );
+          }
+        },
+        clearViewingKeyCache: () => {
+          if (loadedService) {
+            return loadedService.clearViewingKeyCache();
+          }
+          if (loadingPromise) {
+            return loadingPromise.then(
+              (service) => service.clearViewingKeyCache(),
+              () => undefined,
+            );
+          }
+          return Promise.resolve();
+        },
+      }),
+    });
+    Object.defineProperty(this, 'serviceStarknetPrivacy', { value });
+    return value;
+  }
+
   get serviceLogger() {
     const Service =
       require('../services/ServiceLogger') as typeof import('../services/ServiceLogger');
@@ -471,6 +780,16 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceContextMenu', { value });
+    return value;
+  }
+
+  get serviceBulkSend() {
+    const ServiceBulkSend =
+      require('../services/ServiceBulkSend') as typeof import('../services/ServiceBulkSend');
+    const value = new ServiceBulkSend.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceBulkSend', { value });
     return value;
   }
 
@@ -551,6 +870,216 @@ class BackgroundApi extends BackgroundApiBase implements IBackgroundApi {
       backgroundApi: this,
     });
     Object.defineProperty(this, 'serviceCustomRpc', { value });
+    return value;
+  }
+
+  get servicePrivacyChain() {
+    const ServicePrivacyChain =
+      require('../services/ServicePrivacyChain') as typeof import('../services/ServicePrivacyChain');
+    const value = new ServicePrivacyChain.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'servicePrivacyChain', { value });
+    return value;
+  }
+
+  get serviceSignatureConfirm() {
+    const ServiceSignatureConfirm =
+      require('../services/ServiceSignatureConfirm') as typeof import('../services/ServiceSignatureConfirm');
+    const value = new ServiceSignatureConfirm.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceSignatureConfirm', { value });
+    return value;
+  }
+
+  get serviceMasterPassword() {
+    const ServiceMasterPassword =
+      require('../services/ServiceMasterPassword') as typeof import('../services/ServiceMasterPassword');
+    const value = new ServiceMasterPassword.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceMasterPassword', { value });
+    return value;
+  }
+
+  get serviceReferralCode() {
+    const ServiceReferralCode =
+      require('../services/ServiceReferralCode') as typeof import('../services/ServiceReferralCode');
+    const value = new ServiceReferralCode.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceReferralCode', { value });
+    return value;
+  }
+
+  get serviceDBBackup() {
+    const ServiceDBBackup =
+      require('../services/ServiceDBBackup') as typeof import('../services/ServiceDBBackup');
+    const value = new ServiceDBBackup.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceDBBackup', { value });
+    return value;
+  }
+
+  get servicePrimeTransfer() {
+    const ServicePrimeTransfer =
+      require('../services/ServicePrimeTransfer') as typeof import('../services/ServicePrimeTransfer');
+    const value = new ServicePrimeTransfer.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'servicePrimeTransfer', { value });
+    return value;
+  }
+
+  get serviceWalletBanner() {
+    const ServiceWalletBanner =
+      require('../services/ServiceWalletBanner') as typeof import('../services/ServiceWalletBanner');
+    const value = new ServiceWalletBanner.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceWalletBanner', { value });
+    return value;
+  }
+
+  get serviceWalletStatus() {
+    const ServiceWalletStatus =
+      require('../services/ServiceWalletStatus') as typeof import('../services/ServiceWalletStatus');
+    const value = new ServiceWalletStatus.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceWalletStatus', { value });
+    return value;
+  }
+
+  get serviceApproval() {
+    const ServiceApproval =
+      require('../services/ServiceApproval') as typeof import('../services/ServiceApproval');
+    const value = new ServiceApproval.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceApproval', { value });
+    return value;
+  }
+
+  get serviceInternalSignAndVerify() {
+    const ServiceInternalSignAndVerify =
+      require('../services/ServiceInternalSignAndVerify') as typeof import('../services/ServiceInternalSignAndVerify');
+    const value = new ServiceInternalSignAndVerify.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceInternalSignAndVerify', { value });
+    return value;
+  }
+
+  get serviceHyperliquid() {
+    const Service =
+      require('../services/ServiceHyperLiquid/ServiceHyperliquid') as typeof import('../services/ServiceHyperLiquid/ServiceHyperliquid');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHyperliquid', { value });
+    return value;
+  }
+
+  get serviceHyperliquidCache(): ServiceHyperliquidCache {
+    const Service =
+      require('../services/ServiceHyperLiquid/ServiceHyperliquidCache') as typeof import('../services/ServiceHyperLiquid/ServiceHyperliquidCache');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHyperliquidCache', { value });
+    return value;
+  }
+
+  get serviceHyperliquidExchange(): ServiceHyperliquidExchange {
+    const Service =
+      require('../services/ServiceHyperLiquid/ServiceHyperliquidExchange') as typeof import('../services/ServiceHyperLiquid/ServiceHyperliquidExchange');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHyperliquidExchange', { value });
+    return value;
+  }
+
+  get serviceHyperliquidReferral(): ServiceHyperliquidReferral {
+    const Service =
+      require('../services/ServiceHyperLiquid/ServiceHyperliquidReferral') as typeof import('../services/ServiceHyperLiquid/ServiceHyperliquidReferral');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHyperliquidReferral', { value });
+    return value;
+  }
+
+  get serviceHyperliquidWallet(): ServiceHyperliquidWallet {
+    const Service =
+      require('../services/ServiceHyperLiquid/ServiceHyperliquidWallet') as typeof import('../services/ServiceHyperLiquid/ServiceHyperliquidWallet');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHyperliquidWallet', { value });
+    return value;
+  }
+
+  get serviceHyperliquidSubscription(): ServiceHyperliquidSubscription {
+    const Service =
+      require('../services/ServiceHyperLiquid/ServiceHyperliquidSubscription') as typeof import('../services/ServiceHyperLiquid/ServiceHyperliquidSubscription');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceHyperliquidSubscription', { value });
+    return value;
+  }
+
+  get serviceKeylessWallet() {
+    const Service =
+      require('../services/ServiceKeylessWallet/ServiceKeylessWallet') as typeof import('../services/ServiceKeylessWallet/ServiceKeylessWallet');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceKeylessWallet', { value });
+    return value;
+  }
+
+  get serviceIpTable() {
+    const ServiceIpTable =
+      require('../services/ServiceIpTable') as typeof import('../services/ServiceIpTable');
+    const value = new ServiceIpTable.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceIpTable', { value });
+    return value;
+  }
+
+  get serviceNetworkDoctor() {
+    const ServiceNetworkDoctor =
+      require('../services/ServiceNetworkDoctor') as typeof import('../services/ServiceNetworkDoctor');
+    const value = new ServiceNetworkDoctor.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceNetworkDoctor', { value });
+    return value;
+  }
+
+  get serviceOneKeyID() {
+    const Service =
+      require('../services/ServiceOneKeyID') as typeof import('../services/ServiceOneKeyID');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceOneKeyID', { value });
+    return value;
+  }
+
+  get serviceRookieGuide() {
+    const Service =
+      require('../services/ServiceRookieGuide') as typeof import('../services/ServiceRookieGuide');
+    const value = new Service.default({
+      backgroundApi: this,
+    });
+    Object.defineProperty(this, 'serviceRookieGuide', { value });
     return value;
   }
 }

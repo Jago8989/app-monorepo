@@ -1,18 +1,13 @@
-// ERROR: (init localStorage in web, but ext background cannot support localStorage)
-//    redux-persist failed to create sync storage. falling back to noop storage.
-// import storage from 'redux-persist/lib/storage';
-
-import { buildAppStorageFactory } from './appSetting';
-import { createPrintMethod } from './createPrintMethod';
+import { buildAppStorageFactory } from './appStorageBuildFactory';
 import mockStorageInstance from './instance/mockStorageInstance';
-import webStorageInstance from './instance/webStorageInstance';
+import {
+  webStorage,
+  webStorageGlobalStates,
+  webStorageLegacy,
+  webStorageSimpleDB,
+} from './instance/webStorageInstance';
 
-import type { AsyncStorageStatic } from '@react-native-async-storage/async-storage';
-
-// const appStorage: AsyncStorageStatic = extensionStorageInstance; // v4
-const appStorage: AsyncStorageStatic = webStorageInstance; // v5
-
-export const mockStorage = mockStorageInstance;
+import type { IAppStorageHub } from './appStorageTypes';
 
 /*
 - Extension internal: ExtensionStorage
@@ -21,9 +16,14 @@ export const mockStorage = mockStorageInstance;
 - Desktop | Web: WebStorage -> IndexedDB
  */
 
-if (process.env.NODE_ENV !== 'production') {
-  global.$$appStorage = appStorage;
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-  global.$$appStorage.print = createPrintMethod({ storage: appStorage });
-}
-export default buildAppStorageFactory(appStorage);
+const appStorage = buildAppStorageFactory(webStorage);
+export default appStorage;
+export const storageHub: IAppStorageHub = {
+  // const appStorage: AsyncStorageStatic = extensionStorageInstance; // v4
+  appStorage, // v5
+  _mockStorage: mockStorageInstance,
+  // web storage
+  _webStorageLegacy: buildAppStorageFactory(webStorageLegacy),
+  $webStorageSimpleDB: buildAppStorageFactory(webStorageSimpleDB),
+  $webStorageGlobalStates: buildAppStorageFactory(webStorageGlobalStates),
+};

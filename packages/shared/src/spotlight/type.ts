@@ -1,8 +1,18 @@
 export enum ESpotlightTour {
   createAllNetworks = 'createAllNetworks',
-  oneKeyProBanner = 'oneKeyProBanner',
   allNetworkAccountValue = 'allNetworkAccountValue',
   switchDappAccount = 'switchDappAccount',
+  showFloatingIconDialog = 'showFloatingIconDialog',
+  referAFriend = 'referAFriend',
+  earnRewardAlert = 'earnRewardAlert',
+  allNetworksInfo = 'allNetworksInfo',
+  earnRewardHistory = 'earnRewardHistory',
+  showDevelopmentBuildWarningDialog = 'showDevelopmentBuildWarningDialog',
+  splitViewFirstPrompt = 'splitViewFirstPrompt',
+  perpLayoutSettingsMenu = 'perpLayoutSettingsMenu',
+  perpLayoutSettings = 'perpLayoutSettings',
+  perpDesktopChartResize = 'perpDesktopChartResize',
+  portfolioMoreMenu = 'portfolioMoreMenu',
 }
 
 export type ITourTripTimes = number;

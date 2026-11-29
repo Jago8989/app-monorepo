@@ -6,7 +6,6 @@ import {
   INDEX_PLACEHOLDER,
 } from '@onekeyhq/shared/src/engine/engineConsts';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
 
 import settingsBtc from '../btc/settings';
 
@@ -52,15 +51,18 @@ const accountDeriveInfo: IAccountDeriveInfoMapLtc = {
     coinType: COINTYPE_LTC,
     coinName: COINNAME_LTC,
     label: 'Legacy',
-    desc: `${appLocale.intl.formatMessage({
+    descI18n: {
       id: ETranslations.litecoin_legacy_desc,
-    })} BIP44, P2PKH, Base58`,
+      data: {},
+    },
     addressEncoding: EAddressEncodings.P2PKH,
   },
 };
 
 const settings: IVaultSettings = {
   ...settingsBtc,
+  // Clear inherited [ledger] — Ledger does not support LTC.
+  supportedThirdPartyVendors: undefined,
   accountDeriveInfo,
   impl: IMPL_LTC,
   coinTypeDefault: COINTYPE_LTC,
@@ -70,8 +72,12 @@ const settings: IVaultSettings = {
   estimatedFeePollingInterval: 60,
 
   dappInteractionEnabled: false,
-  mergeDeriveAssetsEnabled: false,
+  mergeDeriveAssetsEnabled: true,
   qrAccountEnabled: false,
+  replaceTxEnabled: false,
+
+  createAllDeriveTypeAccountsByDefault: false,
+  enabledInternalSignAndVerify: false,
 };
 
 export default Object.freeze(settings);

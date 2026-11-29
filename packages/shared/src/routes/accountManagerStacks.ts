@@ -4,7 +4,9 @@ import type {
   IDBAccount,
   IDBDevice,
   IDBIndexedAccount,
+  IDBWallet,
 } from '@onekeyhq/kit-bg/src/dbs/local/types';
+import type { IAccountDeriveTypes } from '@onekeyhq/kit-bg/src/vaults/types';
 
 export enum EAccountManagerStacksRoutes {
   AccountSelectorStack = 'AccountSelectorStack',
@@ -12,11 +14,20 @@ export enum EAccountManagerStacksRoutes {
   BatchCreateAccountForm = 'BatchCreateAccountForm',
   BatchCreateAccountPreview = 'BatchCreateAccountPreview',
   HardwareHomeScreenModal = 'HardwareHomeScreenModal',
+  PageResolveSameWallets = 'PageResolveSameWallets',
+  BotWalletManager = 'BotWalletManager',
+  PrivacyNetworks = 'PrivacyNetworks',
 }
 
 export type IAccountSelectorRouteParamsExtraConfig = {
-  linkNetwork?: boolean;
+  linkNetwork?: boolean; // if true, the account selector will link the network of the selected account
+  linkNetworkId?: string;
+  linkNetworkDeriveType?: IAccountDeriveTypes;
   editable?: boolean;
+  hideNonBackedUpWallet?: boolean;
+  keepAllOtherAccounts?: boolean;
+  allowSelectEmptyAccount?: boolean;
+  hideAddress?: boolean;
 };
 
 export type IExportAccountSecretKeysRouteParams = {
@@ -42,5 +53,19 @@ export type IAccountManagerStacksParamList = {
   };
   [EAccountManagerStacksRoutes.HardwareHomeScreenModal]: {
     device: IDBDevice;
+  };
+  [EAccountManagerStacksRoutes.PageResolveSameWallets]: {
+    sameWallets: {
+      walletHash: string;
+      wallets: IDBWallet[];
+    }[];
+  };
+  [EAccountManagerStacksRoutes.BotWalletManager]: {
+    parentKeylessWalletId: string;
+  };
+  [EAccountManagerStacksRoutes.PrivacyNetworks]: {
+    walletId: string;
+    // Set when opened from one chain's token page: show only that chain.
+    networkId?: string;
   };
 };

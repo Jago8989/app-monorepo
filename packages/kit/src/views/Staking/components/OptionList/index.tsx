@@ -85,27 +85,33 @@ const OptionItem = ({
   const { extraFields, activeId } = useContext(OptionListContext);
   const active = activeId === item.id;
   const intl = useIntl();
+  const isDisabled = item.extra?.disabled;
   return (
     <Stack px="$5" py="$2">
       <YStack
         group
-        onPress={() => onPress?.({ item })}
+        onPress={isDisabled ? undefined : () => onPress?.({ item })}
         borderWidth={StyleSheet.hairlineWidth}
-        borderColor={active ? '$borderActive' : '$borderSubdued'}
+        borderColor={active && !isDisabled ? '$borderActive' : '$borderSubdued'}
         borderRadius="$3"
         borderCurve="continuous"
         overflow="hidden"
         userSelect="none"
+        opacity={isDisabled ? 0.5 : 1}
+        cursor={isDisabled ? 'not-allowed' : 'pointer'}
       >
         <XStack
           bg="$bgSubdued"
-          $group-hover={{
-            bg: '$bgHover',
-          }}
-          $group-press={{
-            bg: '$bgActive',
-          }}
-          $group-
+          {...(isDisabled
+            ? {}
+            : {
+                '$group-hover': {
+                  bg: '$bgHover',
+                },
+                '$group-press': {
+                  bg: '$bgActive',
+                },
+              })}
           px={14}
           py={12}
           jc="space-between"
@@ -145,6 +151,13 @@ const OptionItem = ({
               </Badge>
             </Stack>
           ) : null}
+          {item.extra?.badge ? (
+            <Stack>
+              <Badge badgeType={item.extra.badge.badgeType}>
+                <Badge.Text>{item.extra.badge.tag}</Badge.Text>
+              </Badge>
+            </Stack>
+          ) : null}
         </XStack>
         {extraFields && extraFields.length > 0 ? (
           <YStack py={12} px={14} gap={10}>
@@ -170,10 +183,10 @@ const ListEmptyComponent = () => {
     <Empty
       icon="ClockTimeHistoryOutline"
       title={intl.formatMessage({
-        id: ETranslations.global_no_transactions_yet,
+        id: ETranslations.earn_no_orders,
       })}
       description={intl.formatMessage({
-        id: ETranslations.global_no_transactions_yet_desc,
+        id: ETranslations.earn_no_orders_desc,
       })}
     />
   );
@@ -184,6 +197,7 @@ type IOptionListProps = {
   token: IToken;
   onPress?: IOnSelectOption;
   onConfirmText?: string;
+  onCancelText?: string;
   network?: {
     networkId: string;
     name: string;
@@ -191,6 +205,15 @@ type IOptionListProps = {
   };
   extraFields?: IExtraField[];
   ListHeaderComponent?: ComponentProps<typeof ListView>['ListHeaderComponent'];
+  description?: {
+    text: string;
+  };
+  /**
+   * Show the description whenever there is one. By default it only explains
+   * disabled items; a list whose note explains a badge instead (OK-61790,
+   * Unitas "In wallet") turns this on.
+   */
+  showDescription?: boolean;
 };
 
 export const OptionList = ({
@@ -199,12 +222,26 @@ export const OptionList = ({
   network,
   onPress,
   onConfirmText,
+  onCancelText,
   extraFields,
   ListHeaderComponent,
+  description,
+  showDescription,
 }: IOptionListProps) => {
   const appNavigation = useAppNavigation();
-  const [activeId, setActiveId] = useState(items[0]?.id);
+  // Find the first non-disabled item as the default active item
+  const firstEnabledItem = useMemo(
+    () => items.find((item) => !item.extra?.disabled),
+    [items],
+  );
+  const [activeId, setActiveId] = useState(firstEnabledItem?.id);
   const [loading, setLoading] = useState(false);
+
+  // Check if there are any disabled items to determine if we should show the description
+  const hasDisabledItems = useMemo(
+    () => items.some((item) => item.extra?.disabled),
+    [items],
+  );
 
   const renderItem = useCallback(
     ({ item }: { item: IOptionItem }) => (
@@ -236,22 +273,41 @@ export const OptionList = ({
 
   const isDisabled = useMemo(() => {
     if (!activeId) return true;
-    const find = items.find((item) => item.id === activeId && !item.isPending);
+    const find = items.find(
+      (item) =>
+        item.id === activeId && !item.isPending && !item.extra?.disabled,
+    );
     return !find;
   }, [activeId, items]);
+
+  const ListFooterComponent = useMemo(() => {
+    if ((hasDisabledItems || showDescription) && description?.text) {
+      return (
+        <Stack px="$5" py="$4">
+          <SizableText size="$bodySm" color="$textSubdued" textAlign="center">
+            {description.text}
+          </SizableText>
+        </Stack>
+      );
+    }
+    return null;
+  }, [hasDisabledItems, showDescription, description?.text]);
 
   return (
     <OptionListContext.Provider value={ctx}>
       <Stack>
         <ListView
+          useFlashList
           estimatedItemSize="$5"
           data={items}
           renderItem={renderItem}
           ListHeaderComponent={ListHeaderComponent}
           ListEmptyComponent={ListEmptyComponent}
+          ListFooterComponent={ListFooterComponent}
         />
         <Page.Footer
           onConfirmText={onConfirmText}
+          onCancelText={onCancelText}
           confirmButtonProps={{
             onPress: onSubmit,
             disabled: isDisabled,

@@ -4,10 +4,27 @@ import { bridgeSetup } from '@onekeyfe/extension-bridge-hosted';
 import type { IOffscreenApiMessagePayload } from '@onekeyhq/kit-bg/src/apis/IBackgroundApi';
 import offscreenApi from '@onekeyhq/kit-bg/src/offscreens/instance/offscreenApi';
 import { OFFSCREEN_API_MESSAGE_TYPE } from '@onekeyhq/kit-bg/src/offscreens/types';
+import appGlobals from '@onekeyhq/shared/src/appGlobals';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 
-export function offscreenSetup() {
+import type { JsBridgeBase } from '@onekeyfe/cross-inpage-provider-core';
+
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+const createOffscreenBridge = () => {
   const offscreenBridge = bridgeSetup.offscreen.createOffscreenJsBridge({
-    onPortConnect() {},
+    onPortConnect(port) {
+      port.onDisconnect.addListener(() => {
+        if (reconnectTimer) {
+          return;
+        }
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined;
+          appGlobals.extJsBridgeOffscreenToBg =
+            createOffscreenBridge() as unknown as JsBridgeBase;
+        }, 100);
+      });
+    },
     async receiveHandler(payload, bridge) {
       const msg = payload.data as IOffscreenApiMessagePayload | undefined;
       if (msg && msg.type === OFFSCREEN_API_MESSAGE_TYPE) {
@@ -17,11 +34,16 @@ export function offscreenSetup() {
       }
     },
   });
-  window.extJsBridgeOffscreenToBg = offscreenBridge;
 
   return offscreenBridge;
+};
 
-  // chrome.runtime.sendMessage
+export function offscreenSetup() {
+  const offscreenBridge = createOffscreenBridge();
+
+  appGlobals.extJsBridgeOffscreenToBg =
+    offscreenBridge as unknown as JsBridgeBase;
+  return offscreenBridge;
   // chrome.runtime.onMessage.addListener(
   //   (msg: IOffscreenApiMessagePayload, sender, sendResponse) => {
   //     (async () => {
@@ -32,7 +54,7 @@ export function offscreenSetup() {
   //           const result = await sdk[method](...params);
   //           sendResponse(result);
   //         } else {
-  //           throw new Error(
+  //           throw new OneKeyLocalError(
   //             `offscreen module method not found: ${module}.${method}()`,
   //           );
   //         }

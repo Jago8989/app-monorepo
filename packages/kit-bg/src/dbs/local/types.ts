@@ -2,6 +2,7 @@ import type {
   IBip39RevealableSeed,
   IBip39RevealableSeedEncryptHex,
 } from '@onekeyhq/core/src/secret';
+import type { EOAuthSocialLoginProvider } from '@onekeyhq/shared/src/consts/authConsts';
 import type {
   WALLET_TYPE_EXTERNAL,
   WALLET_TYPE_HD,
@@ -10,17 +11,29 @@ import type {
   WALLET_TYPE_QR,
   WALLET_TYPE_WATCHING,
 } from '@onekeyhq/shared/src/consts/dbConsts';
+import type { EPrimeCloudSyncDataType } from '@onekeyhq/shared/src/consts/primeConsts';
+import type {
+  IndexedDBObjectStorePromised,
+  IndexedDBPromised,
+} from '@onekeyhq/shared/src/IndexedDBPromised';
 import type { IAvatarInfo } from '@onekeyhq/shared/src/utils/emojiUtils';
+import type { EHardwareTransportType } from '@onekeyhq/shared/types';
 import type {
   INetworkAccount,
   IQrWalletAirGapAccount,
   IQrWalletAirGapAccountsInfo,
 } from '@onekeyhq/shared/types/account';
 import type {
+  EHardwareVendor,
+  IDeviceHomeScreen,
+  IHardwareGetPubOrAddressExtraInfo,
+  IHardwareOperationContext,
   IOneKeyDeviceFeatures,
+  IOneKeyDeviceState,
   IQrWalletDevice,
 } from '@onekeyhq/shared/types/device';
 import type { IExternalConnectionInfo } from '@onekeyhq/shared/types/externalWallet.types';
+import type { ICloudSyncRawDataJson } from '@onekeyhq/shared/types/prime/primeCloudSyncTypes';
 import type {
   IBaseConnectedSite,
   IBaseCreatedAt,
@@ -34,13 +47,19 @@ import type { ELocalDBStoreNames } from './localDBStoreNames';
 import type { RealmSchemaAccount } from './realm/schemas/RealmSchemaAccount';
 import type { RealmSchemaAccountDerivation } from './realm/schemas/RealmSchemaAccountDerivation';
 import type { RealmSchemaAddress } from './realm/schemas/RealmSchemaAddress';
+import type { RealmSchemaCloudSyncItem } from './realm/schemas/RealmSchemaCloudSyncItem';
 import type { RealmSchemaContext } from './realm/schemas/RealmSchemaContext';
 import type { RealmSchemaCredential } from './realm/schemas/RealmSchemaCredential';
 import type { RealmSchemaDevice } from './realm/schemas/RealmSchemaDevice';
+import type { RealmSchemaHardwareHomeScreen } from './realm/schemas/RealmSchemaHardwareHomeScreen';
 import type { RealmSchemaIndexedAccount } from './realm/schemas/RealmSchemaIndexedAccount';
 import type { RealmSchemaWallet } from './realm/schemas/RealmSchemaWallet';
 import type { IDeviceType, SearchDevice } from '@onekeyfe/hd-core';
-import type { DBSchema, IDBPObjectStore } from 'idb';
+import type {
+  EFirmwareType,
+  HardwareConnectProtocol,
+} from '@onekeyfe/hd-shared';
+import type { DBSchema } from 'idb';
 
 // ---------------------------------------------- base
 export type IDBBaseObject = {
@@ -52,17 +71,24 @@ export type IDBBaseObjectWithName = IDBBaseObject & {
 };
 export type IDBContext = {
   id: string; // DB_MAIN_CONTEXT_ID
-  nextHD: number;
-  nextWalletNo: number;
+  nextHD: number; // HD wallet counter: used to generate HD wallet ID (hd-{nextHD}) and default wallet name (Wallet {nextHD})
+  nextWalletNo: number; // Global wallet number counter: used for sorting and displaying all wallet types (HD/HW/QR use auto-increment, Imported/Watching/External/Keyless use fixed numbers)
   verifyString: string;
+  localPasswordKdfUpgraded?: boolean;
+  localPasswordKdfUpgradedTargetIterations?: number;
+  localPasswordKdfUpgradeLastScannedCredentialId?: string;
+  localSecretEnvelopeCredentialMigrated?: boolean;
+  localSecretEnvelopeCredentialMigratedTargetVersion?: number;
+  localSecretEnvelopeCredentialMigrationLastScannedCredentialId?: string;
   networkOrderChanged?: boolean;
-  backupUUID: string;
+  backupUUID: string; // deprecated
   nextSignatureMessageId: number;
   nextSignatureTransactionId: number;
   nextConnectedSiteId: number;
 };
 export type IDBApiGetContextOptions = {
   verifyPassword?: string;
+  skipLazyUpgrade?: boolean;
 };
 
 // ---------------------------------------------- credential
@@ -97,7 +123,7 @@ export type IDBExportedCredential =
 export type IDBCredentialBase = {
   id: string;
   // type: 'imported' | 'hd';
-  credential: IBip39RevealableSeedEncryptHex;
+  credential: string;
 };
 // ---------------------------------------------- wallet
 export type IDBWalletId =
@@ -121,6 +147,14 @@ export type IDBWalletNextIdKeys =
   | 'accountGlobalNum'
   | 'hiddenWalletNum';
 export type IDBWalletNextIds = Partial<Record<IDBWalletNextIdKeys, number>>;
+export type IKeylessWalletDetailsInfo = {
+  keylessOwnerId: string;
+  // Because there was a bug in the earlier version of the program, if a user logged in with the same email address using both Google and Apple, the Keyless Providers field would become permanently fixed to the first provider used.
+  // This means that for some of our older users, this specific field might be inaccurate, as it never updated during subsequent logins.
+  keylessProvider: EOAuthSocialLoginProvider;
+  avatarProvider?: EOAuthSocialLoginProvider;
+  socialUserIdHash: string;
+};
 export type IDBWallet = IDBBaseObjectWithName & {
   type: IDBWalletType;
   backuped: boolean;
@@ -135,60 +169,121 @@ export type IDBWallet = IDBBaseObjectWithName & {
   // };
   nextIds: IDBWalletNextIds;
   associatedDevice?: string; // alias to `dbDeviceId`
+  associatedDeviceInfo?: IDBDevice; // readonly field
   avatar?: IDBAvatar;
   avatarInfo?: IAvatarInfo; // readonly field
   hiddenWallets?: IDBWallet[]; // readonly field
+  dbAccounts?: IDBAccount[]; // readonly field
+  dbIndexedAccounts?: IDBIndexedAccount[]; // readonly field
   isTemp?: boolean;
+  isMocked?: boolean;
+  isKeyless?: boolean;
+  keylessDetails?: string; // JSON.stringify(keylessDetailsInfo)
+  keylessDetailsInfo?: IKeylessWalletDetailsInfo; // readonly field
   passphraseState?: string;
   walletNo: number;
   walletOrderSaved?: number; // db field
   walletOrder?: number; // readonly field
   firstEvmAddress?: string;
-  hash?: string; // hd wallet only
-  xfp?: string; // qr wallet only
+  hash?: string; // hd wallet only ( hashed mnemonic )
+  xfp?: string; // shortXfp--firstTaprootXpub
   airGapAccountsInfoRaw?: string;
   airGapAccountsInfo?: IQrWalletAirGapAccountsInfo;
+  deprecated?: boolean; // hw wallet only
+  firmwareTypeAtCreated?: EFirmwareType;
 };
 export type IDBCreateHDWalletParams = {
   password: string;
   rs: IBip39RevealableSeedEncryptHex;
   backuped: boolean;
   name?: string;
-  walletHash?: string;
+  walletHash: string;
+  walletXfp: string;
   avatar?: IAvatarInfo;
+  isKeylessWallet?: boolean;
+  keylessDetailsInfo?: IKeylessWalletDetailsInfo;
+  skipAddHDNextIndexedAccount?: boolean;
+  overrideWalletId?: string;
+  applyRestoreSyncPolicy?: boolean;
+  creationSource?: 'create' | 'import';
+  recoverUnavailableSecureStorageKey?: boolean;
 };
 export type IDBCreateHwWalletParamsBase = {
   name?: string;
-  device: SearchDevice;
+  device: Omit<SearchDevice, 'commType'>;
   features: IOneKeyDeviceFeatures;
+  connectProtocol?: HardwareConnectProtocol;
+  /** Unified OneKey SDK state snapshot populated only by background services. */
+  deviceState?: IOneKeyDeviceState;
   isFirmwareVerified?: boolean;
   skipDeviceCancel?: boolean;
   hideCheckingDeviceLoading?: boolean;
   defaultIsTemp?: boolean;
+  isMockedStandardHwWallet?: boolean;
+  isAttachPinMode?: boolean;
+  vendor?: EHardwareVendor;
+  /** Runtime-only hardware context. Never persisted to the local database. */
+  hardwareOperationContext?: IHardwareOperationContext;
 };
 export type IDBCreateHwWalletParams = IDBCreateHwWalletParamsBase & {
   passphraseState?: string;
+  xfp?: string;
+  getFirstEvmAddressFn?: () => Promise<string | null>;
+  /** Returning anything other than `'match'` forces a fresh dbDeviceId. */
+  verifySeedMatchFn?: (
+    matchedDevice: IDBDevice,
+  ) => Promise<'match' | 'mismatch' | 'unknown'>;
+  fillingXfpByCallingSdk?: boolean;
+  transportType?: EHardwareTransportType; // Transport type used for this connection
 };
+
 export type IDBCreateQRWalletParams = {
   qrDevice: IQrWalletDevice;
   airGapAccounts: IQrWalletAirGapAccount[];
+  fullXfp?: string;
+  isMockedStandardHwWallet?: boolean;
+  existingDeviceId?: string;
+  firmwareTypeAtCreated?: EFirmwareType;
 };
 export type IDBSetWalletNameAndAvatarParams = {
+  isExplicitWalletMetadataEdit?: boolean;
+  passiveDeviceMetadata?: { dbDeviceId: string };
+  cloudSyncSource?: IDBCloudSyncItem;
+  // The canonical name retained in manual rename history before scene replay.
+  expectedCloudSyncWalletName?: string;
+  firstEvmAddress?: string;
   walletId: IDBWalletId;
   name?: string;
   avatar?: IAvatarInfo;
   shouldCheckDuplicate?: boolean;
+  skipSaveLocalSyncItem?: boolean; // avoid infinite loop sync
+  skipEmitEvent?: boolean;
+  applyRestoreSyncPolicy?: boolean;
 };
 export type IDBRemoveWalletParams = {
   walletId: string;
+  skipBackupWalletRemove?: boolean;
+  isRemoveToMocked?: boolean; // hw standard wallet mocked remove only
 };
-export type IDBSetAccountNameParams = {
+type IDBSetAccountNameParamsBase = {
+  cloudSyncSource?: IDBCloudSyncItem;
+  shouldCheckDuplicate?: boolean;
+  skipEventEmit?: boolean;
+  skipSaveLocalSyncItem?: boolean; // avoid infinite loop sync
+  applyRestoreSyncPolicy?: boolean;
+};
+export type IDBSetAccountNameParams = IDBSetAccountNameParamsBase & {
   accountId?: string;
   indexedAccountId?: string;
   name: string;
-  shouldCheckDuplicate?: boolean;
-  skipEventEmit?: boolean;
 };
+export type IDBSetUniversalIndexedAccountNameParams =
+  IDBSetAccountNameParamsBase & {
+    indexedAccountId: string | undefined;
+    index: number;
+    walletXfp: string | undefined;
+    name: string;
+  };
 export type IDBEnsureAccountNameNotDuplicateParams = {
   selfAccountOrIndexedAccountId?: string;
   walletId: string;
@@ -197,7 +292,14 @@ export type IDBEnsureAccountNameNotDuplicateParams = {
 export type IDBGetWalletsParams = {
   nestedHiddenWallets?: boolean | undefined;
   ignoreEmptySingletonWalletAccounts?: boolean | undefined;
+  ignoreNonBackedUpWallets?: boolean | undefined;
+  includingAccounts?: boolean | undefined;
+
+  allIndexedAccounts?: IDBIndexedAccount[] | undefined;
+  allWallets?: IDBWallet[] | undefined;
+  allDevices?: IDBDevice[] | undefined;
 };
+
 // ---------------------------------------------- account
 export type IDBAvatar = string; // stringify(IAvatarInfo)
 // IAvatar;
@@ -206,6 +308,8 @@ export type IDBAvatar = string; // stringify(IAvatarInfo)
 //   bgColor: string;
 // };
 export type IDBBaseAccount = IDBBaseObjectWithName & {
+  // TODO remove from DB
+  __hwExtraInfo__?: IHardwareGetPubOrAddressExtraInfo | undefined; // hardware wallet readonly field
   type: EDBAccountType | undefined;
   path: string;
   pathIndex?: number;
@@ -226,14 +330,20 @@ export type IDBBaseAccount = IDBBaseObjectWithName & {
 export type IDBSimpleAccount = IDBBaseAccount & {
   pub: string;
   address: string;
+  addresses?: Record<string, string>;
 };
 export type IDBUtxoAccount = IDBBaseAccount & {
   pub?: string; // TODO rename pubKey to pub
   xpub: string;
   xpubSegwit?: string; // wrap regular xpub into bitcoind native descriptor
   address: string; // Display/selected address
+
+  // oxlint-disable-next-line @cspell/spellchecker
   addresses: Record<string, string>; // { "0/0": "xxxx" }
   customAddresses?: Record<string, string>; // for btc dynamic custom address
+  // btc find-address feature: user-claimed off-gap receive addresses
+  // local-only field, MUST NOT be added to any cloud sync payload
+  findAddresses?: Record<string, string>; // { "0/100": "xxxx" }
 };
 export type IDBVariantAccount = IDBBaseAccount & {
   pub: string;
@@ -291,29 +401,86 @@ export type IDBAddAccountDerivationParams = {
 };
 
 // ---------------------------------------------- device
+/**
+ * One Trezor THP pairing credential blob. Opaque to the host (shipped back to
+ * the device verbatim on the next handshake) — mirrors `TrezorThpCredentials`
+ * from @onekeyfe/hwk-trezor-core. Persisted per-device in device settings so it
+ * dies with the device record on "forget device".
+ */
+export type ITrezorThpCredential = Record<string, unknown>;
 export type IDBDeviceSettings = {
   inputPinOnSoftware?: boolean;
   inputPinOnSoftwareSupport?: boolean;
+  chainFingerprints?: Record<string, string>;
+  // Keystone account keys first seen per `network:accountPath`. Exports are unsigned, so a later
+  // export that differs is refused instead of trusted.
+  keystoneAccountKeys?: Record<string, string>;
+  // Trezor THP pairing credentials for THIS device (autoconnect without
+  // re-pairing). Lives here so "forget device" clears it automatically.
+  thpCredentials?: ITrezorThpCredential[];
+  vendor?: EHardwareVendor;
+  /** Third-party device model id from SDK (e.g. 'nanoX'). Used for avatar mapping. */
+  vendorModel?: string;
+  /** Third-party device human-readable model name (e.g. 'Ledger Nano X'). */
+  vendorModelName?: string;
+  /** Third-party firmware version captured at connect time. */
+  vendorFirmwareVersion?: string;
 };
 export type IDBDevice = IDBBaseObjectWithName & {
-  features: string; // TODO rename to featuresRaw
-  featuresInfo?: IOneKeyDeviceFeatures; // readonly field // TODO rename to features
+  /**
+   * Legacy persisted Features field.
+   * OneKey DeviceState devices may store only `$app_*` local metadata here;
+   * V1 compatibility records, QR wallets, and third-party devices may persist full Features.
+   */
+  features: string;
+  /**
+   * Runtime compatibility projection, not the source of truth for OneKey devices.
+   * @deprecated OneKey flows should read deviceStateInfo; third-party devices still use this field.
+   */
+  featuresInfo?: IOneKeyDeviceFeatures & {
+    // only qr wallet
+    $app_firmware_type?: EFirmwareType;
+  };
+  deviceState?: string;
+  deviceStateInfo?: IOneKeyDeviceState;
+  /**
+   * Transport handshake protocol selected before device communication.
+   * This is independent from DeviceState.protocolVersion.
+   */
+  connectProtocol?: HardwareConnectProtocol;
   // TODO make index for better performance (getDeviceByQuery)
-  connectId: string; // alias mac\sn, never changed even if device reset
+  connectId: string; // alias BLE mac or USB sn, never changed even if device reset
   name: string;
   // TODO make index for better performance (getDeviceByQuery)
   uuid: string;
-  deviceId: string; // features.device_id changed after device reset
+  /** Wallet-lifecycle ID; stable across reboots and changes after wipe/reinitialization. */
+  deviceId: string;
   deviceType: IDeviceType;
   settingsRaw: string;
   settings?: IDBDeviceSettings;
   createdAt: number;
   updatedAt: number;
   verifiedAtVersion?: string;
+
+  // Last-known transport handles, never identity — compare on deviceId/XFP.
+  // Format varies: usbConnectId is a USB serial, EXCEPT for a Trezor added
+  // over desktop BLE where it holds the device_id; bleConnectId is a Trezor
+  // RPA that rotates on every advertising restart.
+  usbConnectId?: string;
+  bleConnectId?: string;
+
+  // Runtime field — populated by refillDeviceInfo() from settings.vendor, not a DB column
+  vendor?: EHardwareVendor;
 };
 export type IDBUpdateDeviceSettingsParams = {
   dbDeviceId: string;
   settings: IDBDeviceSettings;
+};
+export type IDBUpdateDeviceSettingsInPlaceParams = {
+  dbDeviceId: string;
+  /** Receives the settings as stored at write time; returns the settings
+   * to store, or undefined to leave the record untouched. */
+  updater: (settings: IDBDeviceSettings) => IDBDeviceSettings | undefined;
 };
 export type IDBUpdateFirmwareVerifiedParams = {
   device: IDBDevice;
@@ -337,6 +504,43 @@ export type IDBConnectedSite = IDBBaseObject &
   IBaseConnectedSite &
   IBaseCreatedAt;
 
+export type IDBHardwareHomeScreen = IDBBaseObject &
+  IDeviceHomeScreen &
+  IBaseCreatedAt;
+
+// ---------------------------------------------- prime cloud sync
+export type IDBCloudSyncItem = IDBBaseObject & {
+  // key: string; use id as key
+  rawKey: string;
+  rawData: string | undefined;
+  dataType: EPrimeCloudSyncDataType;
+  data: string | undefined;
+  dataTime: number | undefined;
+  isDeleted: boolean;
+
+  pwdHash: string;
+
+  localSceneUpdated: boolean;
+  serverUploaded: boolean;
+
+  // A local deletion waiting for the key of this record's Cloud space.
+  pendingPublicAccountDeletionAt?: number;
+  pendingPublicAccountDeletionHash?: string;
+
+  // IndexedDB-only proof of an exact, atomically applied remote hardware tombstone.
+  remoteHardwareAccountTombstoneProof?: string;
+
+  // runtime readonly field ----------------------------------------------
+  rawDataJson?: ICloudSyncRawDataJson;
+};
+
+export type ICloudSyncPoolExistingItem = Readonly<
+  Pick<
+    IDBCloudSyncItem,
+    'pwdHash' | 'dataType' | 'isDeleted' | 'localSceneUpdated'
+  >
+>;
+
 // DB SCHEMA map ----------------------------------------------
 export interface ILocalDBSchemaMap {
   [ELocalDBStoreNames.Context]: IDBContext;
@@ -350,6 +554,8 @@ export interface ILocalDBSchemaMap {
   [ELocalDBStoreNames.SignedMessage]: IDBSignedMessage;
   [ELocalDBStoreNames.SignedTransaction]: IDBSignedTransaction;
   [ELocalDBStoreNames.ConnectedSite]: IDBConnectedSite;
+  [ELocalDBStoreNames.CloudSyncItem]: IDBCloudSyncItem;
+  [ELocalDBStoreNames.HardwareHomeScreen]: IDBHardwareHomeScreen;
 }
 
 export interface IRealmDBSchemaMap {
@@ -364,6 +570,28 @@ export interface IRealmDBSchemaMap {
   [ELocalDBStoreNames.SignedMessage]: IDBSignedMessage;
   [ELocalDBStoreNames.SignedTransaction]: IDBSignedTransaction;
   [ELocalDBStoreNames.ConnectedSite]: IDBConnectedSite;
+  [ELocalDBStoreNames.CloudSyncItem]: RealmSchemaCloudSyncItem;
+  [ELocalDBStoreNames.HardwareHomeScreen]: RealmSchemaHardwareHomeScreen;
+}
+
+export type IIndexedBucketsMap = Record<
+  EIndexedDBBucketNames,
+  IndexedDBPromised<IIndexedDBSchemaMap>
+>;
+export const INDEXED_BUCKET_NAME_BACKUP_PREFIX = 'backup-';
+export enum EIndexedDBBucketNames {
+  // default = 'default',
+  // credential = 'credential', // credential, context
+  // wallet = 'wallet', // wallet, device
+  account = 'account_local-db_onekey-bucket', // account
+  // NOTE: Using inline string instead of template literal for SWC/Rspack compatibility
+  backupAccount = 'backup-account_local-db_onekey-bucket', // account
+  address = 'address_local-db_onekey-bucket', // address to account map
+  archive = 'archive_local-db_onekey-bucket', // connected site, signed message, signed transaction
+
+  // using independent cloudsync bucket will cause transaction nesting, causing one of the transactions to terminate automatically, so it is still necessary to share the same bucket with account
+  // cloudSync = 'cloud-sync_local-db_onekey-bucket', // cloud sync
+  // misc = 'misc', // misc
 }
 
 export interface IIndexedDBSchemaMap extends DBSchema {
@@ -413,84 +641,108 @@ export interface IIndexedDBSchemaMap extends DBSchema {
     key: string;
     value: IDBConnectedSite;
   };
+  [ELocalDBStoreNames.CloudSyncItem]: {
+    key: string;
+    value: IDBCloudSyncItem;
+  };
+  [ELocalDBStoreNames.HardwareHomeScreen]: {
+    key: string;
+    value: IDBHardwareHomeScreen;
+  };
 }
 
 export type ILocalDBTransactionStores = {
-  [ELocalDBStoreNames.Context]: IDBPObjectStore<
+  [ELocalDBStoreNames.Context]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.Context[],
     ELocalDBStoreNames.Context,
     'readwrite'
   >;
-  [ELocalDBStoreNames.Credential]: IDBPObjectStore<
+  [ELocalDBStoreNames.Credential]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.Credential[],
     ELocalDBStoreNames.Credential,
     'readwrite'
   >;
-  [ELocalDBStoreNames.Wallet]: IDBPObjectStore<
+  [ELocalDBStoreNames.Wallet]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.Wallet[],
     ELocalDBStoreNames.Wallet,
     'readwrite'
   >;
-  [ELocalDBStoreNames.Account]: IDBPObjectStore<
+  [ELocalDBStoreNames.Account]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.Account[],
     ELocalDBStoreNames.Account,
     'readwrite'
   >;
-  [ELocalDBStoreNames.IndexedAccount]: IDBPObjectStore<
+  [ELocalDBStoreNames.IndexedAccount]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.IndexedAccount[],
     ELocalDBStoreNames.IndexedAccount,
     'readwrite'
   >;
-  [ELocalDBStoreNames.AccountDerivation]: IDBPObjectStore<
+  [ELocalDBStoreNames.AccountDerivation]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.AccountDerivation[],
     ELocalDBStoreNames.AccountDerivation,
     'readwrite'
   >;
-  [ELocalDBStoreNames.Device]: IDBPObjectStore<
+  [ELocalDBStoreNames.Device]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.Device[],
     ELocalDBStoreNames.Device,
     'readwrite'
   >;
-  [ELocalDBStoreNames.Address]: IDBPObjectStore<
+  [ELocalDBStoreNames.Address]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.Address[],
     ELocalDBStoreNames.Address,
     'readwrite'
   >;
-  [ELocalDBStoreNames.SignedMessage]: IDBPObjectStore<
+  [ELocalDBStoreNames.SignedMessage]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.SignedMessage[],
     ELocalDBStoreNames.SignedMessage,
     'readwrite'
   >;
-  [ELocalDBStoreNames.SignedTransaction]: IDBPObjectStore<
+  [ELocalDBStoreNames.SignedTransaction]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.SignedTransaction[],
     ELocalDBStoreNames.SignedTransaction,
     'readwrite'
   >;
-  [ELocalDBStoreNames.ConnectedSite]: IDBPObjectStore<
+  [ELocalDBStoreNames.ConnectedSite]: IndexedDBObjectStorePromised<
     IIndexedDBSchemaMap,
     ELocalDBStoreNames.ConnectedSite[],
     ELocalDBStoreNames.ConnectedSite,
     'readwrite'
   >;
+  [ELocalDBStoreNames.CloudSyncItem]: IndexedDBObjectStorePromised<
+    IIndexedDBSchemaMap,
+    ELocalDBStoreNames.CloudSyncItem[],
+    ELocalDBStoreNames.CloudSyncItem,
+    'readwrite'
+  >;
+  [ELocalDBStoreNames.HardwareHomeScreen]: IndexedDBObjectStorePromised<
+    IIndexedDBSchemaMap,
+    ELocalDBStoreNames.HardwareHomeScreen[],
+    ELocalDBStoreNames.HardwareHomeScreen,
+    'readwrite'
+  >;
 };
+
+// TODO generic type of bucketName
 export interface ILocalDBTransaction {
   stores?: ILocalDBTransactionStores;
+  deferCloudSyncUntilCommit?: (items: IDBCloudSyncItem[]) => void;
+  bucketName: EIndexedDBBucketNames;
 }
 
 export type ILocalDBRecord<T extends ELocalDBStoreNames> = ILocalDBSchemaMap[T];
 
 export type ILocalDBRecordPair<T extends ELocalDBStoreNames> = [
-  ILocalDBRecord<T>,
+  ILocalDBRecord<T> | null | undefined,
   IRealmDBSchemaMap[T] | null,
 ];
 
@@ -501,6 +753,7 @@ export interface ILocalDBGetRecordsCountParams<T extends ELocalDBStoreNames> {
 export interface ILocalDBTxGetRecordsCountParams<T extends ELocalDBStoreNames> {
   tx: ILocalDBTransaction;
   name: T;
+  id?: string;
 }
 export interface ILocalDBGetRecordsCountResult {
   count: number;
@@ -520,11 +773,18 @@ export interface ILocalDBGetRecordByIdParams<T extends ELocalDBStoreNames> {
   id: string;
 }
 export type ILocalDBGetRecordByIdResult<T extends ELocalDBStoreNames> =
-  ILocalDBRecord<T>;
+  | ILocalDBRecord<T>
+  | null
+  | undefined;
+
+// GetRecordIds
+export interface ILocalDBGetRecordIdsParams<T extends ELocalDBStoreNames> {
+  name: T;
+}
+export type ILocalDBGetRecordIdsResult = string[];
 
 // GetRecords
 export type ILocalDBGetRecordsQuery = {
-  ids?: string[];
   limit?: number;
   offset?: number;
 };
@@ -533,17 +793,44 @@ export type ILocalDBTxGetAllRecordsParams<T extends ELocalDBStoreNames> = {
   name: T;
 } & ILocalDBGetRecordsQuery;
 export interface ILocalDBTxGetAllRecordsResult<T extends ELocalDBStoreNames> {
-  recordPairs: ILocalDBRecordPair<T>[];
-  records: ILocalDBRecord<T>[];
+  recordPairs: Array<ILocalDBRecordPair<T>>;
+  records: Array<ILocalDBRecord<T>>;
 }
 
 export type ILocalDBGetAllRecordsParams<T extends ELocalDBStoreNames> = {
   name: T;
 } & ILocalDBGetRecordsQuery;
 export interface ILocalDBGetAllRecordsResult<T extends ELocalDBStoreNames> {
-  records: ILocalDBRecord<T>[];
+  records: Array<ILocalDBRecord<T>>;
   // recordPairs is only available of txGetAllRecords()
 }
+
+export type ILocalDBGetRecordsByIdsQuery = {
+  ids: string[];
+};
+export type ILocalDBTxGetRecordsByIdsParams<T extends ELocalDBStoreNames> = {
+  tx: ILocalDBTransaction;
+  name: T;
+} & ILocalDBGetRecordsByIdsQuery;
+export interface ILocalDBTxGetRecordsByIdsResult<T extends ELocalDBStoreNames> {
+  recordPairs: Array<ILocalDBRecordPair<T> | null | undefined>;
+  records: Array<ILocalDBRecord<T> | null | undefined>;
+}
+
+export type ILocalDBGetRecordsByIdsParams<T extends ELocalDBStoreNames> = {
+  name: T;
+} & ILocalDBGetRecordsByIdsQuery;
+export interface ILocalDBGetRecordsByIdsResult<T extends ELocalDBStoreNames> {
+  records: Array<ILocalDBRecord<T> | null | undefined>;
+  // recordPairs is only available of txGetAllRecords()
+}
+
+// GetRecordIds
+export interface ILocalDBTxGetRecordIdsParams<T extends ELocalDBStoreNames> {
+  tx: ILocalDBTransaction;
+  name: T;
+}
+export type ILocalDBTxGetRecordIdsResult = string[];
 
 // UpdateRecords
 export interface ILocalDBTxUpdateRecordsParams<T extends ELocalDBStoreNames> {
@@ -568,7 +855,12 @@ export interface ILocalDBTxAddRecordsResult {
 }
 
 // RemoveRecords
-
+export interface ILocalDBRemoveRecordsParams<T extends ELocalDBStoreNames> {
+  name: T;
+  recordPairs?: ILocalDBRecordPair<T>[];
+  ids?: string[];
+  ignoreNotFound?: boolean;
+}
 export interface ILocalDBTxRemoveRecordsParams<T extends ELocalDBStoreNames> {
   tx: ILocalDBTransaction;
   name: T;
@@ -587,11 +879,26 @@ export type ILocalDBWithTransactionTask<T> = (
   tx: ILocalDBTransaction,
 ) => Promise<T>;
 export type ILocalDBWithTransactionOptions = {
+  observeIndexedTransaction?: (event: string, error?: unknown) => void;
+  skipCloudCredentialWarmup?: boolean;
+  // IndexedDB only. Required before retrying another business transaction
+  // after a deliberately declined optional pool write.
+  confirmRollbackOnError?: boolean;
+  // Optional transactional veto, checked synchronously with explicit commit.
+  assertCanCommit?: (canCommit: boolean) => void;
   readOnly?: boolean;
+  /**
+   * Let the transaction run while the disk-full guard is raised. Set it for
+   * space-freeing work (record removal, store clearing): deleting local data is
+   * the main way a user recovers from exhausted storage, so blocking it would
+   * turn a recoverable state into a dead end.
+   */
+  allowWhenStorageFull?: boolean;
 };
 
 export interface ILocalDBAgent {
   withTransaction<T>(
+    bucketName: EIndexedDBBucketNames,
     task: ILocalDBWithTransactionTask<T>,
     options?: ILocalDBWithTransactionOptions,
   ): Promise<T>;
@@ -607,9 +914,17 @@ export interface ILocalDBAgent {
     params: ILocalDBGetAllRecordsParams<T>,
   ): Promise<ILocalDBGetAllRecordsResult<T>>;
 
+  getRecordsByIds<T extends ELocalDBStoreNames>(
+    params: ILocalDBGetRecordsByIdsParams<T>,
+  ): Promise<ILocalDBGetRecordsByIdsResult<T>>;
+
   getRecordById<T extends ELocalDBStoreNames>(
     params: ILocalDBGetRecordByIdParams<T>,
   ): Promise<ILocalDBGetRecordByIdResult<T>>;
+
+  getRecordIds<T extends ELocalDBStoreNames>(
+    params: ILocalDBGetRecordIdsParams<T>,
+  ): Promise<ILocalDBGetRecordIdsResult>;
 
   txGetRecordsCount<T extends ELocalDBStoreNames>(
     params: ILocalDBTxGetRecordsCountParams<T>,
@@ -619,9 +934,17 @@ export interface ILocalDBAgent {
     params: ILocalDBTxGetAllRecordsParams<T>,
   ): Promise<ILocalDBTxGetAllRecordsResult<T>>;
 
+  txGetRecordsByIds<T extends ELocalDBStoreNames>(
+    params: ILocalDBTxGetRecordsByIdsParams<T>,
+  ): Promise<ILocalDBTxGetRecordsByIdsResult<T>>;
+
   txGetRecordById<T extends ELocalDBStoreNames>(
     params: ILocalDBTxGetRecordByIdParams<T>,
   ): Promise<ILocalDBTxGetRecordByIdResult<T>>;
+
+  txGetRecordIds<T extends ELocalDBStoreNames>(
+    params: ILocalDBTxGetRecordIdsParams<T>,
+  ): Promise<ILocalDBGetRecordIdsResult>;
 
   // TODO batch update/add/remove
   txUpdateRecords<T extends ELocalDBStoreNames>(

@@ -1,57 +1,53 @@
 import type { ReactNode } from 'react';
-import { memo, useMemo } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 
-import { useIntl } from 'react-intl';
-import { useMedia } from 'tamagui';
-
-import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
-import { type IIconButtonProps, Shortcut, Tooltip } from '../../../actions';
-import { XStack } from '../../../primitives';
+import { type IIconButtonProps } from '../../../actions';
 
 import HeaderButtonGroup from './HeaderButtonGroup';
-import HeaderCollapseButton from './HeaderCollapseButton';
 import HeaderIconButton from './HeaderIconButton';
 
 import type { IOnekeyStackHeaderProps } from './HeaderScreenOptions';
-import type { HeaderBackButtonProps } from '@react-navigation/elements/src/types';
+import type { HeaderBackButtonProps } from '@react-navigation/elements';
 
 type INavButtonProps = Omit<IIconButtonProps, 'icon' | 'testID'>;
 
 export function NavBackButton(props: INavButtonProps) {
+  const iconProps = useMemo(
+    () =>
+      platformEnv.isDesktop
+        ? { color: '$icon' as const, ...props.iconProps }
+        : props.iconProps,
+    [props.iconProps],
+  );
+
   return (
     <HeaderIconButton
       icon="ChevronLeftOutline"
       {...(platformEnv.isNativeIOS && { pressStyle: undefined })}
       testID="nav-header-back"
       {...props}
+      iconProps={iconProps}
     />
   );
 }
 
-export function NavCloseButton(props: INavButtonProps) {
-  const intl = useIntl();
-  const title = useMemo(
-    () => (
-      <XStack>
-        <Tooltip.Text>
-          {intl.formatMessage({ id: ETranslations.global_close })}
-        </Tooltip.Text>
-        {!platformEnv.isExtensionUiPopup ? (
-          <Shortcut pl="$2">
-            <Shortcut.Key>ESC</Shortcut.Key>
-          </Shortcut>
-        ) : null}
-      </XStack>
-    ),
-    [intl],
+export function NavCloseButton({ onPress, ...props }: INavButtonProps) {
+  const onPressRef = useRef(onPress);
+  useLayoutEffect(() => {
+    onPressRef.current = onPress;
+  }, [onPress]);
+  const handlePress = useCallback<NonNullable<INavButtonProps['onPress']>>(
+    (event) => onPressRef.current?.(event),
+    [],
   );
   return (
     <HeaderIconButton
-      title={title}
       icon="CrossedLargeOutline"
       testID="nav-header-close"
+      onPressDebounce={300}
+      onPress={onPress ? handlePress : undefined}
       {...props}
     />
   );
@@ -60,18 +56,20 @@ export function NavCloseButton(props: INavButtonProps) {
 function HeaderBackButton({
   isModelScreen,
   isRootScreen,
+  isOnboardingScreen,
+  isWebViewScreen,
   canGoBack,
-  disableClose,
   renderLeft,
   ...props
 }: IOnekeyStackHeaderProps &
   HeaderBackButtonProps & {
     renderLeft?: (props: any) => ReactNode | undefined;
+    canGoBack?: boolean;
   }) {
-  const isVerticalLayout = useMedia().md;
-
-  const showCloseButton = isModelScreen && !isRootScreen && !canGoBack;
-  const showCollapseButton = isRootScreen && !isVerticalLayout;
+  const showCloseButton =
+    (isModelScreen || isOnboardingScreen || isWebViewScreen) &&
+    !isRootScreen &&
+    !canGoBack;
   const showBackButton = canGoBack || showCloseButton;
 
   const renderBackButton = () => {
@@ -84,20 +82,14 @@ function HeaderBackButton({
     return null;
   };
 
-  const renderCollapseButton = () =>
-    showCollapseButton ? (
-      <HeaderCollapseButton isRootScreen={isRootScreen} />
-    ) : null;
-
   // If neither button should be shown, return null early.
-  if (!showCollapseButton && !showBackButton && !renderLeft) {
+  if (!showBackButton && !renderLeft) {
     return null;
   }
 
   return (
-    <HeaderButtonGroup mr="$4">
-      {renderCollapseButton()}
-      {!disableClose && !renderLeft ? renderBackButton() : null}
+    <HeaderButtonGroup mr="$3">
+      {!renderLeft ? renderBackButton() : null}
       {renderLeft
         ? renderLeft({
             canGoBack,

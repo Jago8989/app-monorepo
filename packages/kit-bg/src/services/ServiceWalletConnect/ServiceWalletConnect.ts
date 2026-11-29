@@ -1,4 +1,3 @@
-import { getSdkError } from '@walletconnect/utils';
 import { uniq } from 'lodash';
 
 import {
@@ -6,6 +5,7 @@ import {
   backgroundMethod,
   toastIfError,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
@@ -34,10 +34,18 @@ import type { IConnectionAccountInfo } from '@onekeyhq/shared/types/dappConnecti
 
 import ServiceBase from '../ServiceBase';
 
+import walletConnectClient from './walletConnectClient';
 import { WalletConnectDappSide } from './WalletConnectDappSide';
+import { walletConnectDiagnostics } from './WalletConnectDiagnostics';
 
+import type { WalletKitTypes } from '@reown/walletkit';
 import type { ProposalTypes, SessionTypes } from '@walletconnect/types';
-import type { Web3WalletTypes } from '@walletconnect/web3wallet';
+
+function getSupportedNamespaceImpl(namespace: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(namespaceToImplsMap, namespace)
+    ? namespaceToImplsMap[namespace as INamespaceUnion]
+    : undefined;
+}
 
 @backgroundClass()
 class ServiceWalletConnect extends ServiceBase {
@@ -49,6 +57,33 @@ class ServiceWalletConnect extends ServiceBase {
   dappSide = new WalletConnectDappSide({
     backgroundApi: this.backgroundApi,
   });
+
+  @backgroundMethod()
+  async getWalletSideDiagnostics() {
+    return walletConnectDiagnostics.getSnapshot();
+  }
+
+  @backgroundMethod()
+  async getDappSideConnectionProgress() {
+    // Read only: opening a progress UI must never initialize a client or socket.
+    return this.dappSide.getConnectionProgress();
+  }
+
+  @backgroundMethod()
+  async clearWalletSideDiagnosticEvents() {
+    walletConnectDiagnostics.clear();
+  }
+
+  @backgroundMethod()
+  async abortConnectPairing({ uri }: { uri: string }) {
+    const cancelled = await this.dappSide.abortConnectPairing({ uri });
+    // the pairing uri query carries the symKey, never log it
+    console.log(
+      'abortConnectPairing current attempt: ',
+      uri.split('?')[0],
+      cancelled,
+    );
+  }
 
   @backgroundMethod()
   @toastIfError()
@@ -69,7 +104,7 @@ class ServiceWalletConnect extends ServiceBase {
     walletConnectChainId?: IWalletConnectChainString,
   ): Promise<IWalletConnectChainInfo | undefined> {
     if (!walletConnectChainId || !walletConnectChainId.includes(':')) {
-      throw new Error(
+      throw new OneKeyLocalError(
         `WalletConnect ChainId not valid: ${walletConnectChainId || ''}`,
       );
     }
@@ -154,7 +189,7 @@ class ServiceWalletConnect extends ServiceBase {
     });
     const wcChain = chainData?.wcChain;
     if (!wcChain) {
-      throw new Error(
+      throw new OneKeyLocalError(
         `getWcChainByNetworkId ERROR: wcChain not found ${networkId}`,
       );
     }
@@ -232,7 +267,7 @@ class ServiceWalletConnect extends ServiceBase {
 
   @backgroundMethod()
   async getSessionApprovalAccountInfo(
-    proposal: Web3WalletTypes.SessionProposal,
+    proposal: WalletKitTypes.SessionProposal,
   ) {
     const { requiredNamespaces, optionalNamespaces } = proposal.params;
     const supported: Array<{
@@ -243,9 +278,9 @@ class ServiceWalletConnect extends ServiceBase {
     let index = 0;
     // Filter supported chains from requiredNamespace
     for (const namespace of Object.keys(requiredNamespaces)) {
-      const impl = namespaceToImplsMap[namespace as INamespaceUnion];
+      const impl = getSupportedNamespaceImpl(namespace);
       if (!impl) {
-        throw new Error('Namespace not supported');
+        throw new OneKeyLocalError('Namespace not supported');
       }
       // Generate networkIds by merging supported networks from both required and optional namespaces
       const networkIds = await this.getAvailableNetworkIdsForNamespace(
@@ -263,7 +298,7 @@ class ServiceWalletConnect extends ServiceBase {
 
     // Filter supported chains from optionalNamespace
     for (const namespace of Object.keys(optionalNamespaces)) {
-      const impl = namespaceToImplsMap[namespace as INamespaceUnion];
+      const impl = getSupportedNamespaceImpl(namespace);
       // Skip namespaces not supported by the wallet
       if (impl) {
         const existImpl = supported.find((s) => s.impl === impl);
@@ -274,12 +309,15 @@ class ServiceWalletConnect extends ServiceBase {
             optionalNamespaces,
             namespace,
           );
-          supported.push({
-            impl,
-            accountSelectorNum: index + WalletConnectAccountSelectorNumStartAt,
-            networkIds,
-          });
-          index += 1;
+          if (networkIds.length > 0) {
+            supported.push({
+              impl,
+              accountSelectorNum:
+                index + WalletConnectAccountSelectorNumStartAt,
+              networkIds,
+            });
+            index += 1;
+          }
         }
       }
     }
@@ -292,7 +330,7 @@ class ServiceWalletConnect extends ServiceBase {
     proposal,
     accountsInfo,
   }: {
-    proposal: Web3WalletTypes.SessionProposal;
+    proposal: WalletKitTypes.SessionProposal;
     accountsInfo: IConnectionAccountInfo[];
   }): Promise<Record<string, SessionTypes.BaseNamespace>> {
     const supportedNamespaces: Record<string, SessionTypes.BaseNamespace> = {};
@@ -301,8 +339,11 @@ class ServiceWalletConnect extends ServiceBase {
     const processNamespaces = async (
       namespaces: ProposalTypes.RequiredNamespaces,
       notSupportedChains: string[] = [],
+      isOptionalNamespace = false,
     ) => {
-      for (const [key, value] of Object.entries(namespaces)) {
+      for (const [key, value] of Object.entries(namespaces).filter(
+        ([namespaceKey]) => getSupportedNamespaceImpl(namespaceKey),
+      )) {
         const namespace = key as INamespaceUnion;
         const { chains } = value;
         const impl = namespaceToImplsMap[namespace];
@@ -310,13 +351,30 @@ class ServiceWalletConnect extends ServiceBase {
 
         const filteredChains =
           chains?.filter((chain) => !notSupportedChains.includes(chain)) ?? [];
-        supportedNamespaces[namespace] = {
-          chains: filteredChains,
-          methods: supportMethodsMap[namespace] ?? [],
-          events: supportEventsMap[namespace],
-          accounts:
-            filteredChains.map((c) => `${c}:${account?.address ?? ''}`) ?? [],
-        };
+
+        // Merge with existing chains instead of overwriting
+        const existingNamespace = supportedNamespaces[namespace];
+        const mergedChains = existingNamespace
+          ? [
+              ...new Set([
+                ...(existingNamespace.chains || []),
+                ...filteredChains,
+              ]),
+            ]
+          : filteredChains;
+
+        if (
+          !isOptionalNamespace ||
+          (mergedChains.length > 0 && account?.address)
+        ) {
+          supportedNamespaces[namespace] = {
+            chains: mergedChains,
+            methods: supportMethodsMap[namespace] ?? [],
+            events: supportEventsMap[namespace],
+            accounts:
+              mergedChains.map((c) => `${c}:${account?.address ?? ''}`) ?? [],
+          };
+        }
       }
     };
     // Process required namespaces
@@ -329,16 +387,11 @@ class ServiceWalletConnect extends ServiceBase {
 
     // Process optional namespaces, considering unsupported chains
     if (proposal.params.optionalNamespaces) {
-      const isEmptyRequiredNamespace =
-        Object.keys(proposal.params.requiredNamespaces).length <= 0;
-      const filteredOptionalNamespaces = isEmptyRequiredNamespace
-        ? proposal.params.optionalNamespaces
-        : Object.fromEntries(
-            Object.entries(proposal.params.optionalNamespaces).filter(
-              ([key]) => key in proposal.params.requiredNamespaces,
-            ),
-          );
-      await processNamespaces(filteredOptionalNamespaces, notSupportedChains);
+      await processNamespaces(
+        proposal.params.optionalNamespaces,
+        notSupportedChains,
+        true,
+      );
     }
 
     console.log('supportedNamespaces: ', supportedNamespaces);
@@ -365,7 +418,7 @@ class ServiceWalletConnect extends ServiceBase {
     // emit `session_delete` event to dapp
     return this.backgroundApi.walletConnect.web3Wallet?.disconnectSession({
       topic,
-      reason: getSdkError('USER_DISCONNECTED'),
+      reason: await walletConnectClient.getSdkErrorLazy('USER_DISCONNECTED'),
     });
   }
 
@@ -502,11 +555,12 @@ class ServiceWalletConnect extends ServiceBase {
     const rawData =
       await this.backgroundApi.simpleDb.dappConnection.getRawData();
     if (rawData?.data?.walletConnect) {
-      for (const [key, value] of Object.entries(rawData.data.walletConnect)) {
+      for (const value of Object.values(rawData.data.walletConnect)) {
         if (value.walletConnectTopic === topic) {
-          void this.backgroundApi.serviceDApp.disconnectWebsite({
-            origin: key,
+          await this.backgroundApi.serviceDApp.disconnectWebsite({
+            origin: value.origin,
             storageType: 'walletConnect',
+            walletConnectTopic: topic,
           });
         }
       }

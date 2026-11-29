@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import BigNumber from 'bignumber.js';
 import { isEmpty, isNil } from 'lodash';
@@ -12,7 +12,9 @@ import {
   Stack,
   XStack,
 } from '@onekeyhq/components';
+import type { IEncodedTxAptos } from '@onekeyhq/core/src/chains/aptos/types';
 import type { IEncodedTxBtc } from '@onekeyhq/core/src/chains/btc/types';
+import type { IEncodedTxDot } from '@onekeyhq/core/src/chains/dot/types';
 import type { IEncodedTxEvm } from '@onekeyhq/core/src/chains/evm/types';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
@@ -24,34 +26,42 @@ import {
   useSendConfirmActions,
   useSendFeeStatusAtom,
   useSendSelectedFeeAtom,
+  useSendTxStatusAtom,
+  useTxAdvancedSettingsAtom,
   useUnsignedTxsAtom,
 } from '@onekeyhq/kit/src/states/jotai/contexts/sendConfirm';
-import {
-  calculateFeeForSend,
-  getFeeIcon,
-  getFeeLabel,
-} from '@onekeyhq/kit/src/utils/gasFee';
 import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import {
+  BATCH_APPROVE_GAS_FEE_RATIO_FOR_SWAP,
   BATCH_SEND_TXS_FEE_DOWN_RATIO_FOR_TOTAL,
   BATCH_SEND_TXS_FEE_UP_RATIO_FOR_APPROVE,
   BATCH_SEND_TXS_FEE_UP_RATIO_FOR_SWAP,
 } from '@onekeyhq/shared/src/consts/walletConsts';
+import { IMPL_APTOS } from '@onekeyhq/shared/src/engine/engineConsts';
 import type { IOneKeyRpcError } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import {
   EAppEventBusNames,
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
+import {
+  calculateFeeForSend,
+  getFeeIcon,
+  getFeeLabel,
+} from '@onekeyhq/shared/src/utils/feeUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
+import { ALGO_TX_MIN_FEE } from '@onekeyhq/shared/types/algo';
 import { EFeeType, ESendFeeStatus } from '@onekeyhq/shared/types/fee';
 import type {
   IFeeInfoUnit,
   IFeeSelectorItem,
+  IMultiTxsFeeSelectorItem,
 } from '@onekeyhq/shared/types/fee';
 
 import { FeeEditor, FeeSelectorTrigger } from '../../components/SendFee';
+import { SendTestIDs } from '../../testIDs';
 
 type IProps = {
   accountId: string;
@@ -64,7 +74,7 @@ type IProps = {
 function TxFeeContainer(props: IProps) {
   const { accountId, networkId, useFeeInTx, feeInfoEditable = true } = props;
   const intl = useIntl();
-  const txFeeInit = useRef(false);
+  const [txFeeInit, setTxFeeInit] = useState(false);
   const feeInTxUpdated = useRef(false);
   const [sendSelectedFee] = useSendSelectedFeeAtom();
   const [customFee] = useCustomFeeAtom();
@@ -75,6 +85,8 @@ function TxFeeContainer(props: IProps) {
   const [isSinglePreset] = useIsSinglePresetAtom();
   const [nativeTokenTransferAmountToUpdate] =
     useNativeTokenTransferAmountToUpdateAtom();
+  const [sendTxStatus] = useSendTxStatusAtom();
+  const [txAdvancedSettings] = useTxAdvancedSettingsAtom();
   const {
     updateSendSelectedFeeInfo,
     updateSendFeeStatus,
@@ -82,6 +94,7 @@ function TxFeeContainer(props: IProps) {
     updateCustomFee,
     updateSendSelectedFee,
     updateIsSinglePreset,
+    updateTxAdvancedSettings,
   } = useSendConfirmActions().current;
 
   const isMultiTxs = unsignedTxs.length > 1;
@@ -95,6 +108,19 @@ function TxFeeContainer(props: IProps) {
     () =>
       unsignedTxs.length === 1 &&
       unsignedTxs[0].swapInfo &&
+      unsignedTxs[0].feeInfo,
+    [unsignedTxs],
+  );
+
+  const isSingleTxWithFeesInfo = useMemo(
+    () => unsignedTxs.length === 1 && unsignedTxs[0].feesInfo,
+    [unsignedTxs],
+  );
+
+  const isSecondApproveTxWithFeeInfo = useMemo(
+    () =>
+      unsignedTxs.length === 1 &&
+      unsignedTxs[0].approveInfo &&
       unsignedTxs[0].feeInfo,
     [unsignedTxs],
   );
@@ -123,6 +149,36 @@ function TxFeeContainer(props: IProps) {
           status: ESendFeeStatus.Loading,
         });
 
+        if (isMultiTxs) {
+          const vs = await backgroundApiProxy.serviceNetwork.getVaultSettings({
+            networkId,
+          });
+          if (vs?.supportBatchEstimateFee?.[networkId]) {
+            try {
+              const encodedTxList = unsignedTxs.map((tx) => tx.encodedTx);
+              const multiTxsFeeResult =
+                await backgroundApiProxy.serviceGas.batchEstimateFee({
+                  accountId,
+                  networkId,
+                  encodedTxs: encodedTxList,
+                });
+              updateSendFeeStatus({
+                status: ESendFeeStatus.Success,
+                errMessage: '',
+              });
+              setTxFeeInit(true);
+              return {
+                r: undefined,
+                e: undefined,
+                m: multiTxsFeeResult,
+              };
+            } catch (e) {
+              console.error(e);
+              // fallback to single tx estimate fee
+            }
+          }
+        }
+
         const accountAddress =
           await backgroundApiProxy.serviceAccount.getAccountAddressForApi({
             networkId,
@@ -136,12 +192,32 @@ function TxFeeContainer(props: IProps) {
             encodedTx: unsignedTxs[0].encodedTx,
           });
 
-        if (isLastSwapTxWithFeeInfo && unsignedTxs[0].feeInfo) {
+        if (isSingleTxWithFeesInfo) {
+          const r = unsignedTxs[0].feesInfo;
+          updateSendFeeStatus({
+            status: ESendFeeStatus.Success,
+            errMessage: '',
+          });
+          setTxFeeInit(true);
+          updateTxAdvancedSettings({ dataChanged: false });
+          return {
+            r,
+            e,
+            m: undefined,
+          };
+        }
+
+        if (
+          (isLastSwapTxWithFeeInfo || isSecondApproveTxWithFeeInfo) &&
+          unsignedTxs[0].feeInfo
+        ) {
           const r = unsignedTxs[0].feeInfo;
           updateSendFeeStatus({
             status: ESendFeeStatus.Success,
             errMessage: '',
           });
+          setTxFeeInit(true);
+          updateTxAdvancedSettings({ dataChanged: false });
           return {
             r: {
               ...r,
@@ -149,8 +225,11 @@ function TxFeeContainer(props: IProps) {
               gasEIP1559: r.gasEIP1559 ? [r.gasEIP1559] : undefined,
               feeUTXO: r.feeUTXO ? [r.feeUTXO] : undefined,
               feeTron: r.feeTron ? [r.feeTron] : undefined,
-              gasFil: r.gasFil ? [r.gasFil] : undefined,
               feeSol: r.feeSol ? [r.feeSol] : undefined,
+              feeCkb: r.feeCkb ? [r.feeCkb] : undefined,
+              feeAlgo: r.feeAlgo ? [r.feeAlgo] : undefined,
+              feeDot: r.feeDot ? [r.feeDot] : undefined,
+              feeBudget: r.feeBudget ? [r.feeBudget] : undefined,
             },
             e,
           };
@@ -174,12 +253,16 @@ function TxFeeContainer(props: IProps) {
           status: ESendFeeStatus.Success,
           errMessage: '',
         });
+        setTxFeeInit(true);
+        updateTxAdvancedSettings({ dataChanged: false });
         return {
           r,
           e,
+          m: undefined,
         };
       } catch (e) {
-        txFeeInit.current = true;
+        setTxFeeInit(true);
+        updateTxAdvancedSettings({ dataChanged: false });
         updateSendFeeStatus({
           status: ESendFeeStatus.Error,
           errMessage:
@@ -193,9 +276,13 @@ function TxFeeContainer(props: IProps) {
     [
       accountId,
       isLastSwapTxWithFeeInfo,
+      isMultiTxs,
+      isSecondApproveTxWithFeeInfo,
+      isSingleTxWithFeesInfo,
       networkId,
       unsignedTxs,
       updateSendFeeStatus,
+      updateTxAdvancedSettings,
     ],
     {
       watchLoading: true,
@@ -205,14 +292,19 @@ function TxFeeContainer(props: IProps) {
           })
         : undefined,
       overrideIsFocused: (isPageFocused) =>
-        isPageFocused && sendSelectedFee.feeType !== EFeeType.Custom,
+        isPageFocused &&
+        sendSelectedFee.feeType !== EFeeType.Custom &&
+        !sendTxStatus.isSubmitting,
     },
   );
 
-  const { r: txFee, e: estimateFeeParams } = result ?? {};
+  const { r: txFee, e: estimateFeeParams, m: multiTxsFee } = result ?? {};
+
+  const txFeeCommon = txFee?.common ?? multiTxsFee?.common;
 
   const openFeeEditorEnabled =
     !isLastSwapTxWithFeeInfo &&
+    !isSecondApproveTxWithFeeInfo &&
     (!!vaultSettings?.editFeeEnabled || !!vaultSettings?.checkFeeDetailEnabled);
 
   const feeSelectorItems: IFeeSelectorItem[] = useMemo(() => {
@@ -223,8 +315,11 @@ function TxFeeContainer(props: IProps) {
         txFee.gas?.length ||
         txFee.feeUTXO?.length ||
         txFee.feeTron?.length ||
-        txFee.gasFil?.length ||
         txFee.feeSol?.length ||
+        txFee.feeCkb?.length ||
+        txFee.feeAlgo?.length ||
+        txFee.feeDot?.length ||
+        txFee.feeBudget?.length ||
         0;
 
       for (let i = 0; i < feeLength; i += 1) {
@@ -234,9 +329,50 @@ function TxFeeContainer(props: IProps) {
           gasEIP1559: txFee.gasEIP1559?.[i],
           feeUTXO: txFee.feeUTXO?.[i],
           feeTron: txFee.feeTron?.[i],
-          gasFil: txFee.gasFil?.[i],
           feeSol: txFee.feeSol?.[i],
+          feeCkb: txFee.feeCkb?.[i],
+          feeAlgo: txFee.feeAlgo?.[i],
+          feeDot: txFee.feeDot?.[i],
+          feeBudget: txFee.feeBudget?.[i],
         };
+
+        const useDappFeeAndNotEditFee =
+          vaultSettings?.editFeeEnabled && !feeInfoEditable && useFeeInTx;
+        if (useDappFeeAndNotEditFee && network) {
+          const { tip } = unsignedTxs[0].encodedTx as IEncodedTxDot;
+          const feeDecimals = feeInfo.common?.feeDecimals;
+          if (feeInfo.feeDot && tip && typeof feeDecimals === 'number') {
+            // Only the fee display is affected on sendConfirm page
+            feeInfo.feeDot = {
+              ...feeInfo.feeDot,
+              extraTipInDot: new BigNumber(tip)
+                .shiftedBy(-feeDecimals)
+                .toFixed(),
+            };
+          }
+
+          if (
+            network &&
+            network.impl === IMPL_APTOS &&
+            unsignedTxs.length > 0
+          ) {
+            const { gas_unit_price: aptosGasPrice } = unsignedTxs[0]
+              .encodedTx as IEncodedTxAptos;
+            // use dApp fee
+            if (aptosGasPrice) {
+              const gasPrice = chainValueUtils.convertChainValueToGwei({
+                value: aptosGasPrice,
+                network,
+              });
+
+              feeInfo.gas = {
+                ...feeInfo.gas,
+                gasPrice,
+                gasLimit: feeInfo.gas?.gasLimit ?? '1',
+              };
+            }
+          }
+        }
 
         items.push({
           label: intl.formatMessage({
@@ -282,28 +418,59 @@ function TxFeeContainer(props: IProps) {
         if (txFee.gas && !isEmpty(txFee.gas)) {
           customFeeInfo.gas = {
             ...txFee.gas[sendSelectedFee.presetIndex],
-            ...(customFee?.gas ?? {}),
+            ...customFee?.gas,
           };
         }
 
         if (txFee.gasEIP1559 && !isEmpty(txFee.gasEIP1559)) {
           customFeeInfo.gasEIP1559 = {
             ...txFee.gasEIP1559[sendSelectedFee.presetIndex],
-            ...(customFee?.gasEIP1559 ?? {}),
+            ...customFee?.gasEIP1559,
           };
         }
 
         if (txFee.feeUTXO && !isEmpty(txFee.feeUTXO)) {
           customFeeInfo.feeUTXO = {
             ...txFee.feeUTXO[sendSelectedFee.presetIndex],
-            ...(customFee?.feeUTXO ?? {}),
+            ...customFee?.feeUTXO,
           };
         }
 
         if (txFee.feeSol && !isEmpty(txFee.feeSol)) {
           customFeeInfo.feeSol = {
             ...txFee.feeSol[sendSelectedFee.presetIndex],
-            ...(customFee?.feeSol ?? {}),
+            ...customFee?.feeSol,
+          };
+        }
+
+        if (txFee.feeCkb && !isEmpty(txFee.feeCkb)) {
+          customFeeInfo.feeCkb = {
+            ...txFee.feeCkb[sendSelectedFee.presetIndex],
+            ...customFee?.feeCkb,
+          };
+        }
+
+        if (txFee.feeAlgo && !isEmpty(txFee.feeAlgo)) {
+          customFeeInfo.feeAlgo = {
+            ...txFee.feeAlgo[sendSelectedFee.presetIndex],
+            ...(customFee?.feeAlgo ?? {
+              minFee: ALGO_TX_MIN_FEE,
+              baseFee: ALGO_TX_MIN_FEE,
+            }),
+          };
+        }
+
+        if (txFee.feeDot && !isEmpty(txFee.feeDot)) {
+          customFeeInfo.feeDot = {
+            ...txFee.feeDot[sendSelectedFee.presetIndex],
+            ...(customFee?.feeDot ?? { extraTipInDot: '0' }),
+          };
+        }
+
+        if (txFee.feeBudget && !isEmpty(txFee.feeBudget)) {
+          customFeeInfo.feeBudget = {
+            ...txFee.feeBudget[sendSelectedFee.presetIndex],
+            ...customFee?.feeBudget,
           };
         }
 
@@ -404,7 +571,7 @@ function TxFeeContainer(props: IProps) {
         if (txFee.feeUTXO && !isEmpty(txFee.feeUTXO)) {
           customFeeInfo.feeUTXO = {
             ...txFee.feeUTXO[sendSelectedFee.presetIndex],
-            ...(customFee?.feeUTXO ?? {}),
+            ...customFee?.feeUTXO,
           };
         }
 
@@ -457,25 +624,87 @@ function TxFeeContainer(props: IProps) {
     customFee?.gasEIP1559,
     customFee?.feeUTXO,
     customFee?.feeSol,
+    customFee?.feeCkb,
+    customFee?.feeAlgo,
+    customFee?.feeDot,
+    customFee?.feeBudget,
     unsignedTxs,
     updateSendSelectedFee,
     updateCustomFee,
   ]);
 
+  const multiTxsFeeSelectorItems: IMultiTxsFeeSelectorItem[] = useMemo(() => {
+    const items = [];
+
+    if (multiTxsFee) {
+      const feeItem = multiTxsFee.txFees[0];
+      const feeLength = feeItem.gasEIP1559?.length || feeItem.gas?.length || 0;
+
+      for (let i = 0; i < feeLength; i += 1) {
+        const feeInfos: IFeeInfoUnit[] = multiTxsFee.txFees.map((fee) => ({
+          common: multiTxsFee.common,
+          gas: fee.gas?.[i],
+          gasEIP1559: fee.gasEIP1559?.[i],
+        }));
+
+        items.push({
+          label: intl.formatMessage({
+            id: getFeeLabel({
+              feeType: EFeeType.Standard,
+              presetIndex: i,
+              isSinglePreset,
+            }),
+          }),
+          icon: getFeeIcon({
+            feeType: EFeeType.Standard,
+            presetIndex: i,
+            isSinglePreset,
+          }),
+          value: i,
+          feeInfos,
+          type: EFeeType.Standard,
+        });
+      }
+
+      updateIsSinglePreset(items.length === 1);
+
+      return items;
+    }
+
+    return [];
+  }, [multiTxsFee, updateIsSinglePreset, intl, isSinglePreset]);
+
   const { selectedFee } = useMemo(() => {
-    let selectedFeeInfo;
+    let selectedFeeInfos: IFeeInfoUnit[] = [];
 
-    if (isEmpty(feeSelectorItems)) return {};
+    if (isEmpty(feeSelectorItems) && isEmpty(multiTxsFeeSelectorItems))
+      return {};
 
-    if (sendSelectedFee.feeType === EFeeType.Custom) {
-      selectedFeeInfo = feeSelectorItems[feeSelectorItems.length - 1].feeInfo;
+    if (!isEmpty(multiTxsFeeSelectorItems)) {
+      if (sendSelectedFee.feeType === EFeeType.Custom) {
+        selectedFeeInfos =
+          multiTxsFeeSelectorItems[multiTxsFeeSelectorItems.length - 1]
+            .feeInfos;
+      } else {
+        let feeSelectorItem =
+          multiTxsFeeSelectorItems[sendSelectedFee.presetIndex] ??
+          multiTxsFeeSelectorItems[0];
+        if (feeSelectorItem.type === EFeeType.Custom) {
+          feeSelectorItem = multiTxsFeeSelectorItems[0];
+        }
+        selectedFeeInfos = feeSelectorItem.feeInfos;
+      }
+    } else if (sendSelectedFee.feeType === EFeeType.Custom) {
+      selectedFeeInfos = [
+        feeSelectorItems[feeSelectorItems.length - 1].feeInfo,
+      ];
     } else {
       let feeSelectorItem =
         feeSelectorItems[sendSelectedFee.presetIndex] ?? feeSelectorItems[0];
       if (feeSelectorItem.type === EFeeType.Custom) {
         feeSelectorItem = feeSelectorItems[0];
       }
-      selectedFeeInfo = feeSelectorItem.feeInfo;
+      selectedFeeInfos = [feeSelectorItem.feeInfo];
     }
 
     const feeInfos: {
@@ -488,7 +717,8 @@ function TxFeeContainer(props: IProps) {
     }[] = [];
 
     let baseGasLimit =
-      selectedFeeInfo.gas?.gasLimit ?? selectedFeeInfo.gasEIP1559?.gasLimit;
+      selectedFeeInfos[0].gas?.gasLimit ??
+      selectedFeeInfos[0].gasEIP1559?.gasLimit;
 
     let total = new BigNumber(0);
     let totalNative = new BigNumber(0);
@@ -497,11 +727,17 @@ function TxFeeContainer(props: IProps) {
     let totalFiatForDisplay = new BigNumber(0);
 
     for (let i = 0; i < unsignedTxs.length; i += 1) {
+      const selectedFeeInfo = selectedFeeInfos[i];
+
       const unsignedTx = unsignedTxs[i];
       let specialGasLimit: string | undefined;
 
       // build second approve tx fee info base on first approve fee info
-      if (isMultiTxs && unsignedTx.approveInfo && i !== 0) {
+      if (
+        !selectedFeeInfo &&
+        ((isMultiTxs && unsignedTx.approveInfo && i !== 0) ||
+          isSecondApproveTxWithFeeInfo)
+      ) {
         specialGasLimit = new BigNumber(baseGasLimit ?? 0)
           .times(BATCH_SEND_TXS_FEE_UP_RATIO_FOR_APPROVE)
           .toFixed();
@@ -509,9 +745,10 @@ function TxFeeContainer(props: IProps) {
       }
       // build swap tx fee info base on first approve fee info
       else if (
-        (isMultiTxs || (!isMultiTxs && unsignedTx.feeInfo)) &&
+        (isLastSwapTxWithFeeInfo || !selectedFeeInfo) &&
+        (isLastSwapTxWithFeeInfo || isMultiTxs) &&
         unsignedTx.swapInfo &&
-        (selectedFeeInfo.gas || selectedFeeInfo.gasEIP1559)
+        (selectedFeeInfos[0].gas || selectedFeeInfos[0].gasEIP1559)
       ) {
         const swapInfo = unsignedTx.swapInfo;
         const internalSwapGasLimit = swapInfo.swapBuildResData.result.gasLimit;
@@ -525,39 +762,50 @@ function TxFeeContainer(props: IProps) {
             new BigNumber(0),
           );
           specialGasLimit = new BigNumber(baseGasLimit ?? 0)
-            .times(allRoutesLength.plus(BATCH_SEND_TXS_FEE_UP_RATIO_FOR_SWAP))
+            .times(
+              allRoutesLength
+                .plus(BATCH_SEND_TXS_FEE_UP_RATIO_FOR_SWAP)
+                .plus(BATCH_APPROVE_GAS_FEE_RATIO_FOR_SWAP),
+            )
             .toFixed();
         } else {
           specialGasLimit = new BigNumber(baseGasLimit ?? 0)
-            .times(BATCH_SEND_TXS_FEE_UP_RATIO_FOR_SWAP)
+            .times(
+              new BigNumber(BATCH_SEND_TXS_FEE_UP_RATIO_FOR_SWAP).plus(
+                BATCH_APPROVE_GAS_FEE_RATIO_FOR_SWAP,
+              ),
+            )
             .toFixed();
         }
       }
 
+      const baseSelectedFeeInfo = selectedFeeInfo ?? selectedFeeInfos[0];
+
       const txFeeInfo = {
-        ...selectedFeeInfo,
-        gas: selectedFeeInfo.gas
+        ...baseSelectedFeeInfo,
+        gas: baseSelectedFeeInfo.gas
           ? {
-              ...selectedFeeInfo.gas,
-              gasLimit: specialGasLimit ?? selectedFeeInfo.gas?.gasLimit,
+              ...baseSelectedFeeInfo.gas,
+              gasLimit: specialGasLimit ?? baseSelectedFeeInfo.gas?.gasLimit,
               gasLimitForDisplay:
-                specialGasLimit ?? selectedFeeInfo.gas?.gasLimitForDisplay,
+                specialGasLimit ?? baseSelectedFeeInfo.gas?.gasLimitForDisplay,
             }
           : undefined,
-        gasEIP1559: selectedFeeInfo.gasEIP1559
+        gasEIP1559: baseSelectedFeeInfo.gasEIP1559
           ? {
-              ...selectedFeeInfo.gasEIP1559,
-              gasLimit: specialGasLimit ?? selectedFeeInfo.gasEIP1559?.gasLimit,
+              ...baseSelectedFeeInfo.gasEIP1559,
+              gasLimit:
+                specialGasLimit ?? baseSelectedFeeInfo.gasEIP1559?.gasLimit,
               gasLimitForDisplay:
                 specialGasLimit ??
-                selectedFeeInfo.gasEIP1559?.gasLimitForDisplay,
+                baseSelectedFeeInfo.gasEIP1559?.gasLimitForDisplay,
             }
           : undefined,
       };
 
       const feeResult = calculateFeeForSend({
         feeInfo: txFeeInfo,
-        nativeTokenPrice: txFee?.common.nativeTokenPrice ?? 0,
+        nativeTokenPrice: txFeeCommon?.nativeTokenPrice ?? 0,
         txSize: unsignedTx.txSize,
         estimateFeeParams,
       });
@@ -582,11 +830,10 @@ function TxFeeContainer(props: IProps) {
       });
     }
 
-    txFeeInit.current = true;
-
     // Due to the tendency to use higher fee estimates for approve&swap multi-txs to ensure success,
     // we adjust the displayed fee to be closer to the actual on-chain cost for the user
     if (
+      isEmpty(multiTxsFeeSelectorItems) &&
       isMultiTxs &&
       unsignedTxs.some((tx) => tx.approveInfo) &&
       unsignedTxs.some((tx) => tx.swapInfo)
@@ -612,10 +859,13 @@ function TxFeeContainer(props: IProps) {
   }, [
     estimateFeeParams,
     feeSelectorItems,
+    isLastSwapTxWithFeeInfo,
     isMultiTxs,
+    isSecondApproveTxWithFeeInfo,
+    multiTxsFeeSelectorItems,
     sendSelectedFee.feeType,
     sendSelectedFee.presetIndex,
-    txFee?.common.nativeTokenPrice,
+    txFeeCommon?.nativeTokenPrice,
     unsignedTxs,
   ]);
 
@@ -664,8 +914,7 @@ function TxFeeContainer(props: IProps) {
   }, [networkId, updateSendSelectedFee, vaultSettings?.defaultFeePresetIndex]);
 
   useEffect(() => {
-    if (!txFeeInit.current || nativeTokenInfo.isLoading || !nativeTokenInfo)
-      return;
+    if (!txFeeInit || nativeTokenInfo.isLoading || !nativeTokenInfo) return;
 
     updateSendTxStatus({
       isInsufficientNativeBalance: nativeTokenTransferAmountToUpdate.isMaxSend
@@ -680,6 +929,7 @@ function TxFeeContainer(props: IProps) {
     nativeTokenInfo.isLoading,
     nativeTokenTransferAmountToUpdate,
     selectedFee,
+    txFeeInit,
     updateSendFeeStatus,
     updateSendTxStatus,
   ]);
@@ -705,10 +955,19 @@ function TxFeeContainer(props: IProps) {
       }),
       isAsync: true,
       showFooter: false,
+      disableDrag: platformEnv.isNative,
+      dismissOnOverlayPress: !platformEnv.isNative,
       renderContent: (
         <FeeEditor
           networkId={networkId}
-          feeSelectorItems={feeSelectorItems}
+          feeSelectorItems={
+            isEmpty(feeSelectorItems)
+              ? multiTxsFeeSelectorItems.map((item) => ({
+                  ...item,
+                  feeInfo: item.feeInfos[0],
+                }))
+              : feeSelectorItems
+          }
           selectedFee={selectedFee?.feeInfos?.[0]}
           sendSelectedFee={sendSelectedFee}
           unsignedTxs={unsignedTxs}
@@ -724,8 +983,9 @@ function TxFeeContainer(props: IProps) {
     feeSelectorItems,
     handleApplyFeeInfo,
     intl,
+    multiTxsFeeSelectorItems,
     networkId,
-    selectedFee,
+    selectedFee?.feeInfos,
     sendSelectedFee,
     unsignedTxs,
   ]);
@@ -737,7 +997,7 @@ function TxFeeContainer(props: IProps) {
 
     if (sendFeeStatus.errMessage) return null;
 
-    if (!txFeeInit.current) {
+    if (!txFeeInit) {
       return (
         <Stack py="$1">
           <Skeleton height="$3" width="$12" />
@@ -761,10 +1021,9 @@ function TxFeeContainer(props: IProps) {
 
     return (
       <FeeSelectorTrigger
+        testID={SendTestIDs.feeSelector}
         onPress={handlePress}
-        disabled={
-          sendFeeStatus.status === ESendFeeStatus.Error || !txFeeInit.current
-        }
+        disabled={sendFeeStatus.status === ESendFeeStatus.Error || !txFeeInit}
       />
     );
   }, [
@@ -777,6 +1036,7 @@ function TxFeeContainer(props: IProps) {
     sendFeeStatus.status,
     sendSelectedFee.feeType,
     sendSelectedFee.presetIndex,
+    txFeeInit,
     vaultSettings?.editFeeEnabled,
   ]);
 
@@ -815,8 +1075,20 @@ function TxFeeContainer(props: IProps) {
     ),
     [selectedFee?.totalFiatForDisplay, settings.currencyInfo.symbol],
   );
+
+  useEffect(() => {
+    if (txAdvancedSettings.dataChanged) {
+      setTxFeeInit(false);
+    }
+  }, [
+    txAdvancedSettings.dataChanged,
+    updateSendSelectedFee,
+    updateTxAdvancedSettings,
+  ]);
+
   return (
     <Stack
+      testID={SendTestIDs.feeContainer}
       mb="$5"
       $gtMd={{
         mb: '$0',
@@ -838,14 +1110,14 @@ function TxFeeContainer(props: IProps) {
         {renderFeeEditor()}
       </XStack>
       <XStack gap="$1" alignItems="center">
-        {txFeeInit.current ? (
+        {txFeeInit ? (
           renderTotalNative()
         ) : (
           <Stack py="$1">
             <Skeleton height="$3" width="$24" />
           </Stack>
         )}
-        {txFeeInit.current && !isNil(selectedFee?.totalFiatForDisplay)
+        {txFeeInit && !isNil(selectedFee?.totalFiatForDisplay)
           ? renderTotalFiat()
           : ''}
       </XStack>

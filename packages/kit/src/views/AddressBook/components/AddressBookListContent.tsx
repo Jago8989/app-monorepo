@@ -1,16 +1,16 @@
-import { type FC, useEffect, useMemo } from 'react';
-import { useCallback, useState } from 'react';
+import { type FC, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { groupBy } from 'lodash';
 import { useIntl } from 'react-intl';
 
 import {
   Empty,
-  IconButton,
+  Icon,
+  MatchSizeableText,
   SearchBar,
   SectionList,
-  SizableText,
   Stack,
+  XStack,
   useMedia,
 } from '@onekeyhq/components';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
@@ -19,6 +19,11 @@ import { ETranslations } from '@onekeyhq/shared/src/locale';
 import type { IFuseResultMatch } from '@onekeyhq/shared/src/modules3rdParty/fuse';
 import { buildFuse } from '@onekeyhq/shared/src/modules3rdParty/fuse';
 import { EModalAddressBookRoutes } from '@onekeyhq/shared/src/routes';
+import { listItemPressStyle } from '@onekeyhq/shared/src/style';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+
+import { AccountAvatar } from '../../../components/AccountAvatar';
+import { AddressBookTestIDs } from '../testIDs';
 
 import { AddressBookSectionList } from './AddressBookSectionList';
 import { ListItemIconButton } from './ListItemIconButton';
@@ -54,7 +59,7 @@ const buildSections = (items: IAddressNetworkExtendMatch[]) => {
     Object.entries(result)
       .map((o) => ({ title: o[0], data: o[1] }))
       // pin up btc, evm to top, other impl sort by create time
-      .sort((a, b) => getSectionIndex(a) - getSectionIndex(b))
+      .toSorted((a, b) => getSectionIndex(a) - getSectionIndex(b))
   );
 };
 
@@ -71,33 +76,60 @@ const RenderAddressBookItem: FC<IRenderAddressItemProps> = ({
 }) => {
   const renderAvatar = useCallback(
     () => (
-      <Stack
-        justifyContent="center"
-        alignItems="center"
-        w="$10"
-        h="$10"
-        borderRadius="$full"
-        backgroundColor="$gray3"
-      >
-        <SizableText size="$bodyLgMedium">
-          {item.name.slice(0, 1).toUpperCase()}
-        </SizableText>
+      <Stack>
+        <AccountAvatar
+          justifyContent="center"
+          alignItems="center"
+          w="$10"
+          h="$10"
+          borderRadius="$2"
+          address={item.address}
+          enableEnterAnimation
+        />
       </Stack>
     ),
-    [item.name],
+    [item.address],
   );
+
+  const handlePress = useCallback(() => {
+    onPress?.(item);
+  }, [item, onPress]);
 
   return (
     <ListItem
-      title={item.name}
-      titleMatch={item.nameMatch}
-      subtitle={item.address}
-      subTitleMatch={item.addressMatch}
       renderAvatar={renderAvatar}
-      onPress={() => onPress?.(item)}
+      onPress={handlePress}
       testID={`address-item-${item.address || ''}`}
     >
-      {showActions ? <ListItemIconButton item={item} /> : null}
+      <ListItem.Text
+        flexGrow={1}
+        flexBasis={0}
+        primary={
+          <XStack gap="$1" alignItems="center">
+            <MatchSizeableText size="$bodyLgMedium" match={item.nameMatch}>
+              {item.name}
+            </MatchSizeableText>
+          </XStack>
+        }
+        secondary={
+          <MatchSizeableText
+            size="$bodyMd"
+            color="$textSubdued"
+            match={item.addressMatch}
+          >
+            {item.memo || item.note
+              ? `${item.address} · ${accountUtils.shortenAddress({
+                  address: item.memo || item.note,
+                  leadingLength: 6,
+                  trailingLength: 4,
+                })}`
+              : item.address}
+          </MatchSizeableText>
+        }
+      />
+      {showActions ? (
+        <ListItemIconButton id={item.id} address={item.address} />
+      ) : null}
     </ListItem>
   );
 };
@@ -113,9 +145,9 @@ const RenderEmptyAddressBook: FC<IRenderEmptyAddressBookProps> = ({
   const navigation = useAppNavigation();
   return (
     <Empty
-      icon="SearchOutline"
+      illustration="SearchDocument"
       title={intl.formatMessage({
-        id: ETranslations.address_book_no_results_title,
+        id: ETranslations.address_book_no_results_title_migration,
       })}
       description={intl.formatMessage({
         id: ETranslations.address_book_empty_description,
@@ -128,7 +160,7 @@ const RenderEmptyAddressBook: FC<IRenderEmptyAddressBookProps> = ({
                 id: ETranslations.address_book_add_address_title,
               }),
               onPress: () => {
-                navigation.push(EModalAddressBookRoutes.AddItemModal);
+                navigation.push(EModalAddressBookRoutes.EditItemModal);
               },
               testID: 'address-book-add-button',
             }
@@ -141,7 +173,7 @@ const RenderNoSearchResult = () => {
   const intl = useIntl();
   return (
     <Empty
-      icon="SearchOutline"
+      illustration="SearchDocument"
       title={intl.formatMessage({
         id: ETranslations.address_book_no_results_title,
       })}
@@ -198,19 +230,23 @@ export const AddressBookListContent = ({
         <SectionList.SectionHeader
           title={section.title.toUpperCase()}
           justifyContent="space-between"
+          userSelect="none"
+          {...listItemPressStyle}
+          borderRadius="$2"
+          px="$3"
+          mx="$2"
+          onPress={() => onToggle(section.title)}
         >
-          <IconButton
+          <Icon
             size="small"
-            variant="tertiary"
             testID={`address-cat-${section.title.toUpperCase()}-${
               section.isFold ? 'fold' : 'unfold'
             }`}
-            icon={
+            name={
               section.isFold
                 ? 'ChevronRightSmallOutline'
                 : 'ChevronDownSmallSolid'
             }
-            onPress={() => onToggle(section.title)}
           />
         </SectionList.SectionHeader>
       ) : null,
@@ -280,6 +316,7 @@ export const AddressBookListContent = ({
     <Stack flex={1}>
       <Stack px="$5" pb="$2">
         <SearchBar
+          testID={AddressBookTestIDs.searchBar}
           placeholder={intl.formatMessage({ id: ETranslations.global_search })}
           value={searchKey}
           onChangeText={(text) => setSearchKey(text)}

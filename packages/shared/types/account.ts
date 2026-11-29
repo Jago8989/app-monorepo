@@ -1,7 +1,16 @@
-import type { IDBAccount } from '@onekeyhq/kit-bg/src/dbs/local/types';
+import type {
+  IDBAccount,
+  IDBDevice,
+  IDBWallet,
+} from '@onekeyhq/kit-bg/src/dbs/local/types';
 import type { IAirGapAccount } from '@onekeyhq/qr-wallet-sdk';
 
 import type { INetworkAccountAddressDetail } from './address';
+
+export enum EGlobalDeriveTypesScopes {
+  global = 'global',
+  swapTo = 'swapTo',
+}
 
 export type INetworkAccount = IDBAccount & {
   addressDetail: INetworkAccountAddressDetail;
@@ -34,11 +43,18 @@ export enum ERequestWalletTypeEnum {
   HW = 'hw',
   HW_CLASSIC = 'hw-classic',
   HW_CLASSIC1S = 'hw-classic1s',
+  HW_CLASSICPURE = 'hw-classicPure',
   HW_MINI = 'hw-mini',
   HW_TOUCH = 'hw-touch',
   HW_PRO = 'hw-pro',
   HW_QRCODE = 'hw-qrcode',
   URL = 'url',
   THIRD_PARTY = 'third-party',
+  KEYLESS_WALLET = 'keyless-wallet',
   UNKNOWN = 'unknown',
 }
+
+export type IHwQrWalletWithDevice = {
+  device: IDBDevice | undefined;
+  wallet: IDBWallet;
+};

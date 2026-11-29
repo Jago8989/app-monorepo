@@ -1,32 +1,42 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { useIntl } from 'react-intl';
 import { StyleSheet } from 'react-native';
 
 import {
   ActionList,
-  BlurView,
   Button,
   IconButton,
   ListView,
   Page,
   Stack,
   Toast,
+  XStack,
+  switchTabAsync,
   useClipboard,
+  useIsSplitView,
+  useSafeAreaInsets,
 } from '@onekeyhq/components';
 import type { IActionListItemProps } from '@onekeyhq/components';
 import type { IPageNavigationProp } from '@onekeyhq/components/src/layouts/Navigation';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { useShouldUseSplitView } from '@onekeyhq/kit/src/hooks/useShouldUseSplitView';
 import {
   useBrowserBookmarkAction,
   useBrowserTabActions,
 } from '@onekeyhq/kit/src/states/jotai/contexts/discovery';
+import {
+  EAppEventBusNames,
+  appEventBus,
+} from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type { IDiscoveryModalParamList } from '@onekeyhq/shared/src/routes';
 import {
   EDiscoveryModalRoutes,
   EModalRoutes,
+  ETabRoutes,
 } from '@onekeyhq/shared/src/routes';
 
 import MobileTabListItem from '../../components/MobileTabListItem';
@@ -38,6 +48,7 @@ import {
   useDisabledAddedNewTab,
   useWebTabs,
 } from '../../hooks/useWebTabs';
+import { DiscoveryTestIDs } from '../../testIDs';
 import { withBrowserProvider } from '../Browser/WithBrowserProvider';
 
 import type { IWebTab } from '../../types';
@@ -57,9 +68,11 @@ function TabToolBar({
   onDone: () => void;
 }) {
   const intl = useIntl();
+  const { bottom } = useSafeAreaInsets();
   return (
     <Stack
-      py="$2"
+      pt="$2"
+      pb={bottom || '$2'}
       flexDirection="row"
       alignItems="center"
       borderTopWidth={StyleSheet.hairlineWidth}
@@ -81,7 +94,7 @@ function TabToolBar({
           variant="secondary"
           size="medium"
           icon="PlusLargeOutline"
-          testID="browser-bar-add"
+          testID={DiscoveryTestIDs.newTabButton}
           onPress={onAddTab}
         />
       </Stack>
@@ -114,8 +127,10 @@ function MobileTabListModal() {
 
   const { activeTabId } = useActiveTabId();
 
-  const { addBrowserBookmark, removeBrowserBookmark } =
-    useBrowserBookmarkAction().current;
+  const {
+    addOrUpdateBrowserBookmark: addBrowserBookmark,
+    removeBrowserBookmark,
+  } = useBrowserBookmarkAction().current;
 
   const {
     closeAllWebTabs,
@@ -124,24 +139,43 @@ function MobileTabListModal() {
     setPinnedTab,
     setDisplayHomePage,
   } = useBrowserTabActions().current;
+  const shouldUseSplitView = useShouldUseSplitView();
+  const isLandscape = useIsSplitView();
+  const shouldRevealTabletBrowser =
+    platformEnv.isNativeIOSPad && shouldUseSplitView && isLandscape;
 
-  const triggerCloseTab = useRef(false);
-  useEffect(() => {
-    if (triggerCloseTab.current && !tabs.length) {
-      setDisplayHomePage(true);
-      navigation.pop();
+  const revealTabletBrowser = useCallback(async () => {
+    await switchTabAsync(ETabRoutes.Discovery);
+    appEventBus.emit(EAppEventBusNames.SwitchDiscoveryTabInNative, {
+      tab: ETranslations.global_browser,
+      openUrl: true,
+      shouldConsumePendingUrl: false,
+      showWebPage: true,
+    });
+  }, []);
+
+  const initialScrollIndex = useMemo(() => {
+    const index = data.findIndex((t) => t.id === activeTabId);
+
+    if (index === -1) {
+      return data.length - 1;
     }
-    triggerCloseTab.current = false;
-  }, [tabs, setDisplayHomePage, navigation]);
 
-  const tabInitialScrollIndex = useMemo(
-    () => data.findIndex((t) => t.id === activeTabId),
-    [data, activeTabId],
-  );
-  const pinInitialScrollIndex = useMemo(
-    () => pinnedData.findIndex((t) => t.id === activeTabId),
-    [pinnedData, activeTabId],
-  );
+    if (index < 4) {
+      return 0;
+    }
+
+    return index;
+  }, [data, activeTabId]);
+  const pinInitialScrollIndex = useMemo(() => {
+    const index = pinnedData.findIndex((t) => t.id === activeTabId) - 2;
+
+    if (index <= 0) {
+      return -1;
+    }
+
+    return index;
+  }, [pinnedData, activeTabId]);
 
   const { handleShareUrl, handleRenameTab } = useBrowserOptionsAction();
   const { copyText } = useClipboard();
@@ -149,7 +183,12 @@ function MobileTabListModal() {
   const handleBookmarkPress = useCallback(
     (bookmark: boolean, url: string, title: string) => {
       if (bookmark) {
-        void addBrowserBookmark({ url, title });
+        void addBrowserBookmark({
+          url,
+          title,
+          logo: undefined,
+          sortIndex: undefined,
+        });
       } else {
         void removeBrowserBookmark(url);
       }
@@ -193,10 +232,16 @@ function MobileTabListModal() {
   );
   const handleCloseTab = useCallback(
     (id: string) => {
-      triggerCloseTab.current = true;
+      const isClosingActiveTab = id === activeTabId;
+      const hasRemainingTabs = tabs.some((tab) => tab.id !== id);
       void closeWebTab({ tabId: id, entry: 'Menu' });
+
+      if (isClosingActiveTab || !hasRemainingTabs) {
+        setDisplayHomePage(true);
+        navigation.pop();
+      }
     },
-    [closeWebTab],
+    [activeTabId, closeWebTab, navigation, setDisplayHomePage, tabs],
   );
 
   const handleAddNewTab = useCallback(() => {
@@ -259,7 +304,7 @@ function MobileTabListModal() {
                 }),
                 icon: tab.isPinned ? 'ThumbtackSolid' : 'ThumbtackOutline',
                 onPress: () => handlePinnedPress(id, !tab.isPinned),
-                testID: `action-list-item-${!tab.isPinned ? 'pin' : 'un-pin'}`,
+                testID: DiscoveryTestIDs.tabActionPin(tab.isPinned ?? false),
               },
               {
                 label: intl.formatMessage({
@@ -289,7 +334,7 @@ function MobileTabListModal() {
               {
                 label: intl.formatMessage({ id: ETranslations.explore_share }),
                 icon: 'ShareOutline',
-                onPress: () => handleShare(tab.url),
+                onPress: () => handleShare(tab.displayUrl ?? tab.url),
                 testID: 'action-list-item-share',
               },
             ].filter(Boolean) as IActionListItemProps[],
@@ -312,7 +357,7 @@ function MobileTabListModal() {
                 }),
                 icon: 'CrossedLargeOutline',
                 onPress: () => handleCloseTab(id),
-                testID: `action-list-item-close-close-tab`,
+                testID: DiscoveryTestIDs.tabActionClose,
               },
             ].filter(Boolean) as IActionListItemProps[],
           },
@@ -338,8 +383,13 @@ function MobileTabListModal() {
         {...tab}
         activeTabId={activeTabId}
         onSelectedItem={(id) => {
-          setCurrentWebTab(id);
-          navigation.pop();
+          void setCurrentWebTab(id);
+          setDisplayHomePage(false);
+          if (shouldRevealTabletBrowser) {
+            void revealTabletBrowser();
+          } else {
+            navigation.pop();
+          }
         }}
         onCloseItem={handleCloseTab}
         onLongPress={(id) => {
@@ -347,7 +397,16 @@ function MobileTabListModal() {
         }}
       />
     ),
-    [activeTabId, handleCloseTab, setCurrentWebTab, navigation, showTabOptions],
+    [
+      activeTabId,
+      handleCloseTab,
+      navigation,
+      revealTabletBrowser,
+      setDisplayHomePage,
+      setCurrentWebTab,
+      shouldRevealTabletBrowser,
+      showTabOptions,
+    ],
   );
 
   const renderPinnedItem = useCallback(
@@ -357,7 +416,12 @@ function MobileTabListModal() {
         activeTabId={activeTabId}
         onSelectedItem={(id) => {
           setCurrentWebTab(id);
-          navigation.pop();
+          setDisplayHomePage(false);
+          if (shouldRevealTabletBrowser) {
+            void revealTabletBrowser();
+          } else {
+            navigation.pop();
+          }
         }}
         onCloseItem={handleCloseTab}
         onLongPress={(id) => {
@@ -365,7 +429,16 @@ function MobileTabListModal() {
         }}
       />
     ),
-    [navigation, setCurrentWebTab, activeTabId, handleCloseTab, showTabOptions],
+    [
+      navigation,
+      revealTabletBrowser,
+      setDisplayHomePage,
+      setCurrentWebTab,
+      activeTabId,
+      handleCloseTab,
+      shouldRevealTabletBrowser,
+      showTabOptions,
+    ],
   );
 
   const renderPinnedList = useMemo(() => {
@@ -373,32 +446,21 @@ function MobileTabListModal() {
       return null;
     }
     return (
-      <BlurView
-        position="absolute"
-        left="$2.5"
-        bottom="$2.5"
-        right="$2.5"
-        borderRadius="$5"
-        bg="$bgStrong"
-        testID="tab-pined-container"
-        // To improve performance on Android, turn off the blur effect.
-        experimentalBlurMethod="none"
-      >
+      <XStack flexShrink={1} bg="$bgStrong" testID="tab-pined-container">
         <ListView
           contentContainerStyle={{
-            p: '$1',
+            py: '$0.5',
+            px: '$2.5',
           }}
           horizontal
           data={pinnedData}
           showsHorizontalScrollIndicator={false}
           keyExtractor={(item) => item.id}
-          estimatedItemSize="$28"
-          // @ts-expect-error
-          estimatedListSize={{ width: 370, height: 52 }}
+          estimatedItemSize={128}
           renderItem={renderPinnedItem}
           initialScrollIndex={pinInitialScrollIndex}
         />
-      </BlurView>
+      </XStack>
     );
   }, [pinnedData, renderPinnedItem, pinInitialScrollIndex]);
 
@@ -412,9 +474,9 @@ function MobileTabListModal() {
       />
       <Page.Body>
         <ListView
-          initialScrollIndex={tabInitialScrollIndex}
+          initialScrollIndex={initialScrollIndex}
           // estimated item min size
-          estimatedItemSize={223}
+          estimatedItemSize={232}
           data={data}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
@@ -423,19 +485,21 @@ function MobileTabListModal() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{
             paddingHorizontal: 10,
-            paddingBottom: 62,
           }}
           testID="tab-container"
         />
         {renderPinnedList}
       </Page.Body>
-      <Page.Footer>
+      <Page.Footer safeAreaBottomMode="content">
         <TabToolBar
           closeAllDisabled={data.length <= 0}
           onAddTab={handleAddNewTab}
           onCloseAll={() => {
-            triggerCloseTab.current = true;
-            closeAllWebTabs();
+            void closeAllWebTabs({ navigation });
+            if (pinnedData.length === 0) {
+              setDisplayHomePage(true);
+              navigation.pop();
+            }
           }}
           onDone={() => {
             navigation.pop();

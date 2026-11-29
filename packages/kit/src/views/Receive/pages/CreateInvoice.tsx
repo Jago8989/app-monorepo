@@ -1,30 +1,43 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useRoute } from '@react-navigation/core';
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
+import { InputAccessoryView } from 'react-native';
 
 import type { IPageNavigationProp } from '@onekeyhq/components';
 import {
+  Button,
   Form,
   Input,
   NumberSizeableText,
   Page,
   TextArea,
-  useForm,
+  XStack,
   useMedia,
 } from '@onekeyhq/components';
-import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
+import {
+  useCurrencyPersistAtom,
+  useSettingsPersistAtom,
+} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { dismissKeyboardWithDelay } from '@onekeyhq/shared/src/keyboard';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { EModalReceiveRoutes } from '@onekeyhq/shared/src/routes';
 import type {
   IModalReceiveParamList,
   IModalSendParamList,
 } from '@onekeyhq/shared/src/routes';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
+import { ELightningUnit } from '@onekeyhq/shared/types/lightning';
 
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
+import { LightningUnitSwitch } from '../../../components/UnitSwitch';
 import useAppNavigation from '../../../hooks/useAppNavigation';
 import { usePromiseResult } from '../../../hooks/usePromiseResult';
+import { convertTokenFiatToCurrency } from '../../../utils/fiatConvert';
+import { ReceiveTestIDs } from '../testIDs';
 
 import type { RouteProp } from '@react-navigation/core';
 
@@ -33,10 +46,16 @@ type IFormValues = {
   description: string;
 };
 
+const CREATE_INVOICE_INPUT_ACCESSORY_VIEW_ID =
+  'create-invoice-input-accessory-view';
+
 function CreateInvoice() {
   const intl = useIntl();
   const media = useMedia();
-  const form = useForm<IFormValues>();
+  const form = useForm<IFormValues>({
+    mode: 'onChange',
+    reValidateMode: 'onBlur',
+  });
   const route =
     useRoute<
       RouteProp<IModalReceiveParamList, EModalReceiveRoutes.CreateInvoice>
@@ -45,22 +64,49 @@ function CreateInvoice() {
     useAppNavigation<IPageNavigationProp<IModalSendParamList>>();
   const { accountId, networkId } = route.params;
   const [settings] = useSettingsPersistAtom();
+  const [{ currencyMap }] = useCurrencyPersistAtom();
   const { serviceLightning } = backgroundApiProxy;
   const [isLoading, setIsLoading] = useState(false);
 
   const amountValue = form.watch('amount');
+  const [lnUnit, setLnUnit] = useState(ELightningUnit.SATS);
 
+  useEffect(() => {
+    if (!amountValue || lnUnit !== ELightningUnit.BTC) return;
+    const dotIndex = amountValue.indexOf('.');
+    if (dotIndex !== -1 && amountValue.length - dotIndex - 1 > 8) {
+      form.setValue('amount', amountValue.slice(0, dotIndex + 9));
+    }
+  }, [amountValue, lnUnit, form]);
   const { result: invoiceConfig } = usePromiseResult(
     () => serviceLightning.getInvoiceConfig({ networkId }),
     [networkId, serviceLightning],
   );
 
-  const { result } = usePromiseResult(async () => {
-    const accountAddress =
-      await backgroundApiProxy.serviceAccount.getAccountAddressForApi({
-        networkId,
-        accountId,
-      });
+  const linkedAmount = useMemo(() => {
+    if (lnUnit === ELightningUnit.BTC) {
+      return chainValueUtils.convertBtcToSats(amountValue);
+    }
+    return amountValue;
+  }, [lnUnit, amountValue]);
+
+  const linkedInvoiceConfig = useMemo(() => {
+    return {
+      ...invoiceConfig,
+      maxSendAmount:
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertSatsToBtc(invoiceConfig?.maxSendAmount ?? 0)
+          : (invoiceConfig?.maxSendAmount ?? 0),
+      maxReceiveAmount:
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertSatsToBtc(
+              invoiceConfig?.maxReceiveAmount ?? 0,
+            )
+          : (invoiceConfig?.maxReceiveAmount ?? 0),
+    };
+  }, [invoiceConfig, lnUnit]);
+
+  const { result: tokenDetails } = usePromiseResult(async () => {
     const r = await backgroundApiProxy.serviceToken.fetchTokensDetails({
       accountId,
       networkId,
@@ -68,20 +114,25 @@ function CreateInvoice() {
       withFrozenBalance: false,
       withCheckInscription: false,
     });
-    const price = r[0].price;
-    return {
-      price,
-    };
+    return r[0];
   }, [networkId, accountId]);
 
   const fiatValue = useMemo(() => {
-    const amountBN = new BigNumber(amountValue || '0');
-    const price = new BigNumber(result?.price || '0');
-    if (amountBN.isInteger() && price) {
-      return amountBN.multipliedBy(price).toFixed(2);
+    if (!tokenDetails) return '0.00';
+    // fetchTokensDetails responses are normalized to USD basis (tagged
+    // currency:'usd'); convert before rendering under
+    // settings.currencyInfo.symbol.
+    const { price } = convertTokenFiatToCurrency({
+      tokenFiat: tokenDetails,
+      targetCurrency: settings.currencyInfo.id,
+      currencyMap,
+    });
+    const amountBN = new BigNumber(linkedAmount || '0');
+    if (amountBN.isInteger()) {
+      return amountBN.multipliedBy(new BigNumber(price || '0')).toFixed(2);
     }
     return '0.00';
-  }, [amountValue, result?.price]);
+  }, [linkedAmount, tokenDetails, settings.currencyInfo.id, currencyMap]);
 
   const onSubmit = useCallback(
     async (values: IFormValues) => {
@@ -90,7 +141,10 @@ function CreateInvoice() {
         const response = await serviceLightning.createInvoice({
           accountId,
           networkId,
-          amount: values.amount || '0',
+          amount:
+            lnUnit === ELightningUnit.BTC
+              ? chainValueUtils.convertBtcToSats(values.amount || '0')
+              : values.amount || '0',
           description: values.description,
         });
         navigation.push(EModalReceiveRoutes.ReceiveInvoice, {
@@ -103,13 +157,20 @@ function CreateInvoice() {
         setIsLoading(false);
       }
     },
-    [accountId, networkId, serviceLightning, navigation],
+    [accountId, networkId, serviceLightning, navigation, lnUnit],
   );
 
   return (
-    <Page>
+    <Page
+      testID={ReceiveTestIDs.CreateInvoicePage}
+      scrollEnabled
+      scrollProps={{
+        keyboardDismissMode: 'on-drag',
+        keyboardShouldPersistTaps: 'handled',
+      }}
+    >
       <Page.Header
-        title={intl.formatMessage({ id: ETranslations.lighting_invoice })}
+        title={intl.formatMessage({ id: ETranslations.lightning_invoice })}
       />
       <Page.Body p="$5">
         <Form form={form}>
@@ -131,42 +192,72 @@ function CreateInvoice() {
               min: {
                 value: 0,
                 message: intl.formatMessage({
-                  id: ETranslations.form_lighting_invoice_error_positive_integer_only,
+                  id: ETranslations.form_lightning_invoice_error_positive_integer_only,
                 }),
               },
-              pattern: {
-                value: /^[0-9]*$/,
-                message: intl.formatMessage({
-                  id: ETranslations.form_lighting_invoice_error_positive_integer_only,
-                }),
-              },
+              pattern:
+                lnUnit === ELightningUnit.BTC
+                  ? {
+                      value: /^\d*\.?\d*$/,
+                      message: '',
+                    }
+                  : {
+                      value: /^[0-9]*$/,
+                      message: intl.formatMessage({
+                        id: ETranslations.form_lightning_invoice_error_positive_integer_only,
+                      }),
+                    },
               validate: (value) => {
                 // allow unspecified amount
                 if (!value) return;
 
                 const valueBN = new BigNumber(value);
-                if (!valueBN.isInteger()) {
+                if (lnUnit === ELightningUnit.SATS && !valueBN.isInteger()) {
                   return intl.formatMessage({
-                    id: ETranslations.form_lighting_invoice_error_positive_integer_only,
+                    id: ETranslations.form_lightning_invoice_error_positive_integer_only,
                   });
                 }
                 if (
-                  invoiceConfig?.maxReceiveAmount &&
-                  valueBN.isGreaterThan(invoiceConfig?.maxReceiveAmount)
+                  linkedInvoiceConfig?.maxReceiveAmount &&
+                  valueBN.isGreaterThan(linkedInvoiceConfig?.maxReceiveAmount)
                 ) {
                   return intl.formatMessage(
                     {
-                      id: ETranslations.form_lighting_invoice_amount_error_max,
+                      id: ETranslations.form_lightning_invoice_amount_error_max,
                     },
                     {
-                      amount: invoiceConfig?.maxReceiveAmount,
+                      amount: linkedInvoiceConfig.maxReceiveAmount,
+                      unit: lnUnit === ELightningUnit.BTC ? 'BTC' : 'sats',
                     },
                   );
                 }
               },
             }}
+            labelAddon={
+              <LightningUnitSwitch
+                testID={ReceiveTestIDs.LightningUnitSwitch}
+                value={lnUnit}
+                onChange={(v) => {
+                  setLnUnit(v as ELightningUnit);
+                  form.setValue(
+                    'amount',
+                    v === ELightningUnit.BTC
+                      ? chainValueUtils.convertSatsToBtc(
+                          form.getValues('amount'),
+                        )
+                      : chainValueUtils.convertBtcToSats(
+                          form.getValues('amount'),
+                        ),
+                  );
+                  setTimeout(() => {
+                    void form.trigger('amount');
+                  }, 100);
+                }}
+              />
+            }
           >
             <Input
+              testID={ReceiveTestIDs.AmountInput}
               placeholder={intl.formatMessage({
                 id: ETranslations.form_amount_placeholder,
               })}
@@ -174,12 +265,17 @@ function CreateInvoice() {
               $gtMd={{
                 size: 'medium',
               }}
-              keyboardType="number-pad"
+              keyboardType="decimal-pad"
               addOns={[
                 {
-                  label: 'sats',
+                  label: lnUnit === ELightningUnit.BTC ? 'BTC' : 'sats',
                 },
               ]}
+              inputAccessoryViewID={
+                platformEnv.isNativeIOS
+                  ? CREATE_INVOICE_INPUT_ACCESSORY_VIEW_ID
+                  : undefined
+              }
             />
           </Form.Field>
           <Form.Field
@@ -198,13 +294,19 @@ function CreateInvoice() {
             }}
           >
             <TextArea
+              testID={ReceiveTestIDs.DescriptionInput}
               size={media.gtMd ? 'medium' : 'large'}
               $gtMd={{
                 size: 'medium',
               }}
               placeholder={intl.formatMessage({
-                id: ETranslations.form_lighting_invoice_placeholder,
+                id: ETranslations.form_lightning_invoice_placeholder,
               })}
+              inputAccessoryViewID={
+                platformEnv.isNativeIOS
+                  ? CREATE_INVOICE_INPUT_ACCESSORY_VIEW_ID
+                  : undefined
+              }
             />
           </Form.Field>
         </Form>
@@ -213,11 +315,34 @@ function CreateInvoice() {
         onConfirmText={intl.formatMessage({
           id: ETranslations.global_create_invoice,
         })}
-        onConfirm={() => form.handleSubmit(onSubmit)()}
+        onConfirm={() => {
+          void dismissKeyboardWithDelay(100);
+          void form.handleSubmit(onSubmit)();
+        }}
         confirmButtonProps={{
           loading: isLoading,
         }}
       />
+      {platformEnv.isNativeIOS ? (
+        <InputAccessoryView nativeID={CREATE_INVOICE_INPUT_ACCESSORY_VIEW_ID}>
+          <XStack
+            p="$2.5"
+            px="$3.5"
+            justifyContent="flex-end"
+            bg="$bgSubdued"
+            borderTopWidth="$px"
+            borderTopColor="$borderSubdued"
+          >
+            <Button
+              testID="receive-btn"
+              variant="tertiary"
+              onPress={() => void dismissKeyboardWithDelay(100)}
+            >
+              {intl.formatMessage({ id: ETranslations.global_done })}
+            </Button>
+          </XStack>
+        </InputAccessoryView>
+      ) : null}
     </Page>
   );
 }

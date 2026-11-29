@@ -12,40 +12,37 @@ import {
   YStack,
   useMedia,
 } from '@onekeyhq/components';
-import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { navigateToKeyTagImportPage } from '@onekeyhq/kit/src/hooks/usePageNavigation';
 import { ONEKEY_KEY_TAG_PURCHASE_URL } from '@onekeyhq/shared/src/config/appConfig';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import {
-  EModalKeyTagRoutes,
-  EModalRoutes,
-  EOnboardingPages,
-} from '@onekeyhq/shared/src/routes';
+import { EModalKeyTagRoutes } from '@onekeyhq/shared/src/routes';
 import { openUrlExternal } from '@onekeyhq/shared/src/utils/openUrlUtils';
+
+import { KeyTagTestIDs } from '../../testIDs';
 
 const UserOptions = () => {
   const md = useMedia();
   const intl = useIntl();
   const navigation = useAppNavigation();
   const onBackup = useCallback(() => {
-    navigation.pushModal(EModalRoutes.KeyTagModal, {
-      screen: EModalKeyTagRoutes.BackupWallet,
-    });
+    navigation.push(EModalKeyTagRoutes.BackupWallet);
   }, [navigation]);
-  const onImport = useCallback(async () => {
-    await backgroundApiProxy.servicePassword.promptPasswordVerify();
-    navigation.pushModal(EModalRoutes.OnboardingModal, {
-      screen: EOnboardingPages.ImportKeyTag,
-    });
-  }, [navigation]);
+  const onImport = useCallback(() => {
+    defaultLogger.setting.page.keyTagImport();
+    navigateToKeyTagImportPage();
+  }, []);
   const onGetOne = useCallback(() => {
     openUrlExternal(ONEKEY_KEY_TAG_PURCHASE_URL);
   }, []);
   return (
     <Page>
-      <Page.Header title="OneKey KeyTag" />
+      <Page.Header
+        title={intl.formatMessage({ id: ETranslations.global_onekey_keytag })}
+      />
       <Page.Body>
         <Stack mx="$5" mt="$2" mb="$5" borderRadius="$3">
           <Stack borderRadius={12} overflow="hidden">
@@ -79,6 +76,7 @@ const UserOptions = () => {
                   focusVisibleStyle={{ bg: 'rgba(0, 0, 0, 0.75)' }}
                   hoverStyle={{ bg: 'rgba(0, 0, 0, 0.75)' }}
                   onPress={onGetOne}
+                  testID={KeyTagTestIDs.getOneBtn}
                 >
                   {intl.formatMessage({ id: ETranslations.global_get_one })}
                 </Button>
@@ -96,6 +94,8 @@ const UserOptions = () => {
               })}
               drillIn
               onPress={onBackup}
+              testID={KeyTagTestIDs.backupItem}
+              nativePressableStyle={{ flexShrink: 0 }}
               renderIcon={
                 <Stack bg="$bgStrong" p="$2" borderRadius="$3">
                   <Icon name="FolderUploadOutline" size="$6" color="$icon" />
@@ -110,6 +110,8 @@ const UserOptions = () => {
               })}
               drillIn
               onPress={onImport}
+              testID={KeyTagTestIDs.importItem}
+              nativePressableStyle={{ flexShrink: 0 }}
               renderIcon={
                 <Stack bg="$bgStrong" p="$2" borderRadius="$3">
                   <Icon name="FolderDownloadOutline" size="$6" color="$icon" />

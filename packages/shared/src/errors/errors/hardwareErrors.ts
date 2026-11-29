@@ -1,9 +1,15 @@
 /* eslint-disable max-classes-per-file */
-import { HardwareErrorCode } from '@onekeyfe/hd-shared';
+import { EFirmwareType, HardwareErrorCode } from '@onekeyfe/hd-shared';
 import { get, uniq } from 'lodash';
 
-import { EAppEventBusNames, appEventBus } from '../../eventBus/appEventBus';
+import {
+  EAppEventBusNames,
+  HARDWARE_ERROR_DIALOG_TYPES,
+  appEventBus,
+} from '../../eventBus/appEventBus';
+import { shouldEmitDeviceNotFoundDialogEvent } from '../../hardware/deviceStageOwnership';
 import { ETranslations } from '../../locale';
+import platformEnv from '../../platformEnv';
 import {
   ECustomOneKeyHardwareError,
   EOneKeyErrorClassNames,
@@ -15,18 +21,23 @@ import { OneKeyError } from './baseErrors';
 import type {
   IOneKeyError,
   IOneKeyErrorI18nInfo,
+  IOneKeyHardwareDeviceNotFoundPayload,
   IOneKeyHardwareErrorPayload,
   IOneKeyJsError,
 } from '../types/errorTypes';
 
 export type IOneKeyErrorHardwareProps = Omit<IOneKeyError, 'payload'> & {
   payload: IOneKeyHardwareErrorPayload; // raw payload from hardware sdk error response
+  silentMode?: boolean;
 };
+
 export class OneKeyHardwareError<
   I18nInfoT = IOneKeyErrorI18nInfo | any,
   DataT = IOneKeyJsError | any,
 > extends OneKeyError<I18nInfoT, DataT> {
   override className = EOneKeyErrorClassNames.OneKeyHardwareError;
+
+  override name = 'OneKeyHardwareError';
 
   $isHardwareError = true;
 
@@ -62,18 +73,33 @@ export class InvalidPassphrase extends OneKeyHardwareError {
   override code = HardwareErrorCode.DeviceCheckPassphraseStateError;
 }
 
+export class InvalidAttachPin extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'InvalidAttachPin',
+        defaultKey: ETranslations.hardware_device_pin_state_error,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.DeviceCheckUnlockTypeError;
+}
+
 export class DeviceNotOpenedPassphrase extends OneKeyHardwareError {
   constructor(props?: IOneKeyErrorHardwareProps) {
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'DeviceNotOpenedPassphrase',
         defaultKey: ETranslations.hardware_not_opened_passphrase,
-        defaultAutoToast: true,
+        defaultAutoToast: false,
       }),
     );
   }
 
   override code = HardwareErrorCode.DeviceNotOpenedPassphrase;
+
+  override className = EOneKeyErrorClassNames.DeviceNotOpenedPassphrase;
 }
 
 export class DeviceOpenedPassphrase extends OneKeyHardwareError {
@@ -135,10 +161,19 @@ export class UserCancelFromOutside extends OneKeyHardwareError {
 
 export class UnknownMethod extends OneKeyHardwareError {
   constructor(props?: IOneKeyErrorHardwareProps) {
+    const firmwareType = get<string | undefined>(
+      props?.payload?.params,
+      'firmwareType',
+      undefined,
+    );
+    let key = ETranslations.hardware_unknown_message_error;
+    if (firmwareType === EFirmwareType.BitcoinOnly) {
+      key = ETranslations.hardware_unknown_message_error_bitcoin_only;
+    }
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'UnknownMethod',
-        defaultKey: ETranslations.hardware_unknown_message_error,
+        defaultKey: key,
       }),
     );
   }
@@ -151,7 +186,9 @@ export class NeedOneKeyBridge extends OneKeyHardwareError {
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'NeedOneKeyBridge',
-        defaultKey: ETranslations.onboarding_install_onekey_bridge_help_text,
+        defaultKey: platformEnv.isSupportWebUSB
+          ? ETranslations.device_communication_failed
+          : ETranslations.device_communication_failed_with_no_web_usb_supported,
       }),
     );
   }
@@ -176,7 +213,7 @@ export class NeedFirmwareUpgradeFromWeb extends OneKeyHardwareError {
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'NeedFirmwareUpgradeFromWeb',
-        defaultKey: ETranslations.update_update_in_official_web_tool,
+        defaultKey: ETranslations.update_update_in_official_web_tool_desc_copy,
       }),
     );
   }
@@ -194,6 +231,34 @@ export class FirmwareUpdateBatteryTooLow extends OneKeyHardwareError {
   }
 
   override code = ECustomOneKeyHardwareError.FirmwareUpdateBatteryTooLow;
+}
+
+// Thrown by the update workflow when desktop resolved a Bluetooth transport
+// for a device that must be updated over USB.
+export class FirmwareUpdateRequiresUsbTransport extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'FirmwareUpdateRequiresUsbTransport',
+      }),
+    );
+  }
+
+  override code = ECustomOneKeyHardwareError.FirmwareUpdateRequiresUsbTransport;
+}
+
+// Thrown by the update workflow when the device type has no supported
+// update strategy in this app.
+export class FirmwareUpdateUnsupportedDevice extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'FirmwareUpdateUnsupportedDevice',
+      }),
+    );
+  }
+
+  override code = ECustomOneKeyHardwareError.FirmwareUpdateUnsupportedDevice;
 }
 
 export class BridgeNetworkError extends OneKeyHardwareError {
@@ -255,6 +320,7 @@ export class DeviceMethodCallTimeout extends OneKeyHardwareError {
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'DeviceMethodCallTimeout',
+        defaultKey: ETranslations.global_connection_failed_help_text,
       }),
     );
   }
@@ -282,7 +348,7 @@ export class DeviceNotBonded extends OneKeyHardwareError {
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'DeviceNotBonded',
-        defaultKey: ETranslations.feedback_bluetooth_unparied,
+        defaultKey: ETranslations.feedback_bluetooth_unpaired,
       }),
     );
   }
@@ -290,18 +356,18 @@ export class DeviceNotBonded extends OneKeyHardwareError {
   override code = HardwareErrorCode.BleDeviceNotBonded;
 }
 
-// 设备配对失败
-export class DeviceBondError extends OneKeyHardwareError {
+// 设备没有配对成功
+export class BleDeviceBondedCanceled extends OneKeyHardwareError {
   constructor(props?: IOneKeyErrorHardwareProps) {
     super(
       normalizeErrorProps(props, {
-        defaultMessage: 'DeviceBondError',
+        defaultMessage: 'BleDeviceBondedCanceled',
         defaultKey: ETranslations.feedback_bluetooth_pairing_failed,
       }),
     );
   }
 
-  override code = HardwareErrorCode.BleDeviceBondError;
+  override code = HardwareErrorCode.BleDeviceNotBonded;
 }
 
 // 设备没有打开蓝牙
@@ -397,6 +463,33 @@ export class BleCharacteristicNotifyChangeFailure extends OneKeyHardwareError {
   override code = HardwareErrorCode.BleCharacteristicNotifyChangeFailure;
 }
 
+export class BluetoothUnavailableWhileUsbConnectedError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'BluetoothUnavailableWhileUsbConnectedError',
+        defaultKey:
+          ETranslations.troubleshooting_desktop_bluetooth_usb_priority,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.BleUnavailableWhileUsbConnected;
+}
+
+export class DeviceLockedError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'DeviceLockedError',
+        defaultKey: ETranslations.hardware_third_party_device_locked,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.DeviceLocked;
+}
+
 export class OpenBlindSign extends OneKeyHardwareError {
   constructor(props?: IOneKeyErrorHardwareProps) {
     super(
@@ -420,7 +513,52 @@ export class ForbiddenKeyPathError extends OneKeyHardwareError {
     );
   }
 
-  override code = HardwareErrorCode.RuntimeError;
+  override code = HardwareErrorCode.ForbiddenKeyPath;
+}
+
+export class FirmwareDowngradeNotAllowedError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'FirmwareDowngradeNotAllowed',
+        defaultKey: ETranslations.device_firmware_upgrade_disallow_downgrade,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.FirmwareDowngradeNotAllowed;
+}
+
+export class BTCPsbtTooManyUtxos extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(
+        {
+          info: { 'count': get(props, 'payload.params.count', '') },
+        },
+        {
+          defaultMessage: 'BTCPsbtTooManyUtxos',
+          defaultKey:
+            ETranslations.feedback_device_psbt_signature_utxo_reached_limit_desc,
+        },
+      ),
+    );
+  }
+
+  override code = HardwareErrorCode.BTCPsbtTooManyUtxos;
+}
+
+export class ResponseUnexpectTypeError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'ResponseUnexpectTypeError',
+        defaultKey: ETranslations.hardware_communication_error,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.ResponseUnexpectTypeError;
 }
 
 export class StringOverflowError extends OneKeyHardwareError {
@@ -441,6 +579,7 @@ export class FirmwareVersionTooLow extends OneKeyHardwareError {
     super(
       normalizeErrorProps(
         {
+          payload: props?.payload,
           info: { 'version': get(props, 'payload.params.require', '') },
         },
         {
@@ -609,13 +748,27 @@ export class NewFirmwareForceUpdate extends OneKeyHardwareError {
   override code = HardwareErrorCode.NewFirmwareForceUpdate;
 }
 
+export class DefectiveFirmware extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'DefectiveFirmware',
+        defaultKey: ETranslations.hardware_defective_firmware_error,
+        defaultAutoToast: false,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.DefectiveFirmware;
+}
+
 export class DeviceNotSame extends OneKeyHardwareError {
   constructor(props?: IOneKeyErrorHardwareProps) {
     super(
       normalizeErrorProps(props, {
         defaultMessage: 'DeviceNotSame',
         defaultKey:
-          ETranslations.hardware_device_information_is_inconsistent_it_may_caused_by_device_reset,
+          ETranslations.hardware_device_information_is_inconsistent_it_may_be_caused_by_device_reset,
       }),
     );
   }
@@ -623,8 +776,12 @@ export class DeviceNotSame extends OneKeyHardwareError {
   override code = HardwareErrorCode.DeviceCheckDeviceIdError;
 }
 
+export type IOneKeyErrorHardwareDeviceNotFoundProps =
+  IOneKeyErrorHardwareProps & {
+    payload: IOneKeyHardwareDeviceNotFoundPayload;
+  };
 export class DeviceNotFound extends OneKeyHardwareError {
-  constructor(props?: IOneKeyErrorHardwareProps) {
+  constructor(props?: IOneKeyErrorHardwareDeviceNotFoundProps) {
     // props?.message
     super(
       normalizeErrorProps(props, {
@@ -633,9 +790,30 @@ export class DeviceNotFound extends OneKeyHardwareError {
         defaultAutoToast: false, // do not auto toast for DeviceNotFound, it's very common for silence call getFeatures
       }),
     );
+
+    // Silent mode aside, the emit also stands down while a DeviceStage
+    // burst is active: the stage lands this failure itself (its
+    // deviceNotFound outcome), and an at-initiation failure fires here
+    // before the stage has painted — the UI-side gate alone would let the
+    // legacy dialog and the stage card double up (OK-59934).
+    if (
+      shouldEmitDeviceNotFoundDialogEvent({ silentMode: props?.silentMode })
+    ) {
+      // Trigger global event to show hardware error dialog
+      // This is a generic event that can be reused by other hardware errors
+      appEventBus.emit(EAppEventBusNames.ShowHardwareErrorDialog, {
+        errorType: HARDWARE_ERROR_DIALOG_TYPES.DEVICE_NOT_FOUND,
+        errorCode: props?.payload?.code || HardwareErrorCode.DeviceNotFound,
+        errorMessage:
+          props?.payload?.message || props?.message || 'DeviceNotFound',
+        payload: props?.payload,
+      });
+    }
   }
 
   override code = HardwareErrorCode.DeviceNotFound;
+
+  override className = EOneKeyErrorClassNames.DeviceNotFound;
 
   // TODO remove? convertDeviceError should update data by payload
   override reconnect = true;
@@ -721,6 +899,23 @@ export class FileAlreadyExistError extends OneKeyHardwareError {
   override code = HardwareErrorCode.FileAlreadyExists;
 }
 
+// Keep this value aligned with hd-shared until the App upgrades to the SDK release that exports it.
+export const PRO2_NFT_STORAGE_LIMIT_REACHED_ERROR_CODE = 832;
+
+export class NftStorageLimitReachedError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage:
+          'NFT storage limit reached. Remove an NFT from the device and try again.',
+        defaultKey: ETranslations.nft_storage_limit_reached__msg,
+      }),
+    );
+  }
+
+  override code = PRO2_NFT_STORAGE_LIMIT_REACHED_ERROR_CODE;
+}
+
 export class IncompleteFileError extends OneKeyHardwareError {
   constructor(props?: IOneKeyErrorHardwareProps) {
     super(
@@ -785,7 +980,7 @@ export class UnsupportedAddressTypeError extends OneKeyHardwareError {
     );
   }
 
-  override code = HardwareErrorCode.RuntimeError;
+  override code = HardwareErrorCode.DeviceNotSupportPath;
 }
 
 // Communication exception 通信异常
@@ -805,6 +1000,115 @@ export class HardwareCommunicationError extends OneKeyHardwareError {
   override code = HardwareErrorCode.BridgeNetworkError;
 }
 
+export class HardwareWebDeviceCommunicationError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'CommunicationError',
+        defaultKey: ETranslations.hardware_device_not_find_error,
+        defaultAutoToast: false,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.WebDevicePromptAccessError;
+
+  override className =
+    EOneKeyErrorClassNames.WebDeviceNotFoundOrNeedsPermission;
+
+  override autoToast = false;
+}
+
+export class FirmwareUpdateTransferInterruptedError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'FirmwareUpdateTransferInterruptedError',
+        defaultKey: ETranslations.firmware_update_error_transfer_interrupted,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.EmmcFileWriteFirmwareError;
+}
+
+export class FirmwareUpdateVersionMismatchError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'FirmwareUpdateVersionMismatch',
+        defaultKey: ETranslations.global_version_mismatch,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.FirmwareVerificationFailed;
+}
+
+export class CosmosInvalidJsonMessage extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'CosmosInvalidJsonMessage',
+        defaultKey: ETranslations.device_cosmos_invalid_json_message,
+      }),
+    );
+  }
+}
+
+export class DeviceNotSupportSettingOption extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'DeviceNotSupportSettingOption',
+        defaultKey: ETranslations.device_setting_not_provided,
+      }),
+    );
+  }
+}
+
+export class DeviceNotSupportLanguage extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(
+        {
+          info: { 'language': get(props, 'payload.params.languages', '') },
+        },
+        {
+          defaultMessage: 'DeviceNotSupportLanguage',
+          defaultKey: ETranslations.device_setting_not_support_language,
+        },
+      ),
+    );
+  }
+}
+
+export class SelectDeviceError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'SelectDeviceError',
+        defaultKey: ETranslations.update_ensure_one_usb_device_connected,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.SelectDevice;
+}
+
+export class AlephTooManyInputsError extends OneKeyHardwareError {
+  constructor(props?: IOneKeyErrorHardwareProps) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'AlephTooManyInputsError',
+        defaultKey: ETranslations.global_too_many_inputs_notification_banner,
+      }),
+    );
+  }
+
+  override code = HardwareErrorCode.TooManyInputs;
+}
+
 // UnknownHardware
 export class UnknownHardwareError extends OneKeyHardwareError {
   override className: EOneKeyErrorClassNames =
@@ -820,14 +1124,25 @@ export class UnknownHardwareError extends OneKeyHardwareError {
       .filter(Boolean)
       .join(' : ');
     super(
-      normalizeErrorProps(props, {
-        defaultMessage: message || 'Unknown Hardware Error',
-        defaultKey: ETranslations.feedback_request_failed,
-        alwaysAppendDefaultMessage: true,
-        // defaultAutoToast: true,
-      }),
+      normalizeErrorProps(
+        {
+          // Keep the raw payload so downstream UI can reach connectId/deviceId.
+          // Not `message`: setting it skips the i18n branch and drops the
+          // translated wallet_action_failed guidance.
+          payload: props?.payload,
+          info: { 'message': message },
+        },
+        {
+          defaultMessage: message || 'Unknown Hardware Error',
+          defaultKey: ETranslations.wallet_action_failed,
+          alwaysAppendDefaultMessage: false,
+          // defaultAutoToast: true,
+        },
+      ),
     );
   }
+
+  override code = ECustomOneKeyHardwareError.UnknownHardwareError;
 }
 
 // TODO

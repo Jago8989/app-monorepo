@@ -4,9 +4,11 @@ import type {
   IGetDefaultPrivateKeyParams,
   IGetDefaultPrivateKeyResult,
 } from '@onekeyhq/kit-bg/src/vaults/types';
+import type { IPbkdf2KdfParams } from '@onekeyhq/shared/src/appCrypto/modules/pbkdf2';
 import {
   NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import type {
@@ -16,11 +18,11 @@ import type {
 
 import {
   batchGetPrivateKeys,
-  batchGetPublicKeysAsync,
-  decrypt,
+  batchGetPublicKeys,
+  decryptAsync,
   decryptImportedCredential,
   ed25519,
-  encrypt,
+  encryptAsync,
   nistp256,
   secp256k1,
 } from '../secret';
@@ -68,16 +70,20 @@ export abstract class CoreChainApiBase {
     curve,
     privateKey,
     password,
+    kdfParams,
   }: {
     curve: ICurveName;
     privateKey: string; // encryptedPrivateKey by password
     password: string;
+    kdfParams?: IPbkdf2KdfParams;
   }): Promise<ISigner> {
     if (typeof password === 'undefined') {
       throw new OneKeyInternalError('Software signing requires a password.');
     }
     const privateKeyBuffer = bufferUtils.toBuffer(privateKey);
-    return Promise.resolve(new ChainSigner(privateKeyBuffer, password, curve));
+    return Promise.resolve(
+      new ChainSigner(privateKeyBuffer, password, curve, kdfParams),
+    );
   }
 
   protected async baseGetSingleSigner({
@@ -99,13 +105,17 @@ export abstract class CoreChainApiBase {
     }
 
     if (!privateKey) {
-      throw new Error(`No private key found: ${accountPath}`);
+      throw new OneKeyLocalError(`No private key found: ${accountPath}`);
     }
 
     return this.baseCreateSigner({
       curve,
       privateKey,
       password: payload.password,
+      kdfParams: {
+        kdfBackend: payload.kdfBackend,
+        enablePbkdf2Cache: payload.enablePbkdf2Cache,
+      },
     });
   }
 
@@ -116,7 +126,14 @@ export abstract class CoreChainApiBase {
     payload: ICoreApiSignBasePayload;
     curve: ICurveName;
   }): Promise<ICoreApiPrivateKeysMap> {
-    const { credentials, account, password, relPaths } = payload;
+    const {
+      credentials,
+      account,
+      password,
+      relPaths,
+      kdfBackend,
+      enablePbkdf2Cache,
+    } = payload;
     let privateKeys: ICoreApiPrivateKeysMap = {};
     if (credentials.hd && credentials.imported) {
       throw new OneKeyInternalError(
@@ -131,21 +148,32 @@ export abstract class CoreChainApiBase {
         password,
         // build account.relPaths by _getRelPathsToAddressByApi()
         relPaths,
+        kdfBackend,
+        enablePbkdf2Cache,
       });
     }
     if (credentials.imported) {
       // TODO handle relPaths privateKey here
       // const { relPaths } = account;
-      const { privateKey: p } = decryptImportedCredential({
+      const { privateKey: p } = await decryptImportedCredential({
         password,
         credential: credentials.imported,
+        kdfBackend,
+        enablePbkdf2Cache,
       });
-      const encryptPrivateKey = bufferUtils.bytesToHex(encrypt(password, p));
+      const encryptPrivateKey = bufferUtils.bytesToHex(
+        await encryptAsync({
+          password,
+          data: p,
+          kdfBackend,
+          enablePbkdf2Cache,
+        }),
+      );
       privateKeys[account.path] = encryptPrivateKey;
       privateKeys[''] = encryptPrivateKey;
     }
     if (!Object.keys(privateKeys).length) {
-      throw new Error('No private keys found');
+      throw new OneKeyLocalError('No private keys found');
     }
     return privateKeys;
   }
@@ -156,6 +184,8 @@ export abstract class CoreChainApiBase {
     account,
     relPaths,
     hdCredential,
+    kdfBackend,
+    enablePbkdf2Cache,
   }: ICoreApiGetPrivateKeysMapHdQuery & {
     curve: ICurveName;
   }): Promise<ICoreApiPrivateKeysMap> {
@@ -170,12 +200,15 @@ export abstract class CoreChainApiBase {
       );
     }
 
-    const keys = batchGetPrivateKeys(
+    const keys = await batchGetPrivateKeys(
       curve,
       hdCredential,
       password,
       basePath,
       usedRelativePaths,
+      undefined,
+      kdfBackend,
+      enablePbkdf2Cache,
     );
     const map: ICoreApiPrivateKeysMap = keys.reduce((ret, key) => {
       const result: ICoreApiPrivateKeysMap = {
@@ -195,7 +228,16 @@ export abstract class CoreChainApiBase {
     },
   ): Promise<ICoreApiGetAddressesResult> {
     const { curve, generateFrom } = options;
-    const { template, hdCredential, password, indexes } = query;
+    const {
+      template,
+      hdCredential,
+      password,
+      indexes,
+      addressEncoding,
+      hdCredentialCacheScopeId,
+      kdfBackend,
+      enablePbkdf2Cache,
+    } = query;
     const { pathPrefix, pathSuffix } = slicePathTemplate(template);
     const indexFormatted = indexes.map((index) =>
       pathSuffix.replace('{index}', index.toString()),
@@ -205,20 +247,26 @@ export abstract class CoreChainApiBase {
     let pvtkeyInfos: ISecretPrivateKeyInfo[] = [];
 
     if (isPrivateKeyMode) {
-      pvtkeyInfos = batchGetPrivateKeys(
+      pvtkeyInfos = await batchGetPrivateKeys(
         curve,
         hdCredential,
         password,
         pathPrefix,
         indexFormatted,
+        hdCredentialCacheScopeId,
+        kdfBackend,
+        enablePbkdf2Cache,
       );
     } else {
-      pubkeyInfos = await batchGetPublicKeysAsync({
+      pubkeyInfos = await batchGetPublicKeys({
         curveName: curve,
         hdCredential,
         password,
         prefix: pathPrefix,
         relPaths: indexFormatted,
+        hdCredentialCacheScopeId,
+        kdfBackend,
+        enablePbkdf2Cache,
       });
     }
     const infos = isPrivateKeyMode ? pvtkeyInfos : pubkeyInfos;
@@ -235,11 +283,19 @@ export abstract class CoreChainApiBase {
         let result: ICoreApiGetAddressItem | undefined;
 
         if (isPrivateKeyMode) {
-          const privateKeyRaw = bufferUtils.bytesToHex(decrypt(password, key));
+          const privateKeyRaw = bufferUtils.bytesToHex(
+            await decryptAsync({
+              password,
+              data: key,
+              kdfBackend,
+              enablePbkdf2Cache,
+            }),
+          );
           result = await this.getAddressFromPrivate({
             networkInfo: query.networkInfo,
             privateKeyRaw,
             privateKeyInfo: info,
+            addressEncoding,
           });
         } else {
           publicKey = key.toString('hex');
@@ -247,6 +303,7 @@ export abstract class CoreChainApiBase {
             networkInfo: query.networkInfo,
             publicKey,
             publicKeyInfo: info,
+            addressEncoding,
           });
         }
 

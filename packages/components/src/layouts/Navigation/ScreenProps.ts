@@ -2,22 +2,18 @@ import type { ComponentProps, ComponentType, ReactElement } from 'react';
 
 import type { HeaderButtonGroup } from './Header';
 import type HeaderIconButton from './Header/HeaderIconButton';
+import type { IInputAddOnProps } from '../../forms/Input/InputAddOnItem';
 import type {
   NavigationProp,
   StackActionHelpers,
   StackNavigationState,
 } from '@react-navigation/core';
+import type { HeaderOptions } from '@react-navigation/elements';
 import type { ParamListBase, Route, RouteProp } from '@react-navigation/native';
-import type {
-  HeaderButtonProps,
-  NativeStackNavigationOptions,
-} from '@react-navigation/native-stack/src/types';
+import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import type { StackNavigationEventMap } from '@react-navigation/stack';
-import type {
-  NativeSyntheticEvent,
-  TargetedEvent,
-  TextInputFocusEventData,
-} from 'react-native';
+import type { NativeSyntheticEvent, TargetedEvent } from 'react-native';
+import type { SearchBarTextEventData } from 'react-native-screens';
 
 export type {
   IModalScreenProps,
@@ -47,7 +43,7 @@ export interface INavSearchBarProps {
   /**
    * A callback that gets called when the text changes. It receives the current text value of the search bar.
    */
-  onChangeText?: (e: NativeSyntheticEvent<TextInputFocusEventData>) => void;
+  onChangeText?: (e: NativeSyntheticEvent<SearchBarTextEventData>) => void;
   /**
    * A callback that gets called when search bar has received focus
    */
@@ -56,7 +52,7 @@ export interface INavSearchBarProps {
    * A callback that gets called when the search button is pressed. It receives the current text value of the search bar.
    */
   onSearchButtonPress?: (
-    e: NativeSyntheticEvent<TextInputFocusEventData>,
+    e: NativeSyntheticEvent<SearchBarTextEventData>,
   ) => void;
   /**
    * Text displayed when search field is empty
@@ -69,19 +65,19 @@ export interface INavSearchBarProps {
   /**
    * The search hint text color
    *
-   * @plaform android
+   * @platform android
    */
   hintTextColor?: string;
   /**
    * The search and close icon color shown in the header
    *
-   * @plaform android
+   * @platform android
    */
   headerIconColor?: string;
   /**
    * Show the search hint icon when search bar is focused
    *
-   * @plaform android
+   * @platform android
    * @default true
    */
   shouldShowHintSearchIcon?: boolean;
@@ -91,13 +87,15 @@ export interface INavSearchBarProps {
   hideWhenScrolling?: boolean;
   autoFocus?: boolean;
   cancelButtonText?: string;
+  addOns?: IInputAddOnProps[];
+  searchBarInputValue?: string;
 }
 
 export type IStackHeaderProps = {
   back?: {
     title: string;
   };
-  options: IStackNavigationOptions;
+  options: IStackNavigationOptions & HeaderOptions;
   route: Route<string>;
   navigation: IPageNavigationProp<ParamListBase>;
 };
@@ -106,10 +104,13 @@ export type IStackNavigationOptions = Omit<
   NativeStackNavigationOptions,
   'headerRight' | 'headerSearchBarOptions'
 > & {
-  // If this property is set, please ensure that `Page.skipLoading` is set to `platformEnv.isNativeIOS`.
+  /** Fill for the area surrounding the padded Web and Android header. */
+  headerContainerBackgroundColor?: string;
   headerSearchBarOptions?: INavSearchBarProps;
+  modalContentMaxHeight?: number;
+  modalContentMaxWidth?: number;
   headerRight?: (
-    props: HeaderButtonProps,
+    props: any,
   ) =>
     | ComponentType
     | null

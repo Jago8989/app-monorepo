@@ -1,10 +1,8 @@
-export {
-  SendDataInputContainer as SendDataInput,
-  SendDataInputContainerWithProvider as SendDataInputWithProvider,
-} from './pages/SendDataInput/SendDataInputContainer';
+export * from './pages/SendDataInput/SendDataInputContainer';
+
+// TODO(6.7.0): Remove this legacy SendModal confirmation export.
+// Active confirmation flows use SignatureConfirmModal -> TxConfirm.
 export {
   SendConfirmContainer as SendConfirm,
   SendConfirmContainerWithProvider as SendConfirmWithProvider,
 } from './pages/SendConfirm/SendConfirmContainer';
-
-export { SendReplaceTxContainer as SendReplaceTx } from './pages/SendReplaceTx/SendReplaceTxContainer';

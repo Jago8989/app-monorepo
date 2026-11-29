@@ -1,7 +1,10 @@
 import { BigNumber } from 'bignumber.js';
 
 import { MAX_UINT64_VALUE } from '@onekeyhq/core/src/consts';
-import { LowerTransactionAmountError } from '@onekeyhq/shared/src/errors';
+import {
+  LowerTransactionAmountError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 
 import { CONFIRMATION_COUNT } from './constant';
 import { UnspentOutput } from './types';
@@ -9,11 +12,23 @@ import { UnspentOutput } from './types';
 import type { RestAPIClient } from './clientRestApi';
 import type { IKaspaUTXOResponse, IKaspaUnspentOutputInfo } from './types';
 
-function sortUXTO(utxos: IKaspaUnspentOutputInfo[]) {
-  return utxos.sort(
-    (a: IKaspaUnspentOutputInfo, b: IKaspaUnspentOutputInfo): number =>
-      a.blockDaaScore - b.blockDaaScore ||
-      new BigNumber(b.satoshis).minus(a.satoshis).toNumber() ||
+type ISortKey = 'daaScore' | 'satoshis';
+
+function sortUXTO(
+  utxos: IKaspaUnspentOutputInfo[],
+  sortPriority: ISortKey = 'daaScore',
+) {
+  const sortFns = {
+    daaScore: (a: IKaspaUnspentOutputInfo, b: IKaspaUnspentOutputInfo) =>
+      a.blockDaaScore - b.blockDaaScore,
+    satoshis: (a: IKaspaUnspentOutputInfo, b: IKaspaUnspentOutputInfo) =>
+      new BigNumber(b.satoshis).minus(a.satoshis).toNumber(),
+  };
+
+  return utxos.toSorted(
+    (a, b) =>
+      sortFns[sortPriority](a, b) ||
+      sortFns[sortPriority === 'daaScore' ? 'satoshis' : 'daaScore'](a, b) ||
       a.txid.localeCompare(b.txid) ||
       a.vout - b.vout,
   );
@@ -69,7 +84,10 @@ export function selectUTXOs(
   prioritys?: { satoshis: boolean };
   mass: number;
 } {
-  const sortedUtxos = sortUXTO(confirmUtxos);
+  const sortedUtxos = sortUXTO(
+    confirmUtxos,
+    prioritys?.satoshis ? 'satoshis' : 'daaScore',
+  );
 
   const selectedUtxos: IKaspaUnspentOutputInfo[] = [];
   const utxoIds: string[] = [];
@@ -92,7 +110,7 @@ export function selectUTXOs(
   // Uint64 overflow
   if (totalVal.isGreaterThan(MAX_UINT64_VALUE)) {
     // utxo amount is too large
-    throw new Error('utxo amount is too large');
+    throw new OneKeyLocalError('utxo amount is too large');
   }
 
   return {

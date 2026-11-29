@@ -3,101 +3,138 @@ import { useCallback } from 'react';
 import { useIntl } from 'react-intl';
 
 import type { IPageFooterProps } from '@onekeyhq/components';
-import { Page, Toast, YStack } from '@onekeyhq/components';
+import { Page, YStack } from '@onekeyhq/components';
 import {
   useAppUpdateInfo,
   useDownloadPackage,
-} from '@onekeyhq/kit/src/components/UpdateReminder/hooks';
-import { EAppUpdateStatus } from '@onekeyhq/shared/src/appUpdate';
-import { ETranslations } from '@onekeyhq/shared/src/locale';
+} from '@onekeyhq/kit/src/components/AppUpdate';
+import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { showIntercom } from '@onekeyhq/kit/src/views/Intercom/client';
 import {
-  installPackage,
-  useDownloadProgress,
-} from '@onekeyhq/shared/src/modules3rdParty/auto-update';
+  EAppUpdateStatus,
+  EUpdateFileType,
+  getUpdateFileType,
+} from '@onekeyhq/shared/src/appUpdate';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import { EAppUpdateRoutes } from '@onekeyhq/shared/src/routes/appUpdate';
 import { openUrlExternal } from '@onekeyhq/shared/src/utils/openUrlUtils';
+
+import { AppUpdateTestIDs } from '../../testIDs';
 
 import type { IUpdatePreviewActionButton } from './type';
 
 export const UpdatePreviewActionButton: IUpdatePreviewActionButton = ({
-  autoClose,
+  isForceUpdate,
+  onContactSupport,
 }: {
-  autoClose: boolean;
+  isForceUpdate?: boolean;
+  onContactSupport?: () => void;
 }) => {
   const intl = useIntl();
   const appUpdateInfo = useAppUpdateInfo();
-  const downloadPackage = useDownloadPackage();
-  const downloadSuccess = useCallback(() => {}, []);
-  const downloadFailed = useCallback(() => {}, []);
-  const progress = useDownloadProgress(downloadSuccess, downloadFailed);
-  const handleToUpdate: IPageFooterProps['onConfirm'] = useCallback(
-    (close: () => void) => {
-      if (appUpdateInfo.data) {
-        if (appUpdateInfo.data.storeUrl) {
-          openUrlExternal(appUpdateInfo.data.storeUrl);
-        } else if (appUpdateInfo.data.downloadUrl) {
-          void downloadPackage(appUpdateInfo.data);
-          if (autoClose) {
-            close();
-          }
+
+  const navigation = useAppNavigation();
+
+  const { downloadPackage, downloadASC } = useDownloadPackage();
+
+  const updateFileType = getUpdateFileType({
+    latestVersion: appUpdateInfo.data?.latestVersion,
+    jsBundleVersion: appUpdateInfo.data?.jsBundleVersion,
+  });
+
+  const shouldOpenStore =
+    updateFileType === EUpdateFileType.appShell &&
+    !!appUpdateInfo.data?.storeUrl?.startsWith('https://');
+
+  const handleToUpdate: IPageFooterProps['onConfirm'] = useCallback(() => {
+    if (appUpdateInfo.data) {
+      defaultLogger.app.appUpdate.changelogUpdateClicked({
+        action: shouldOpenStore ? 'store' : 'download',
+      });
+      if (
+        shouldOpenStore &&
+        appUpdateInfo.data.storeUrl?.startsWith('https://')
+      ) {
+        // Server-driven store URL must reach the store app via the system
+        // browser; in-app browsers never trigger universal links.
+        openUrlExternal(appUpdateInfo.data.storeUrl, {
+          useSystemBrowser: true,
+        });
+      } else if (
+        appUpdateInfo.data.downloadUrl ||
+        appUpdateInfo.data.jsBundle?.downloadUrl
+      ) {
+        const currentStatus = appUpdateInfo.data.status;
+        if (currentStatus === EAppUpdateStatus.notify) {
+          void downloadPackage();
+        } else if (currentStatus === EAppUpdateStatus.downloadASCFailed) {
+          void downloadASC?.();
+        } else if (
+          [
+            EAppUpdateStatus.done,
+            EAppUpdateStatus.failed,
+            EAppUpdateStatus.updateIncomplete,
+            EAppUpdateStatus.downloadPackageFailed,
+            EAppUpdateStatus.verifyASCFailed,
+            EAppUpdateStatus.verifyPackageFailed,
+          ].includes(currentStatus)
+        ) {
+          void downloadPackage({ userInitiated: true });
         }
-      }
-    },
-    [appUpdateInfo.data, autoClose, downloadPackage],
-  );
-
-  const handleToInstall = useCallback(async () => {
-    try {
-      await installPackage(appUpdateInfo.data);
-    } catch (error) {
-      const { message } = error as { message: string };
-      if (message) {
-        Toast.error({ title: message });
-      }
-    }
-  }, [appUpdateInfo.data]);
-
-  const isDisabledButton = [
-    EAppUpdateStatus.downloading,
-    EAppUpdateStatus.verifying,
-  ].includes(appUpdateInfo.data?.status);
-
-  const isReadyToInstall =
-    EAppUpdateStatus.ready === appUpdateInfo.data?.status;
-
-  const renderButtonText = useCallback(() => {
-    switch (appUpdateInfo.data?.status) {
-      case EAppUpdateStatus.downloading: {
-        return intl.formatMessage(
-          {
-            id: ETranslations.update_progress_downloading,
-          },
-          {
-            progress,
-          },
-        );
-      }
-      case EAppUpdateStatus.verifying: {
-        return intl.formatMessage({
-          id: ETranslations.update_verifying,
-        });
-      }
-      default: {
-        return intl.formatMessage({
-          id: ETranslations.update_update_now,
+        navigation.push(EAppUpdateRoutes.DownloadVerify, {
+          isForceUpdate,
         });
       }
     }
-  }, [appUpdateInfo.data?.status, intl, progress]);
+  }, [
+    appUpdateInfo.data,
+    downloadASC,
+    downloadPackage,
+    isForceUpdate,
+    navigation,
+    shouldOpenStore,
+  ]);
+  const handleContactSupport = useCallback(() => {
+    if (onContactSupport) {
+      onContactSupport();
+      return;
+    }
+    void showIntercom();
+  }, [onContactSupport]);
+
   return (
     <Page.Footer>
       <YStack>
         <Page.FooterActions
-          confirmButtonProps={{
-            disabled: isDisabledButton,
-            loading: isDisabledButton,
-          }}
-          onConfirmText={renderButtonText()}
-          onConfirm={isReadyToInstall ? handleToInstall : handleToUpdate}
+          stacked={isForceUpdate}
+          onCancelText={
+            isForceUpdate
+              ? intl.formatMessage({
+                  id: ETranslations.swap_review_tx_failed_2,
+                })
+              : undefined
+          }
+          onCancel={
+            isForceUpdate
+              ? (_close) => {
+                  handleContactSupport();
+                }
+              : undefined
+          }
+          cancelButtonProps={
+            isForceUpdate
+              ? {
+                  testID: AppUpdateTestIDs.contactUsBtn,
+                }
+              : undefined
+          }
+          onConfirmText={intl.formatMessage({
+            id: shouldOpenStore
+              ? ETranslations.update_update_now
+              : ETranslations.update_download_and_verify_text,
+          })}
+          onConfirm={handleToUpdate}
         />
       </YStack>
     </Page.Footer>

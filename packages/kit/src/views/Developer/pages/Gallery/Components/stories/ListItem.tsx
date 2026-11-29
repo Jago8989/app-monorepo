@@ -86,9 +86,8 @@ export const NFTDATA = [
 
 const ListItemGallery = () => (
   <Layout
-    description=".."
-    suggestions={['...']}
-    boundaryConditions={['...']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="ListItem"
     elements={[
       {
         title: 'Token',

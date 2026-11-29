@@ -16,6 +16,7 @@ import {
   YStack,
   useDialogInstance,
 } from '@onekeyhq/components';
+import { ANIMATE_ONLY_OPACITY_TRANSFORM } from '@onekeyhq/components/src/utils/animationConstants';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import type { IFeeUTXO } from '@onekeyhq/shared/types/fee';
 
@@ -86,11 +87,11 @@ const BtcFeeRateInputDialogContent = ({
     const feeRateBN = new BigNumber(customFeeRate);
     if (
       feeRateBN.isNaN() ||
-      feeRateBN.isLessThanOrEqualTo(DEFAULT_FEE_RATE_MIN) ||
+      feeRateBN.isLessThan(DEFAULT_FEE_RATE_MIN) ||
       feeRateBN.isGreaterThan(DEFAULT_FEE_RATE_MAX)
     ) {
       return intl.formatMessage(
-        { id: ETranslations.form_ree_rate_error_out_of_range },
+        { id: ETranslations.form_fee_rate_error_out_of_range },
         { min: DEFAULT_FEE_RATE_MIN, max: DEFAULT_FEE_RATE_MAX },
       );
     }
@@ -113,9 +114,9 @@ const BtcFeeRateInputDialogContent = ({
         }}
         options={feeOptions.map((o) => ({
           value: o.type,
-          label: (
+          label: ({ active, color }) => (
             <SizableText
-              color={feeType === o.type ? '$textInteractive' : '$textSubdued'}
+              color={active ? '$textInteractive' : color}
               size="$bodyMdMedium"
               textAlign="center"
             >
@@ -128,6 +129,7 @@ const BtcFeeRateInputDialogContent = ({
       {feeType === 'custom' ? (
         <YStack>
           <Input
+            testID="staking-is-disabled-input"
             addOns={[
               {
                 label: 'sat/vB',
@@ -144,7 +146,8 @@ const BtcFeeRateInputDialogContent = ({
           {customFeeRateErr ? (
             <SizableText
               pt="$1.5"
-              animation="quick"
+              transition="quick"
+              animateOnly={ANIMATE_ONLY_OPACITY_TRANSFORM}
               enterStyle={{
                 opacity: 0,
                 y: -6,
@@ -172,6 +175,7 @@ const BtcFeeRateInputDialogContent = ({
       )}
       <Stack pt="$5">
         <Button
+          testID="staking-btn"
           size="large"
           variant="primary"
           onPress={onSave}
@@ -231,21 +235,21 @@ export const BtcFeeRateInput = ({
 
   return estimateFeeUTXO ? (
     <CalculationListItem onPress={onPress}>
-      <CalculationListItem.Label>
+      <CalculationListItem.Label size="$bodyMd">
         {intl.formatMessage({
           id: ETranslations.fee_fee_rate,
         })}
       </CalculationListItem.Label>
       <XStack alignItems="center" cursor="pointer" mr={-6}>
         <XStack gap="$1">
-          <SizableText size="$bodyLgMedium">
+          <SizableText size="$bodyMdMedium">
             {feeTypeLabels[feeRate.feeType] ?? feeRate.feeType}
           </SizableText>
-          <SizableText size="$bodyLgMedium">
+          <SizableText size="$bodyMdMedium">
             ({feeRate.value}sat/vB)
           </SizableText>
         </XStack>
-        <Icon name="ChevronRightSmallOutline" size={24} />
+        <Icon name="ChevronRightSmallOutline" size="$5" color="$iconSubdued" />
       </XStack>
     </CalculationListItem>
   ) : null;

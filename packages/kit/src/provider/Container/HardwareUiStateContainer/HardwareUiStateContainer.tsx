@@ -1,4 +1,4 @@
-import type { ForwardedRef } from 'react';
+import type { ComponentProps, ForwardedRef } from 'react';
 import {
   forwardRef,
   memo,
@@ -9,32 +9,57 @@ import {
   useState,
 } from 'react';
 
+import { EDeviceType } from '@onekeyfe/hd-shared';
+import { throttle } from 'lodash';
 import { useIntl } from 'react-intl';
 
-import type { IDialogInstance } from '@onekeyhq/components';
-import {
-  Dialog,
-  DialogContainer,
-  SizableText,
-  Toast,
-} from '@onekeyhq/components';
+import type { IDialogInstance, IDialogShowProps } from '@onekeyhq/components';
+import { Dialog, DialogContainer, SizableText } from '@onekeyhq/components';
+import type { IShowToasterInstance } from '@onekeyhq/components/src/actions/Toast/ShowCustom';
+import { ShowCustom } from '@onekeyhq/components/src/actions/Toast/ShowCustom';
+import { useBackHandler } from '@onekeyhq/components/src/hooks';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import {
+  DeviceNotFoundDialogContent,
+  TrezorDeviceNotFoundDialogContent,
+} from '@onekeyhq/kit/src/components/Hardware/ConnectionTroubleShootingAccordion';
+import {
+  usePromptWebDeviceAccess,
+  useToPromptWebDeviceAccessPage,
+} from '@onekeyhq/kit/src/hooks/usePromptWebDeviceAccess';
 import type { IHardwareUiState } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import {
   EHardwareUiStateAction,
+  useDeviceStageAtom,
   useHardwareUiStateAtom,
 } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import {
   EAppEventBusNames,
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
+import type { IHardwareErrorDialogPayload } from '@onekeyhq/shared/src/eventBus/appEventBus';
+import {
+  isDeviceStageCarryingFailures,
+  isDeviceStageOwnedHardwareUiAction,
+  isLegacyHardwareUiActive,
+  shouldLegacyContainerRaiseHardwareErrorDialog,
+} from '@onekeyhq/shared/src/hardware/deviceStageOwnership';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import { EFirmwareUpdateTipMessages } from '@onekeyhq/shared/types/device';
+import deviceUtils from '@onekeyhq/shared/src/utils/deviceUtils';
+import { isProtocolV2ProductType } from '@onekeyhq/shared/src/utils/hardwareDeviceTypes';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
+import {
+  EFirmwareUpdateTipMessages,
+  type IOneKeyDeviceFeatures,
+} from '@onekeyhq/shared/types/device';
 
 import {
+  BluetoothDevicePairingContent,
+  BluetoothPermissionUnauthorizedContent,
   CommonDeviceLoading,
   ConfirmOnDeviceToastContent,
+  DesktopBluetoothPermissionContent,
   EnterPassphraseOnDevice,
   EnterPhase,
   EnterPin,
@@ -44,39 +69,96 @@ import {
   OpenBleNotifyChangeErrorDialog,
   OpenBleSettingsDialog,
   RequireBlePermissionDialog,
+  buildBleNotifyChangeError,
+  buildBlePermissionDialogProps,
+  buildBleSettingsDialogProps,
+  buildWebDeviceAccessDialogProps,
 } from '../../../components/Hardware/HardwareDialog';
 
-import ActionsQueueManager from './ActionsQueueManager';
 import {
   SHOW_CLOSE_ACTION_MIN_DURATION,
   SHOW_CLOSE_LOADING_ACTION_MIN_DURATION,
 } from './constants';
+import {
+  createHardwareErrorDialogEventHandler,
+  isTrezorHardwareErrorDialogPayload,
+} from './hardwareErrorDialogUtils';
+import { shouldSkipHardwareDeviceCancel } from './hardwareUiCancelPolicy';
+import { hardwareUiStateDialogLifecycle } from './hardwareUiStateDialogLifecycle';
+
+let globalShowDeviceProgressDialogEnabled = true;
+
+let autoEnabledTimer: ReturnType<typeof setTimeout> | null = null;
+export function setGlobalShowDeviceProgressDialogEnabled(enabled: boolean) {
+  globalShowDeviceProgressDialogEnabled = enabled;
+  if (autoEnabledTimer) {
+    clearTimeout(autoEnabledTimer);
+  }
+  autoEnabledTimer = setTimeout(
+    () => {
+      globalShowDeviceProgressDialogEnabled = true;
+    },
+    timerUtils.getTimeDurationMs({
+      minute: 10,
+    }),
+  );
+}
 
 function HardwareSingletonDialogCmp(
-  props: any,
+  props: ComponentProps<typeof DialogContainer> & {
+    state: IHardwareUiState | undefined;
+  },
   ref: ForwardedRef<IDialogInstance>,
 ) {
+  const { open } = props;
   const { state }: { state: IHardwareUiState | undefined } = props;
   const action = state?.action;
   const connectId = state?.connectId || '';
+
   // state?.payload?.deviceType
-  const { serviceHardwareUI } = backgroundApiProxy;
+  const { serviceHardwareUI, serviceSetting } = backgroundApiProxy;
   const intl = useIntl();
   const [showCloseButton, setIsShowExitButton] = useState(false);
+  const [persistBluetoothUnauthorized, setPersistBluetoothUnauthorized] =
+    useState(false);
 
   // TODO make sure toast is last session action
   // TODO pin -> passpharse -> confirm -> address -> sign -> confirm
 
-  const title = useRef('Loading');
-  const content = useRef(
-    <CommonDeviceLoading>
-      {platformEnv.isDev ? (
-        <SizableText size="$bodySmMedium">{action}</SizableText>
-      ) : null}
-    </CommonDeviceLoading>,
+  // Extract device info for display in loading dialogs
+  const deviceInfoForDisplay = useMemo(() => {
+    const deviceType = state?.payload?.deviceType;
+    const features = (
+      state?.payload?.rawPayload as
+        | { features?: IOneKeyDeviceFeatures }
+        | undefined
+    )?.features;
+    const walletName = features?.label ?? undefined;
+    const bleName = deviceUtils.buildDeviceBleName({ features });
+    return { deviceType, walletName, bleName };
+  }, [state?.payload?.deviceType, state?.payload?.rawPayload]);
+
+  const defaultLoadingView = useMemo(
+    () => (
+      <CommonDeviceLoading
+        deviceType={deviceInfoForDisplay.deviceType}
+        walletName={deviceInfoForDisplay.walletName}
+        bleName={deviceInfoForDisplay.bleName}
+      >
+        {platformEnv.isDev ? (
+          <SizableText size="$bodySmMedium">
+            {action || 'unknow action'}
+          </SizableText>
+        ) : null}
+      </CommonDeviceLoading>
+    ),
+    [action, deviceInfoForDisplay],
   );
 
   useEffect(() => {
+    if (!open) {
+      return;
+    }
     let delayTime = SHOW_CLOSE_ACTION_MIN_DURATION;
     if (
       action &&
@@ -95,92 +177,245 @@ function HardwareSingletonDialogCmp(
     return () => {
       clearTimeout(timer);
     };
-  }, [action]);
+  }, [action, open]);
 
-  if (action === EHardwareUiStateAction.DeviceChecking) {
-    title.current = intl.formatMessage({
-      id: ETranslations.global_checking_device,
-    });
-    content.current = <CommonDeviceLoading />;
-  }
+  useEffect(() => {
+    if (!open) {
+      setIsShowExitButton(false);
+      setPersistBluetoothUnauthorized(false);
+    }
+  }, [open]);
 
-  if (action === EHardwareUiStateAction.ProcessLoading) {
-    title.current = intl.formatMessage({ id: ETranslations.global_processing });
-    content.current = <CommonDeviceLoading />;
-  }
+  // Track when bluetooth unauthorized state is shown
+  useEffect(() => {
+    if (action === EHardwareUiStateAction.DeviceChecking) {
+      const eventType = state?.payload?.eventType;
+      if (
+        eventType === EHardwareUiStateAction.BLUETOOTH_PERMISSION_UNAUTHORIZED
+      ) {
+        setPersistBluetoothUnauthorized(true);
+      }
+    }
+  }, [action, state?.payload?.eventType]);
 
-  // EnterPin on Device
-  if (action === EHardwareUiStateAction.EnterPinOnDevice) {
-    title.current = intl.formatMessage({
-      id: ETranslations.enter_pin_enter_on_device,
-    });
-    content.current = (
-      <EnterPinOnDevice deviceType={state?.payload?.deviceType} />
-    );
-  }
+  const result = useMemo<{ title: string; content: React.ReactNode }>(() => {
+    let title = intl.formatMessage({ id: ETranslations.global_processing });
 
-  // EnterPin on App
-  if (action === EHardwareUiStateAction.REQUEST_PIN) {
-    title.current = intl.formatMessage({
-      id: ETranslations.enter_pin_title,
-    });
-    content.current = (
-      <EnterPin
-        onConfirm={async (value) => {
-          await serviceHardwareUI.sendPinToDevice({
-            pin: value,
+    let content = defaultLoadingView;
+
+    if (action === EHardwareUiStateAction.DeviceChecking) {
+      const eventType = state?.payload?.eventType;
+      if (
+        eventType ===
+        EHardwareUiStateAction.DESKTOP_REQUEST_BLUETOOTH_PERMISSION
+      ) {
+        title = intl.formatMessage({
+          id: ETranslations.hardware_bluetooth_requires_permission_error,
+        });
+        content = (
+          <DesktopBluetoothPermissionContent
+            promiseId={state?.payload?.promiseId}
+          />
+        );
+      } else if (
+        // If bluetooth unauthorized is persisted, keep showing it
+        persistBluetoothUnauthorized ||
+        eventType === EHardwareUiStateAction.BLUETOOTH_PERMISSION_UNAUTHORIZED
+      ) {
+        title = intl.formatMessage({
+          id: ETranslations.communication_communicating,
+        });
+        content = <BluetoothPermissionUnauthorizedContent />;
+      } else if (
+        eventType === EHardwareUiStateAction.BLUETOOTH_DEVICE_PAIRING
+      ) {
+        title = intl.formatMessage({
+          id: ETranslations.bluetooth_paring_dialog_title,
+        });
+        content = (
+          <BluetoothDevicePairingContent
+            deviceId={state?.payload?.deviceId}
+            usbConnectId={state?.payload?.connectId}
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+            features={state?.payload?.rawPayload?.features}
+            promiseId={state?.payload?.promiseId}
+          />
+        );
+      } else {
+        console.log('CheckDevice!!!!!!--->>>>: ', connectId);
+        title = intl.formatMessage({
+          id: ETranslations.communication_communicating,
+        });
+        content = defaultLoadingView;
+      }
+    }
+
+    if (action === EHardwareUiStateAction.ProcessLoading) {
+      title = intl.formatMessage({ id: ETranslations.global_processing });
+      content = defaultLoadingView;
+    }
+
+    // EnterPin on Device
+    if (action === EHardwareUiStateAction.EnterPinOnDevice) {
+      const requestPinType = state?.payload?.requestPinType;
+      if (requestPinType === 'AttachPin') {
+        title = intl.formatMessage({
+          id: ETranslations.global_enter_hidden_wallet_pin_on_device,
+        });
+      } else {
+        title = intl.formatMessage({
+          id: ETranslations.enter_pin_enter_on_device,
+        });
+      }
+      content = <EnterPinOnDevice deviceType={state?.payload?.deviceType} />;
+    }
+
+    // EnterPin on App
+    if (action === EHardwareUiStateAction.REQUEST_PIN) {
+      const isAttachPin = state?.payload?.requestPinType === 'AttachPin';
+      title = isAttachPin
+        ? intl.formatMessage({
+            id: ETranslations.global_enter_hidden_wallet_pin,
+          })
+        : intl.formatMessage({
+            id: ETranslations.enter_pin_title,
           });
-          await serviceHardwareUI.closeHardwareUiStateDialog({
-            skipDeviceCancel: true,
-            connectId: state?.connectId,
-          });
-        }}
-        switchOnDevice={async () => {
-          await serviceHardwareUI.sendEnterPinOnDeviceEvent({
-            connectId,
-            payload: state?.payload,
-          });
-        }}
-      />
-    );
-  }
+      content = (
+        <EnterPin
+          title={title}
+          onConfirm={async (value) => {
+            await serviceHardwareUI.sendPinToDevice({
+              pin: value,
+              responseCorrelation: state?.payload?.uiResponseCorrelation,
+            });
+            await serviceHardwareUI.closeHardwareUiStateDialog({
+              skipDeviceCancel: true,
+              connectId: state?.connectId,
+              skipDelayClose: true,
+            });
+          }}
+          switchOnDevice={async () => {
+            await serviceHardwareUI.sendEnterPinOnDeviceEvent({
+              connectId,
+              payload: state?.payload,
+            });
+          }}
+        />
+      );
+    }
 
-  // ConfirmOnDevice: use toast instead
+    // ConfirmOnDevice: use toast instead
 
-  // EnterPassphrase on App
-  if (action === EHardwareUiStateAction.REQUEST_PASSPHRASE) {
-    title.current = intl.formatMessage({
-      id: ETranslations.global_enter_passphrase,
-    });
-    content.current = (
-      <EnterPhase
-        isSingleInput={!!state?.payload?.passphraseState}
-        onConfirm={async ({ passphrase }) => {
-          await serviceHardwareUI.sendPassphraseToDevice({
-            passphrase,
-          });
-          await serviceHardwareUI.showDeviceProcessLoadingDialog({ connectId });
-        }}
-        switchOnDevice={async () => {
-          await serviceHardwareUI.showEnterPassphraseOnDeviceDialog();
-        }}
-      />
-    );
-  }
+    // EnterPassphrase on App
+    if (action === EHardwareUiStateAction.REQUEST_PASSPHRASE) {
+      const isSingleInput = !!(
+        state?.payload?.passphraseState ||
+        state?.payload?.expectedPassphraseState
+      );
+      const isPro2NeoPassphraseCreation =
+        !isSingleInput && isProtocolV2ProductType(state?.payload?.deviceType);
+      const saveCachedHiddenWalletOptions = async ({
+        hideImmediately,
+      }: {
+        hideImmediately: boolean;
+      }) => {
+        if (isSingleInput) {
+          return;
+        }
+        await serviceSetting.setHiddenWalletImmediately(hideImmediately);
+      };
+      title = intl.formatMessage({
+        id: isSingleInput
+          ? ETranslations.global_enter_passphrase
+          : ETranslations.global_add_hidden_wallet,
+      });
+      content = (
+        <EnterPhase
+          isVerifyMode={isSingleInput}
+          allowUseAttachPin={!!state?.payload?.existsAttachPinUser}
+          deviceOnly={state?.payload?.deviceOnly === true}
+          asciiCreationFeedback={isPro2NeoPassphraseCreation}
+          allowProtocolV2Utf8={
+            state?.payload?.source === 'wallet-session-coordinator' &&
+            !isPro2NeoPassphraseCreation
+          }
+          onConfirm={async ({ passphrase, hideImmediately }) => {
+            await saveCachedHiddenWalletOptions({
+              hideImmediately,
+            });
+            await serviceHardwareUI.sendPassphraseToDevice({
+              passphrase,
+              responseCorrelation: state?.payload?.uiResponseCorrelation,
+            });
+            // The device will not emit a loading event
+            // so we need to manually display the loading to inform the user that the device is currently processing
 
-  // EnterPassphraseOnDevice
-  if (action === EHardwareUiStateAction.REQUEST_PASSPHRASE_ON_DEVICE) {
-    title.current = intl.formatMessage({
-      id: ETranslations.hardware_enter_passphrase_on_device,
-    });
-    content.current = (
-      <EnterPassphraseOnDevice deviceType={state?.payload?.deviceType} />
-    );
-  }
+            // **** The call sequence is prone to problems, causing the loading dialog to fail to close properly, so it is temporarily disabled
+            await serviceHardwareUI.showDeviceProcessLoadingDialog({
+              connectId,
+            });
+
+            // TODO skip show loading dialog if custom dialog is shown
+            // ETranslations.onboarding_finalize_generating_accounts
+          }}
+          switchOnDevice={async ({ hideImmediately }) => {
+            await saveCachedHiddenWalletOptions({
+              hideImmediately,
+            });
+            await serviceHardwareUI.showEnterPassphraseOnDeviceDialog({
+              responseCorrelation: state?.payload?.uiResponseCorrelation,
+            });
+          }}
+          switchOnDeviceAttachPin={async ({ hideImmediately }) => {
+            await saveCachedHiddenWalletOptions({
+              hideImmediately,
+            });
+            await serviceHardwareUI.showEnterAttachPinOnDeviceDialog({
+              responseCorrelation: state?.payload?.uiResponseCorrelation,
+            });
+          }}
+        />
+      );
+    }
+
+    // EnterPassphraseOnDevice
+    if (action === EHardwareUiStateAction.REQUEST_PASSPHRASE_ON_DEVICE) {
+      title = intl.formatMessage({
+        id: ETranslations.hardware_enter_passphrase_on_device,
+      });
+      content = (
+        <EnterPassphraseOnDevice deviceType={state?.payload?.deviceType} />
+      );
+    }
+
+    return { title, content };
+  }, [
+    action,
+    connectId,
+    defaultLoadingView,
+    intl,
+    serviceHardwareUI,
+    serviceSetting,
+    state?.connectId,
+    state?.payload,
+    persistBluetoothUnauthorized,
+  ]);
+
+  const getDialogKey = (params: {
+    action: EHardwareUiStateAction | undefined;
+  }) => {
+    // Use consistent dialogKey for bluetooth permission flow
+    if (params.action === EHardwareUiStateAction.DeviceChecking) {
+      return 'DeviceCheckingFlow';
+    }
+    return result.title + (params.action?.toString() || '');
+  };
+
+  const dialogKey = getDialogKey({ action });
 
   // Need Open Bluetooth Dialog Container
   if (action === EHardwareUiStateAction.BLUETOOTH_PERMISSION) {
-    return <OpenBleSettingsDialog ref={ref} {...props} />;
+    return <OpenBleSettingsDialog key={dialogKey} ref={ref} {...props} />;
   }
 
   // Need Open Bluetooth Notify Change Error Dialog Container
@@ -188,7 +423,9 @@ function HardwareSingletonDialogCmp(
     action ===
     EHardwareUiStateAction.BLUETOOTH_CHARACTERISTIC_NOTIFY_CHANGE_FAILURE
   ) {
-    return <OpenBleNotifyChangeErrorDialog ref={ref} {...props} />;
+    return (
+      <OpenBleNotifyChangeErrorDialog key={dialogKey} ref={ref} {...props} />
+    );
   }
 
   // Bluetooth Permission Dialog Container
@@ -196,20 +433,28 @@ function HardwareSingletonDialogCmp(
     action === EHardwareUiStateAction.LOCATION_PERMISSION ||
     action === EHardwareUiStateAction.LOCATION_SERVICE_PERMISSION
   ) {
-    return <RequireBlePermissionDialog ref={ref} {...props} />;
+    return <RequireBlePermissionDialog key={dialogKey} ref={ref} {...props} />;
   }
-  return (
+
+  if (action === EHardwareUiStateAction.FIRMWARE_PROCESSING) {
+    return undefined;
+  }
+
+  return open ? (
     <DialogContainer
       ref={ref}
-      title={title.current}
-      renderContent={content.current}
+      overlayLevel="hardware"
+      // title change will not re-render, so we need to use key to force update, but the closing animation will be lost
+      key={dialogKey}
+      title={result.title}
+      renderContent={result.content}
       {...props} // pass down cloneElement props
       showExitButton={showCloseButton}
     />
-  );
+  ) : null;
 }
 
-const hasConfirmAction = (localState: IHardwareUiState | undefined) => {
+const _hasConfirmAction = (localState: IHardwareUiState | undefined) => {
   if (localState?.action === EHardwareUiStateAction.REQUEST_BUTTON) {
     return true;
   }
@@ -228,34 +473,59 @@ const hasConfirmAction = (localState: IHardwareUiState | undefined) => {
 
 const HardwareSingletonDialog = forwardRef(HardwareSingletonDialogCmp);
 
-function HardwareUiStateContainerCmp() {
+const SHOW_HARDWARE_TOAST_VIEWPORT_NAME = 'SHOW_HARDWARE_TOAST_VIEWPORT_NAME';
+
+function HardwareUiStateContainerCmpControlled() {
+  const intl = useIntl();
   const [state] = useHardwareUiStateAtom();
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const { serviceHardwareUI } = backgroundApiProxy;
+  // OK-59934: the DeviceStage plays the interactions it owns, so this
+  // container renders only what is left to it — bluetooth pairing, the
+  // firmware update's own narration (the tips that are not the install
+  // confirm; the device's asks during an update play on the stage since
+  // OK-62087), and the permission popups below (whose listeners always
+  // stay live). One shared table decides, so an action is never shown
+  // twice or by nobody.
+  // Whether the stage is mid-flow right now — the failure it is mid-flow
+  // on is the failure it will land (isDeviceStageCarryingFailures).
+  const [deviceStage] = useDeviceStageAtom();
+  const stageIsShowing = isDeviceStageCarryingFailures(deviceStage?.step);
+  const stageIsShowingRef = useRef(stageIsShowing);
+  stageIsShowingRef.current = stageIsShowing;
+  const stageOwnsAction =
+    !isLegacyHardwareUiActive() &&
+    isDeviceStageOwnedHardwareUiAction({
+      action: state?.action,
+      eventType: state?.payload?.eventType,
+      firmwareTipMessage: state?.payload?.firmwareTipData?.message,
+    });
 
-  const toastQueueManagerRef = useRef(new ActionsQueueManager('toast'));
-  const dialogQueueManagerRef = useRef(new ActionsQueueManager('dialog'));
+  const { serviceHardwareUI } = backgroundApiProxy;
 
   const action = state?.action;
 
-  const autoClosedFlag = 'autoClosed';
+  const AUTO_CLOSED_FLAG = 'autoClosed';
 
   const log = (...args: any[]) => {
     const ts = Date.now();
     console.log(`${ts}## HardwareUiStateContainerUiLog`, ...args);
   };
 
+  log('state', action, state);
+
   const getDeviceType = useCallback(
     (currentState: IHardwareUiState | undefined) =>
-      currentState?.payload?.deviceType || 'unknown',
+      currentState?.payload?.deviceType || EDeviceType.Unknown,
     [],
   );
 
   const hasToastAction = useCallback(
     (currentState: IHardwareUiState | undefined) => {
-      if (!currentState?.action) return false;
+      if (!currentState?.action) {
+        return false;
+      }
 
       if (
         [EHardwareUiStateAction.REQUEST_BUTTON].includes(currentState?.action)
@@ -274,6 +544,28 @@ function HardwareUiStateContainerCmp() {
         }
       }
 
+      // **** ui-close_window from hardware may cause toast to be closed abnormally, use withHardwareProcessing to close it uniformly
+      // if (currentState?.action === EHardwareUiStateAction.CLOSE_UI_WINDOW) {
+      // return false;
+      // }
+
+      // **** should hide toast when firmware is flashing in progress
+      if (currentState?.action === EHardwareUiStateAction.FIRMWARE_PROGRESS) {
+        return false;
+      }
+
+      if (currentState?.action === EHardwareUiStateAction.FIRMWARE_TIP) {
+        // **** should hide toast when firmware reboot to bootloader or erased
+        if (
+          currentState?.payload?.firmwareTipData?.message ===
+            EFirmwareUpdateTipMessages.GoToBootloaderSuccess ||
+          currentState?.payload?.firmwareTipData?.message ===
+            EFirmwareUpdateTipMessages.FirmwareEraseSuccess
+        ) {
+          return false;
+        }
+      }
+
       return false;
     },
     [],
@@ -284,6 +576,9 @@ function HardwareUiStateContainerCmp() {
       if (!currentState?.action) return false;
 
       if (currentState?.action === EHardwareUiStateAction.CLOSE_UI_WINDOW) {
+        return true;
+      }
+      if (currentState?.action === EHardwareUiStateAction.CLOSE_UI_PIN_WINDOW) {
         return true;
       }
 
@@ -322,9 +617,17 @@ function HardwareUiStateContainerCmp() {
           EHardwareUiStateAction.FIRMWARE_PROGRESS,
           EHardwareUiStateAction.CLOSE_UI_WINDOW,
           EHardwareUiStateAction.PREVIOUS_ADDRESS,
+          EHardwareUiStateAction.REQUEST_DEVICE_IN_BOOTLOADER_FOR_WEB_DEVICE,
+          EHardwareUiStateAction.REQUEST_DEVICE_FOR_SWITCH_FIRMWARE_WEB_DEVICE,
         ].includes(currentState?.action)
       ) {
         return false;
+      }
+
+      if (currentState?.action === EHardwareUiStateAction.DEVICE_PROGRESS) {
+        if (!globalShowDeviceProgressDialogEnabled) {
+          return false;
+        }
       }
 
       return true;
@@ -344,6 +647,7 @@ function HardwareUiStateContainerCmp() {
           EHardwareUiStateAction.BLUETOOTH_CHARACTERISTIC_NOTIFY_CHANGE_FAILURE,
           EHardwareUiStateAction.LOCATION_PERMISSION,
           EHardwareUiStateAction.LOCATION_SERVICE_PERMISSION,
+          EHardwareUiStateAction.WEB_DEVICE_PROMPT_ACCESS_PERMISSION,
         ].includes(currentState.action)
       ) {
         return true;
@@ -374,211 +678,287 @@ function HardwareUiStateContainerCmp() {
     [],
   );
 
-  const shouldSkipCancel = useMemo(() => {
-    // TODO atom firmware is updating
-    if (
-      action &&
-      [
-        EHardwareUiStateAction.FIRMWARE_TIP,
-        EHardwareUiStateAction.FIRMWARE_PROGRESS,
-      ].includes(action)
-    ) {
-      return true;
-    }
-
-    return false;
-  }, [action]);
+  const shouldSkipCancel = useMemo(
+    () =>
+      shouldSkipHardwareDeviceCancel({
+        action,
+      }),
+    [action],
+  );
 
   const shouldSkipCancelRef = useRef(shouldSkipCancel);
   shouldSkipCancelRef.current = shouldSkipCancel;
 
-  const showActionsToast = useCallback(
-    (currentState: IHardwareUiState | undefined) => {
-      const currentDeviceType = getDeviceType(currentState);
-      const currentShouldDeviceResetToHome = hasDeviceResetToHome(currentState);
-      toastQueueManagerRef?.current?.addQueue(() => ({
-        state: currentState,
-        action: () =>
-          Toast.show({
-            children: (
-              <ConfirmOnDeviceToastContent deviceType={currentDeviceType} />
-            ),
-            dismissOnOverlayPress: false,
-            disableSwipeGesture: true,
-            onClose: async (params) => {
-              log('close toast:', params, currentState, {
-                currentShouldDeviceResetToHome,
-                shouldSkipCancel: shouldSkipCancelRef.current,
-              });
-              if (params?.flag !== autoClosedFlag) {
-                appEventBus.emit(
-                  EAppEventBusNames.CloseHardwareUiStateDialogManually,
-                  undefined,
-                );
-                await serviceHardwareUI.closeHardwareUiStateDialog({
-                  connectId: currentState?.connectId,
-                  skipDeviceCancel: shouldSkipCancelRef.current,
-                  deviceResetToHome: currentShouldDeviceResetToHome,
-                });
-              }
-            },
-          }),
-      }));
-    },
-    [getDeviceType, serviceHardwareUI, hasDeviceResetToHome],
-  );
-
-  const showActionsDialog = useCallback(
-    (currentState: IHardwareUiState | undefined) => {
-      // Required operation dialog
-      const isOperationAction = hasOperationAction(currentState);
-      const currentShouldDeviceResetToHome = hasDeviceResetToHome(currentState);
-      dialogQueueManagerRef?.current?.addQueue(() => ({
-        state: currentState,
-        action: () =>
-          Dialog.show({
-            dismissOnOverlayPress: false,
-            // disableSwipeGesture: true,
-            disableDrag: true,
-            showFooter: !!isOperationAction,
-            // eslint-disable-next-line react/no-unstable-nested-components
-            dialogContainer: ({ ref }: { ref: any }) => (
-              <HardwareSingletonDialog ref={ref} state={currentState} />
-            ),
-            async onClose(params) {
-              log('close dialog', params, currentState, {
-                currentShouldDeviceResetToHome,
-                shouldSkipCancel: shouldSkipCancelRef.current,
-              });
-
-              if (params?.flag !== autoClosedFlag) {
-                appEventBus.emit(
-                  EAppEventBusNames.CloseHardwareUiStateDialogManually,
-                  undefined,
-                );
-                await serviceHardwareUI.closeHardwareUiStateDialog({
-                  connectId: currentState?.connectId,
-                  reason: 'HardwareUiStateContainer onClose',
-                  skipDeviceCancel: shouldSkipCancelRef.current,
-                  deviceResetToHome: currentShouldDeviceResetToHome,
-                });
-              }
-            },
-          }),
-      }));
-    },
-    [hasOperationAction, serviceHardwareUI, hasDeviceResetToHome],
-  );
-
-  const hasSameDialogAction = useCallback(
-    (currentState: IHardwareUiState | undefined) => {
-      const dialogCurrentState =
-        dialogQueueManagerRef?.current?.currentActionState;
-
-      if (dialogCurrentState?.action === undefined) {
-        return false;
-      }
-
-      if (currentState?.action === dialogCurrentState?.action) {
-        return true;
-      }
-
-      return false;
-    },
-    [],
-  );
-
-  const hasSameToastAction = useCallback(
-    (currentState: IHardwareUiState | undefined) => {
-      const toastCurrentState =
-        toastQueueManagerRef?.current?.currentActionState;
-
-      if (toastCurrentState?.action === undefined) {
-        return false;
-      }
-
-      if (currentState?.action === toastCurrentState?.action) {
-        return true;
-      }
-
-      if (
-        currentState?.payload?.deviceType ===
-          toastCurrentState?.payload?.deviceType &&
-        hasConfirmAction(currentState) &&
-        hasConfirmAction(toastCurrentState)
-      ) {
-        return true;
-      }
-
-      return false;
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const fn = async () => {
-      if (!stateRef.current) {
-        await toastQueueManagerRef.current?.closeAll();
-        await dialogQueueManagerRef.current?.closeAll();
-      }
+  const actionStatus = useMemo(() => {
+    // Stage-owned actions render on the stage, not here.
+    const isToastAction = !stageOwnsAction && hasToastAction(state);
+    const isDialogAction = !stageOwnsAction && hasDialogAction(state);
+    const isToastCloseAction = hasToastCloseAction(state);
+    const isOperationAction = hasOperationAction(state);
+    const currentShouldDeviceResetToHome = hasDeviceResetToHome(state);
+    const currentDeviceType = getDeviceType(state);
+    return {
+      isToastAction,
+      isDialogAction,
+      isToastCloseAction,
+      isOperationAction,
+      currentShouldDeviceResetToHome,
+      currentDeviceType,
     };
-    appEventBus.on(EAppEventBusNames.HardCloseHardwareUiStateDialog, fn);
-    return () => {
-      appEventBus.off(EAppEventBusNames.HardCloseHardwareUiStateDialog, fn);
-    };
-  }, []);
-
-  useEffect(() => {
-    const handleStateChange = async () => {
-      const isToastAction = hasToastAction(state);
-      const isDialogAction = hasDialogAction(state);
-      const isToastCloseAction = hasToastCloseAction(state);
-
-      console.log('HardwareUiStateContainer action change === ', {
-        isToastAction,
-        isDialogAction,
-        state: state?.action,
-        hasSameDialogAction: hasSameDialogAction(state),
-        hasSameToastAction: hasSameToastAction(state),
-        dialogCurrentState:
-          dialogQueueManagerRef?.current?.currentActionState?.action,
-        toastCurrentState:
-          toastQueueManagerRef?.current?.currentActionState?.action,
-        statePayload: state?.payload,
-      });
-
-      if (state) {
-        if (isToastAction && !hasSameToastAction(state)) {
-          await dialogQueueManagerRef.current?.closeAll();
-          showActionsToast(state);
-        } else if (isDialogAction && !hasSameDialogAction(state)) {
-          await toastQueueManagerRef.current?.closeAll();
-          showActionsDialog(state);
-        }
-
-        if (isToastCloseAction) {
-          await toastQueueManagerRef.current?.closeAll();
-          await dialogQueueManagerRef.current?.closeAll();
-        }
-      } else {
-        await toastQueueManagerRef.current?.closeAll();
-        await dialogQueueManagerRef.current?.closeAll();
-      }
-    };
-
-    void handleStateChange();
   }, [
+    getDeviceType,
+    hasDeviceResetToHome,
     hasDialogAction,
-    hasSameDialogAction,
-    hasSameToastAction,
+    hasOperationAction,
     hasToastAction,
     hasToastCloseAction,
-    showActionsDialog,
-    showActionsToast,
+    stageOwnsAction,
     state,
   ]);
 
-  return null;
+  useEffect(() => {
+    hardwareUiStateDialogLifecycle.updateOpenState(actionStatus.isDialogAction);
+  }, [actionStatus.isDialogAction]);
+
+  useEffect(
+    () => () => {
+      hardwareUiStateDialogLifecycle.updateOpenState(false);
+    },
+    [],
+  );
+
+  // Block Android back button when hardware toast is showing
+  const handleBackPress = useCallback(() => true, []);
+  useBackHandler(handleBackPress, actionStatus.isToastAction);
+
+  const dialogInstanceRef = useRef<IDialogInstance | null>(null);
+  const toastInstanceRef = useRef<IShowToasterInstance | null>(null);
+  const hardwareErrorDialogInstanceRef = useRef<IDialogInstance | null>(null);
+  if (process.env.NODE_ENV !== 'production') {
+    // @ts-ignore
+    globalThis.$$hardwareUiStateDialogInstanceRef = dialogInstanceRef;
+    // @ts-ignore
+    globalThis.$$hardwareUiStateToastInstanceRef = toastInstanceRef;
+    // @ts-ignore
+    globalThis.$$hardwareErrorDialogInstanceRef =
+      hardwareErrorDialogInstanceRef;
+  }
+
+  const toastElement = (
+    <ShowCustom
+      ref={toastInstanceRef}
+      name={SHOW_HARDWARE_TOAST_VIEWPORT_NAME}
+      open={actionStatus.isToastAction}
+      dismissOnOverlayPress={false}
+      disableSwipeGesture
+      onClose={async (params) => {
+        log('close toast:', params, state, {
+          currentShouldDeviceResetToHome:
+            actionStatus.currentShouldDeviceResetToHome,
+          shouldSkipCancel: shouldSkipCancelRef.current,
+        });
+        if (params?.flag !== AUTO_CLOSED_FLAG) {
+          appEventBus.emit(
+            EAppEventBusNames.CloseHardwareUiStateDialogManually,
+            undefined,
+          );
+          await serviceHardwareUI.closeHardwareUiStateDialog({
+            connectId: state?.connectId,
+            deviceStageBurstId: deviceStage?.burstId,
+            skipDeviceCancel: shouldSkipCancelRef.current,
+            immediateDeviceCancel: true,
+            deviceResetToHome: actionStatus.currentShouldDeviceResetToHome,
+            deviceType: state?.payload?.deviceType,
+          });
+        }
+      }}
+    >
+      <ConfirmOnDeviceToastContent
+        deviceType={actionStatus.currentDeviceType}
+      />
+    </ShowCustom>
+  );
+
+  const dialogElement = (
+    <HardwareSingletonDialog
+      ref={dialogInstanceRef}
+      open={actionStatus.isDialogAction}
+      state={state}
+      dismissOnOverlayPress={false}
+      // disableSwipeGesture
+      disableDrag
+      showFooter={!!actionStatus.isOperationAction}
+      onClose={async (params) => {
+        log(
+          'close dialog',
+          { params, state },
+          {
+            currentShouldDeviceResetToHome:
+              actionStatus.currentShouldDeviceResetToHome,
+            shouldSkipCancel: shouldSkipCancelRef.current,
+          },
+        );
+
+        if (params?.flag !== AUTO_CLOSED_FLAG) {
+          appEventBus.emit(
+            EAppEventBusNames.CloseHardwareUiStateDialogManually,
+            undefined,
+          );
+          await serviceHardwareUI.closeHardwareUiStateDialog({
+            connectId: state?.connectId,
+            deviceStageBurstId: deviceStage?.burstId,
+            reason: 'HardwareUiStateContainer onClose',
+            skipDeviceCancel: shouldSkipCancelRef.current,
+            immediateDeviceCancel: true,
+            deviceResetToHome: actionStatus.currentShouldDeviceResetToHome,
+            deviceType: state?.payload?.deviceType,
+          });
+        }
+      }}
+    />
+  );
+
+  const { promptWebUsbDeviceAccess } = usePromptWebDeviceAccess();
+  const toPromptWebDeviceAccessPage = useToPromptWebDeviceAccessPage();
+
+  // Handle hardware error dialog
+  useEffect(() => {
+    const callback = createHardwareErrorDialogEventHandler(
+      (errorDialogPayload: IHardwareErrorDialogPayload) => {
+        const { errorType } = errorDialogPayload;
+        // OK-59934: one failure, one surface — the stage lands the failure
+        // itself while it is on, and this dialog speaks for everything the
+        // stage is not carrying (device search, the firmware update
+        // workflow, any call that never opened a burst).
+        if (
+          !shouldLegacyContainerRaiseHardwareErrorDialog({
+            errorType,
+            stageIsShowing: stageIsShowingRef.current,
+          })
+        ) {
+          return;
+        }
+        if (hardwareErrorDialogInstanceRef.current?.isExist()) {
+          return;
+        }
+
+        void serviceHardwareUI.cleanHardwareUiState();
+
+        const isTrezorError =
+          isTrezorHardwareErrorDialogPayload(errorDialogPayload);
+
+        hardwareErrorDialogInstanceRef.current = Dialog.show({
+          overlayLevel: 'hardware',
+          title: intl.formatMessage({
+            id: isTrezorError
+              ? ETranslations.hardware_third_party_device_not_found_title
+              : ETranslations.device_not_connected,
+          }),
+          description: intl.formatMessage({
+            id: isTrezorError
+              ? ETranslations.hardware_third_party_device_not_found
+              : ETranslations.troubleshooting_show_helper_cta_label,
+          }),
+          showFooter: false,
+          renderContent: isTrezorError ? (
+            <TrezorDeviceNotFoundDialogContent />
+          ) : (
+            <DeviceNotFoundDialogContent />
+          ),
+        });
+      },
+      2500,
+    );
+
+    appEventBus.on(EAppEventBusNames.ShowHardwareErrorDialog, callback);
+    return () => {
+      appEventBus.off(EAppEventBusNames.ShowHardwareErrorDialog, callback);
+      callback.cancel();
+      hardwareErrorDialogInstanceRef.current = null;
+    };
+  }, [intl, serviceHardwareUI]);
+
+  useEffect(() => {
+    const instanceRef: {
+      current: IDialogInstance | undefined;
+    } = {
+      current: undefined,
+    };
+    const callback = throttle(
+      ({ uiRequestType }: { uiRequestType: EHardwareUiStateAction }) => {
+        if (instanceRef.current?.isExist()) {
+          return;
+        }
+        let dialogProps: IDialogShowProps | undefined;
+        if (uiRequestType === EHardwareUiStateAction.BLUETOOTH_PERMISSION) {
+          dialogProps = buildBleSettingsDialogProps(intl);
+        } else if (
+          uiRequestType ===
+          EHardwareUiStateAction.BLUETOOTH_CHARACTERISTIC_NOTIFY_CHANGE_FAILURE
+        ) {
+          dialogProps = buildBleNotifyChangeError(intl);
+        } else if (
+          uiRequestType === EHardwareUiStateAction.LOCATION_PERMISSION ||
+          uiRequestType === EHardwareUiStateAction.LOCATION_SERVICE_PERMISSION
+        ) {
+          dialogProps = buildBlePermissionDialogProps(intl);
+        } else if (
+          uiRequestType ===
+          EHardwareUiStateAction.WEB_DEVICE_PROMPT_ACCESS_PERMISSION
+        ) {
+          const connectId = stateRef.current?.connectId;
+          dialogProps = buildWebDeviceAccessDialogProps({
+            intl,
+            connectId,
+            // @ts-expect-error
+            promptWebUsbDeviceAccess: (dialogInstance?: IDialogInstance) => {
+              // Use the provided instance or the current instance
+              const instance = dialogInstance || instanceRef.current;
+              return (async () => {
+                try {
+                  const promptWebUsbDeviceAccessFn =
+                    platformEnv.isExtensionUiPopup ||
+                    platformEnv.isExtensionUiSidePanel ||
+                    platformEnv.isExtensionUiStandaloneWindow
+                      ? toPromptWebDeviceAccessPage
+                      : promptWebUsbDeviceAccess;
+                  const result = await promptWebUsbDeviceAccessFn();
+                  // Close dialog after successful connection
+                  await instance?.close();
+                  return result;
+                } catch (error) {
+                  console.log('promptWebUsbDeviceAccess error', error);
+                }
+              })();
+            },
+          });
+        }
+        if (dialogProps) {
+          setTimeout(() => {
+            instanceRef.current = Dialog.show({
+              ...dialogProps,
+              overlayLevel: 'hardware',
+            });
+          }, 200);
+        }
+      },
+      2500,
+    );
+    appEventBus.on(EAppEventBusNames.RequestHardwareUIDialog, callback);
+    return () => {
+      appEventBus.off(EAppEventBusNames.RequestHardwareUIDialog, callback);
+      instanceRef.current = undefined;
+    };
+  }, [intl, toPromptWebDeviceAccessPage, promptWebUsbDeviceAccess]);
+
+  return (
+    <>
+      <>{dialogElement}</>
+      <>{toastElement}</>
+    </>
+  );
 }
 
-export const HardwareUiStateContainer = memo(HardwareUiStateContainerCmp);
+export const HardwareUiStateContainer = memo(
+  HardwareUiStateContainerCmpControlled,
+);

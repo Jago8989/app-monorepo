@@ -24,6 +24,7 @@ import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/background
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import { useAccountSelectorCreateAddress } from '@onekeyhq/kit/src/components/AccountSelector/hooks/useAccountSelectorCreateAddress';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
+import { blockIfWalletLocalSecretEnvelopeUnavailable } from '@onekeyhq/kit/src/components/LocalSecretEnvelopeRecovery/walletLocalSecretEnvelopeGuard';
 import { NetworkAvatarBase } from '@onekeyhq/kit/src/components/NetworkAvatar';
 import { useCopyAccountAddress } from '@onekeyhq/kit/src/hooks/useCopyAccountAddress';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
@@ -33,12 +34,15 @@ import type {
   IAccountDeriveInfo,
   IAccountDeriveTypes,
 } from '@onekeyhq/kit-bg/src/vaults/types';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import type {
   EModalWalletAddressRoutes,
   IModalWalletAddressParamList,
 } from '@onekeyhq/shared/src/routes';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import tokenRebaseUtils from '@onekeyhq/shared/src/utils/tokenRebaseUtils';
 import {
   EAccountSelectorSceneName,
   type IServerNetwork,
@@ -47,10 +51,13 @@ import type { INetworkAccount } from '@onekeyhq/shared/types/account';
 import { EDeriveAddressActionType } from '@onekeyhq/shared/types/address';
 import type { IToken, ITokenFiat } from '@onekeyhq/shared/types/token';
 
+import { WalletAddressTestIDs } from '../../testIDs';
+
 const DeriveTypesAddressContent = createContext<{
   network?: IServerNetwork;
   refreshLocalData?: () => void;
   indexedAccountId: string;
+  isAccountCreated: boolean;
   actionType?: EDeriveAddressActionType;
   onSelected?: ({
     account,
@@ -63,10 +70,13 @@ const DeriveTypesAddressContent = createContext<{
   }) => void;
   token?: IToken;
   tokenMap?: Record<string, ITokenFiat>;
+  setIsAccountCreated: React.Dispatch<React.SetStateAction<boolean>>;
 }>({
   indexedAccountId: '',
   actionType: EDeriveAddressActionType.Copy,
   tokenMap: {},
+  isAccountCreated: false,
+  setIsAccountCreated: () => {},
 });
 
 type IDeriveTypesAddressItemType = {
@@ -89,8 +99,9 @@ const DeriveTypesAddressItem = ({
     indexedAccountId,
     actionType,
     onSelected,
-    token,
+    token: _token,
     tokenMap,
+    setIsAccountCreated,
   } = useContext(DeriveTypesAddressContent);
   const { createAddress } = useAccountSelectorCreateAddress();
 
@@ -114,7 +125,15 @@ const DeriveTypesAddressItem = ({
 
   const onPress = useCallback(async () => {
     if (!network) {
-      throw new Error('network is empty');
+      throw new OneKeyLocalError('network is empty');
+    }
+    if (
+      actionType === EDeriveAddressActionType.Copy &&
+      (await blockIfWalletLocalSecretEnvelopeUnavailable({
+        accountId: item.account?.id ?? indexedAccountId,
+      }))
+    ) {
+      return;
     }
     if (item.account) {
       if (actionType === EDeriveAddressActionType.Copy) {
@@ -129,13 +148,17 @@ const DeriveTypesAddressItem = ({
           deriveType: item.deriveType,
         });
       }
+      defaultLogger.wallet.addressType.addressTypeSelected({
+        networkId: network.id,
+        type: item.deriveType,
+      });
     } else {
       try {
         setLoading(true);
         const walletId = accountUtils.getWalletIdFromAccountId({
           accountId: indexedAccountId,
         });
-        await createAddress({
+        const createAddressResult = await createAddress({
           selectAfterCreate: false,
           num: 0,
           account: {
@@ -145,37 +168,89 @@ const DeriveTypesAddressItem = ({
             networkId: network.id,
           },
         });
-        Toast.success({
-          title: intl.formatMessage({
-            id: ETranslations.swap_page_toast_address_generated,
-          }),
-        });
+        if (createAddressResult) {
+          setIsAccountCreated(true);
+          Toast.success({
+            title: intl.formatMessage({
+              id: ETranslations.swap_page_toast_address_generated,
+            }),
+          });
+        }
         refreshLocalData?.();
       } finally {
         setLoading(false);
       }
     }
   }, [
-    item.account,
-    item.deriveType,
-    item.deriveInfo,
     network,
+    item.account,
+    item.deriveInfo,
+    item.deriveType,
     actionType,
     copyAccountAddress,
     onSelected,
     indexedAccountId,
-    intl,
-    refreshLocalData,
     createAddress,
+    refreshLocalData,
+    setIsAccountCreated,
+    intl,
   ]);
+
+  const renderSelectDeriveTypeItem = useCallback(() => {
+    if (loading) {
+      return null;
+    }
+    if (actionType !== EDeriveAddressActionType.Select) {
+      return null;
+    }
+
+    if (item.account) {
+      return (
+        <YStack>
+          <NumberSizeableText
+            formatter="balance"
+            formatterOptions={{ tokenSymbol: '' }}
+            numberOfLines={1}
+            textAlign="right"
+            size="$bodyLgMedium"
+          >
+            {tokenRebaseUtils.applyBalanceMultiplier({
+              amount: tokenFiat?.balanceParsed,
+              balanceMultiplier: tokenFiat?.balanceMultiplier,
+            }) ?? 0}
+          </NumberSizeableText>
+          <NumberSizeableText
+            formatter="value"
+            formatterOptions={{ currency: settings.currencyInfo.symbol }}
+            size="$bodyMd"
+            color="$textSubdued"
+            textAlign="right"
+          >
+            {tokenFiat?.fiatValue ?? 0}
+          </NumberSizeableText>
+        </YStack>
+      );
+    }
+
+    return <Icon name="PlusLargeOutline" color="$iconSubdued" />;
+  }, [
+    item.account,
+    loading,
+    actionType,
+    tokenFiat,
+    settings.currencyInfo.symbol,
+  ]);
+
   return (
     <ListItem
+      testID={`${WalletAddressTestIDs.deriveTypeItem}-${item.deriveType}`}
       title={item.deriveInfo.label}
       subtitle={subtitle}
       renderAvatar={
         <NetworkAvatarBase
           logoURI={network?.logoURI ?? ''}
           isCustomNetwork={network?.isCustomNetwork}
+          isAllNetworks={network?.isAllNetworks}
           networkName={network?.name}
           size="$8"
         />
@@ -194,30 +269,7 @@ const DeriveTypesAddressItem = ({
           color="$iconSubdued"
         />
       ) : null}
-      {!loading &&
-      actionType === EDeriveAddressActionType.Select &&
-      item.account ? (
-        <YStack>
-          <NumberSizeableText
-            formatter="balance"
-            formatterOptions={{ tokenSymbol: token?.symbol }}
-            numberOfLines={1}
-            textAlign="right"
-            size="$bodyLgMedium"
-          >
-            {tokenFiat?.balanceParsed ?? 0}
-          </NumberSizeableText>
-          <NumberSizeableText
-            formatter="value"
-            formatterOptions={{ currency: settings.currencyInfo.symbol }}
-            size="$bodyMd"
-            color="$textSubdued"
-            textAlign="right"
-          >
-            {tokenFiat?.fiatValue ?? 0}
-          </NumberSizeableText>
-        </YStack>
-      ) : null}
+      {renderSelectDeriveTypeItem()}
     </ListItem>
   );
 };
@@ -256,6 +308,7 @@ export default function DeriveTypesAddressPage({
     token,
     tokenMap,
   } = route.params;
+  const [isAccountCreated, setIsAccountCreated] = useState(false);
   const { result, run: refreshLocalData } = usePromiseResult(
     () =>
       backgroundApiProxy.serviceAccount.getNetworkAccountsInSameIndexedAccountIdWithDeriveTypes(
@@ -275,6 +328,8 @@ export default function DeriveTypesAddressPage({
       onSelected,
       tokenMap,
       token,
+      isAccountCreated,
+      setIsAccountCreated,
     }),
     [
       result?.network,
@@ -284,6 +339,8 @@ export default function DeriveTypesAddressPage({
       onSelected,
       tokenMap,
       token,
+      isAccountCreated,
+      setIsAccountCreated,
     ],
   );
   return (
@@ -295,7 +352,13 @@ export default function DeriveTypesAddressPage({
       enabledNum={[0]}
     >
       <DeriveTypesAddressContent.Provider value={context}>
-        <Page onUnmounted={onUnmounted}>
+        <Page
+          onUnmounted={() => {
+            onUnmounted?.({
+              isAccountCreated,
+            });
+          }}
+        >
           <Page.Header
             title={intl.formatMessage({ id: ETranslations.address_type })}
           />

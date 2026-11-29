@@ -1,51 +1,64 @@
 import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
-import { Linking, StyleSheet } from 'react-native';
+import { StyleSheet, useWindowDimensions } from 'react-native';
 
 import {
+  EPageType,
   EVideoResizeMode,
   Heading,
   Icon,
   LinearGradient,
+  NavBackButton,
   Page,
   SizableText,
   Stack,
   Video,
   XStack,
+  usePageType,
   useSafeAreaInsets,
+  useTheme,
 } from '@onekeyhq/components';
+import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { ONEKEY_BUY_HARDWARE_URL } from '@onekeyhq/shared/src/config/appConfig';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { openUrlExternal } from '@onekeyhq/shared/src/utils/openUrlUtils';
 
-const source = require('@onekeyhq/kit/assets/onboarding/onekey-all-products.mp4');
-
+/**
+ * Displays a full-screen promotional page for the OneKey hardware wallet with a video background, localized text, and a button to purchase the device.
+ *
+ * The component adapts its layout for different platforms and screen sizes, and handles navigation and safe area insets. Pressing the purchase button attempts to open the OneKey purchase URL in the device's browser.
+ */
 export function OneKeyHardwareWallet() {
-  const { bottom } = useSafeAreaInsets();
+  const { bottom, top } = useSafeAreaInsets();
   const intl = useIntl();
 
-  const handleBuyButtonPress = useCallback(async () => {
-    const url = 'https://bit.ly/3YtpXgh';
-
-    const supported = await Linking.canOpenURL(url);
-
-    if (supported) {
-      await Linking.openURL(url);
-    } else {
-      alert(`Don't know how to open this URL: ${url}`);
-    }
+  const handleBuyButtonPress = useCallback(() => {
+    openUrlExternal(ONEKEY_BUY_HARDWARE_URL);
   }, []);
 
+  const { width } = useWindowDimensions();
+
+  const navigation = useAppNavigation();
+
+  const popPage = useCallback(() => {
+    navigation.pop();
+  }, [navigation]);
+
+  const pageType = usePageType();
+  const theme = useTheme();
+  const blackA11Color = theme.blackA11.val;
+  const transparentColor = theme.transparent.val;
   return (
     <Page safeAreaEnabled={false}>
-      <Page.Header
-        title={intl.formatMessage({ id: ETranslations.onboarding_onekey_hw })}
-        headerTransparent
-      />
       <Page.Body>
         <Video
           muted
           repeat
-          source={source}
+          source={{
+            uri: 'https://asset.onekey-asset.com/app-monorepo/bb7a4e71aba56b405faf9278776d57d73b829708/static/media/onekey-all-products.05e87080767d0733c1f4.mp4',
+          }}
           flex={1}
           resizeMode={EVideoResizeMode.COVER}
           controls={false}
@@ -60,9 +73,38 @@ export function OneKeyHardwareWallet() {
           zIndex={1}
           justifyContent="flex-end"
         >
+          <XStack
+            position="absolute"
+            h={64}
+            w={width}
+            top={
+              platformEnv.isNativeIOS &&
+              top > 0 &&
+              pageType === EPageType.fullScreen
+                ? 36
+                : 0
+            }
+            px={16}
+            ai="center"
+            $platform-ios={{
+              jc: 'center',
+            }}
+          >
+            <NavBackButton
+              iconProps={{ color: '$whiteA12' }}
+              onPress={popPage}
+              $platform-ios={{
+                position: 'absolute',
+                left: 16,
+              }}
+            />
+            <SizableText size="$headingLg" mx={14} color="$whiteA12">
+              {intl.formatMessage({ id: ETranslations.onboarding_onekey_hw })}
+            </SizableText>
+          </XStack>
           <Stack p="$5" pt="$10">
             <LinearGradient
-              colors={['transparent', '$blackA11']}
+              colors={[transparentColor, blackA11Color]}
               style={{
                 position: 'absolute',
                 left: 0,

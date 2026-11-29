@@ -1,6 +1,12 @@
+import {
+  EQRCodeHandlerType,
+  PARSE_HANDLER_NAMES,
+} from '@onekeyhq/shared/types/qrCode';
+
 import { parseQRCode as parse } from './utils/parseQRCode';
-import { PARSE_HANDLER_NAMES } from './utils/parseQRCode/handlers';
-import { EQRCodeHandlerType } from './utils/parseQRCode/type';
+
+const QA_ERC681_TOKEN_TRANSFER_CONFLICTING_AMOUNT_URI =
+  'ethereum:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48@1/transfer?address=0x178e3e6c9f547A00E33150F7104427ea02cfc747&uint256=1000000&value=999000000';
 
 // yarn jest packages/kit-bg/src/services/ServiceScanQRCode/index.test.ts
 describe('useParseQRCode', () => {
@@ -94,7 +100,7 @@ describe('useParseQRCode', () => {
     );
     expect(await parse('bitcoin://1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH')).toEqual(
       expect.objectContaining({
-        type: EQRCodeHandlerType.URL,
+        type: EQRCodeHandlerType.UNKNOWN,
       }),
     );
     expect(
@@ -134,35 +140,35 @@ describe('useParseQRCode', () => {
       await parse('bitcoin:1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH?amount=-1'),
     ).toEqual(
       expect.objectContaining({
-        type: EQRCodeHandlerType.URL,
+        type: EQRCodeHandlerType.UNKNOWN,
       }),
     );
     expect(
       await parse('bitcoin:1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH?amount=-1.00'),
     ).toEqual(
       expect.objectContaining({
-        type: EQRCodeHandlerType.URL,
+        type: EQRCodeHandlerType.UNKNOWN,
       }),
     );
     expect(
       await parse('bitcoin:1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH?amount=two'),
     ).toEqual(
       expect.objectContaining({
-        type: EQRCodeHandlerType.URL,
+        type: EQRCodeHandlerType.UNKNOWN,
       }),
     );
     expect(
       await parse('bitcoin:1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH?amount=NaN'),
     ).toEqual(
       expect.objectContaining({
-        type: EQRCodeHandlerType.URL,
+        type: EQRCodeHandlerType.UNKNOWN,
       }),
     );
     expect(
       await parse('bitcoin:1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH?amount=Infinity'),
     ).toEqual(
       expect.objectContaining({
-        type: EQRCodeHandlerType.URL,
+        type: EQRCodeHandlerType.UNKNOWN,
       }),
     );
     expect(
@@ -281,7 +287,41 @@ describe('useParseQRCode', () => {
         type: EQRCodeHandlerType.ETHEREUM,
         data: expect.objectContaining({
           address: '0x178e3e6c9f547A00E33150F7104427ea02cfc747',
+          functionName: 'transfer',
           id: '5',
+          tokenAddress: '0x3dD3DfaAdA4d6765Ae19b8964E2BAC0139eeCb40',
+          uint256: '10000000',
+        }),
+      }),
+    );
+    expect(
+      await parse(QA_ERC681_TOKEN_TRANSFER_CONFLICTING_AMOUNT_URI),
+    ).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.ETHEREUM,
+        data: expect.objectContaining({
+          address: '0x178e3e6c9f547A00E33150F7104427ea02cfc747',
+          functionName: 'transfer',
+          id: '1',
+          tokenAddress: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+          uint256: '1000000',
+          value: '999000000',
+        }),
+      }),
+    );
+    expect(
+      await parse(
+        'ethereum:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48@1/Transfer?address=0x178e3e6c9f547A00E33150F7104427ea02cfc747&uint256=1000000',
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.ETHEREUM,
+        data: expect.objectContaining({
+          address: '0x178e3e6c9f547A00E33150F7104427ea02cfc747',
+          functionName: 'Transfer',
+          id: '1',
+          tokenAddress: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+          uint256: '1000000',
         }),
       }),
     );
@@ -337,7 +377,8 @@ describe('useParseQRCode', () => {
         data: expect.objectContaining({
           recipient: 'mvines9iiHiQTysrwkJjGf2gb9Ex9jXJX8ns3qwf2kN',
           amount: '0.01',
-          // eslint-disable-next-line spellcheck/spell-checker
+
+          // oxlint-disable-next-line @cspell/spellchecker
           splToken: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
         }),
       }),
@@ -373,6 +414,74 @@ describe('useParseQRCode', () => {
       }),
     );
   });
+
+  it('should parse as sui', async () => {
+    const options = {
+      backgroundApi: {
+        serviceValidator: {
+          localValidateAddress: () =>
+            Promise.resolve({
+              isValid: true,
+              normalizedAddress: '',
+              displayAddress: '',
+            }),
+        },
+      },
+      handlers: PARSE_HANDLER_NAMES.all,
+    };
+    expect(
+      await parse(
+        'sui:0xa81a127f6ff77741f7de50bb5f8d633d23d987e6038c4fa3817b165aeef3756e',
+        // @ts-ignore
+        options,
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.SUI,
+        data: expect.objectContaining({
+          address:
+            '0xa81a127f6ff77741f7de50bb5f8d633d23d987e6038c4fa3817b165aeef3756e',
+        }),
+      }),
+    );
+    expect(
+      await parse(
+        'sui:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC/transfer?address=0x325564989ad708fe26aa263286b0e8fb0ab922c6c518210e8b1e060fa2ed6bd8',
+        // @ts-ignore
+        options,
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.SUI,
+        data: expect.objectContaining({
+          tokenAddress:
+            '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC',
+          address:
+            '0x325564989ad708fe26aa263286b0e8fb0ab922c6c518210e8b1e060fa2ed6bd8',
+        }),
+      }),
+    );
+    expect(
+      await parse('sui:/transfer?address=0x123456', {
+        backgroundApi: {
+          // @ts-ignore
+          serviceValidator: {
+            localValidateAddress: () =>
+              Promise.resolve({
+                isValid: false,
+                normalizedAddress: '',
+                displayAddress: '',
+              }),
+          },
+        },
+        handlers: PARSE_HANDLER_NAMES.all,
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.UNKNOWN,
+      }),
+    );
+  });
   it('should parse as url', async () => {
     expect(await parse('https://www.google.com/search?q=onekey')).toEqual(
       expect.objectContaining({
@@ -402,6 +511,23 @@ describe('useParseQRCode', () => {
           urlPathList: ['search', 'list'],
           urlParamList: { 'q': 'onekey' },
         },
+      }),
+    );
+  });
+  it('should parse as featured changelog preview', async () => {
+    expect(
+      await parse('onekey-wallet://preview-featured-changelog?version=6.5.0'),
+    ).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.FEATURED_CHANGELOG_PREVIEW,
+        data: { version: '6.5.0' },
+      }),
+    );
+    // Without the version param the page still opens with an empty input.
+    expect(await parse('onekey-wallet://preview-featured-changelog')).toEqual(
+      expect.objectContaining({
+        type: EQRCodeHandlerType.FEATURED_CHANGELOG_PREVIEW,
+        data: { version: undefined },
       }),
     );
   });

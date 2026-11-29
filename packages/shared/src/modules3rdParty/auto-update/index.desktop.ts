@@ -1,177 +1,492 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { useThrottledCallback } from 'use-debounce';
 
-import { ETranslations } from '../../locale';
-import { appLocale } from '../../locale/appLocale';
+import type { IAppUpdateInfo } from '@onekeyhq/shared/src/appUpdate';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+
 import { defaultLogger } from '../../logger/logger';
 
-import type {
-  IClearPackage,
-  IDownloadPackage,
-  IInstallPackage,
-  IUpdateDownloadedEvent,
-  IUseDownloadProgress,
-  IVerifyPackage,
+import { electronUpdateListeners } from './electronUpdateListeners';
+import {
+  EUpdateErrorCode,
+  createUpdateError,
+  getUpdateError,
+  runUpdateOperation,
+} from './error';
+import {
+  EAppUpdatePackageAvailabilityStatus,
+  type IAppUpdate,
+  type IBundleUpdate,
+  type ICheckPackageAvailability,
+  type IClearPackage,
+  type IDownloadASC,
+  type IDownloadPackage,
+  type IDownloadProgressScope,
+  type IInstallPackage,
+  type IManualInstallPackage,
+  type IUpdateDownloadedEvent,
+  type IUpdateProgressUpdate,
+  type IUseDownloadProgress,
+  type IVerifyASC,
+  type IVerifyPackage,
 } from './type';
 
-const updateCheckingTasks: (() => void)[] = [];
-window.desktopApi?.on?.('update/checking', () => {
-  defaultLogger.update.app.log('checking');
-  while (updateCheckingTasks.length) {
-    updateCheckingTasks.pop()?.();
-  }
-});
+import type { TUpdateErrorStep } from './error';
 
-const updateAvailableTasks: (() => void)[] = [];
-window.desktopApi?.on?.('update/available', ({ version }) => {
-  defaultLogger.update.app.log('available', version);
-  while (updateAvailableTasks.length) {
-    updateAvailableTasks.pop()?.();
-  }
-});
-
-window.desktopApi?.on?.('update/not-available', (params) => {
-  console.log('update/not-available', params);
-  defaultLogger.update.app.log('not-available');
-});
-
-window.desktopApi?.on?.('update/download', ({ version }) => {
-  defaultLogger.update.app.log('download', version);
-});
-
-const updateVerifyTasks: (() => void)[] = [];
-window.desktopApi.on('update/verified', () => {
-  defaultLogger.update.app.log('update/verified');
-  while (updateVerifyTasks.length) {
-    updateVerifyTasks.pop()?.();
-  }
-});
-
-let updateDownloadingTasks: ((params: {
-  total: number;
-  delta: number;
-  transferred: number;
-  percent: number;
-  bytesPerSecond: number;
-}) => void)[] = [];
-window.desktopApi?.on?.(
-  'update/downloading',
-  (params: {
-    percent: number;
-    delta: number;
-    bytesPerSecond: number;
-    total: number;
-    transferred: number;
-  }) => {
-    console.log('update/downloading', params);
-    defaultLogger.update.app.log('downloading', params.percent);
-    updateDownloadingTasks.forEach((t) => t(params));
-  },
-);
-
-const updateDownloadedTasks: ((event: IUpdateDownloadedEvent) => void)[] = [];
-window.desktopApi.on('update/downloaded', (event: IUpdateDownloadedEvent) => {
-  defaultLogger.update.app.log('download');
-  while (updateDownloadedTasks.length) {
-    updateDownloadedTasks.pop()?.(event);
-  }
-  updateDownloadingTasks = [];
-});
-
-const updateErrorTasks: ((error: { message: string }) => void)[] = [];
-window.desktopApi?.on?.(
-  'update/error',
-  ({
-    err,
-    isNetworkError,
-  }: {
-    err: { message: string };
-    isNetworkError: boolean;
-  }) => {
-    console.log('update/error', err, isNetworkError);
-    const message =
-      err.message ||
-      'Network exception, please check your internet connection.';
-    defaultLogger.update.app.log('error', message);
-    while (updateErrorTasks.length) {
-      updateErrorTasks.pop()?.({ message });
-    }
-  },
-);
-
-export const downloadPackage: IDownloadPackage = () =>
-  new Promise<IUpdateDownloadedEvent>((resolve, reject) => {
-    updateAvailableTasks.push(() => {
-      window.desktopApi.downloadUpdate();
-    });
-    updateDownloadedTasks.push((event: IUpdateDownloadedEvent) => {
-      resolve(event);
-    });
-    updateErrorTasks.push(reject);
-    window.desktopApi.checkForUpdates();
-  });
-
-export const verifyPackage: IVerifyPackage = async (params) =>
+const withUpdateError = <T>(
+  step: TUpdateErrorStep,
+  callback: () => Promise<T>,
+): Promise<T> =>
   new Promise((resolve, reject) => {
-    updateVerifyTasks.push(resolve);
-    updateErrorTasks.push(reject);
-    window.desktopApi.verifyUpdate(params);
-  });
-
-export const installPackage: IInstallPackage = async ({ downloadedEvent }) =>
-  new Promise((_, reject) => {
-    defaultLogger.update.app.log('install');
-    updateErrorTasks.push(reject);
-    // verifyUpdate will be called by default in the electron module when calling to installUpdate
-    window.desktopApi.installUpdate({
-      ...downloadedEvent,
-      dialog: {
-        message: appLocale.intl.formatMessage({
-          id: ETranslations.update_new_update_downloaded,
-        }),
-        buttons: [
-          appLocale.intl.formatMessage({
-            id: ETranslations.update_install_and_restart,
-          }),
-          appLocale.intl.formatMessage({
-            id: ETranslations.global_later,
-          }),
-        ],
+    const errorSubscription = electronUpdateListeners.onUpdateError?.(
+      (error) => {
+        if (platformEnv.isDev) {
+          return;
+        }
+        errorSubscription?.();
+        reject(createUpdateError(getUpdateError(error, step)));
       },
-    });
+    );
+    void callback()
+      .then((result) => {
+        errorSubscription?.();
+        resolve(result);
+      })
+      .catch((error) => {
+        errorSubscription?.();
+        reject(createUpdateError(getUpdateError(error, step)));
+      });
   });
 
-export const useDownloadProgress: IUseDownloadProgress = (
-  onSuccess,
-  onFailed,
-) => {
-  const [percent, setPercent] = useState(0);
+const downloadPackage: IDownloadPackage = async ({
+  headers,
+  latestVersion,
+}) => {
+  let onDownloadedSubscription: (() => void) | undefined;
+  const releaseDownloaded = () => {
+    onDownloadedSubscription?.();
+    onDownloadedSubscription = undefined;
+  };
+  try {
+    const result = await withUpdateError('download', async () => {
+      const updateInfo =
+        await globalThis.desktopApiProxy.appUpdate.checkForUpdates(
+          false,
+          headers,
+          latestVersion || '',
+        );
+      if (!updateInfo) {
+        return null;
+      }
+      return new Promise<IUpdateDownloadedEvent>((resolve, reject) => {
+        onDownloadedSubscription = electronUpdateListeners.onDownloaded?.(
+          (params) => {
+            if (params?.bundleVersion) {
+              return;
+            }
+            releaseDownloaded();
+            resolve(params);
+          },
+        );
+        void globalThis.desktopApiProxy.appUpdate
+          .downloadUpdate()
+          .catch((error) => {
+            releaseDownloaded();
+            reject(error);
+          });
+      });
+    });
+    return result;
+  } finally {
+    releaseDownloaded();
+  }
+};
+
+const downloadASC: IDownloadASC = async (params) => {
+  const verified = await runUpdateOperation('downloadASC', () =>
+    globalThis.desktopApiProxy.appUpdate.downloadASC({
+      ...params,
+      buildNumber: String(platformEnv.buildNumber || 1),
+    }),
+  );
+  if (!verified) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.unknown,
+      step: 'downloadASC',
+    });
+  }
+};
+
+const verifyASC: IVerifyASC = async (params) => {
+  const verified = await runUpdateOperation('verifyASC', () =>
+    globalThis.desktopApiProxy.appUpdate.verifyASC({
+      ...params,
+      buildNumber: String(platformEnv.buildNumber || 1),
+    }),
+  );
+  if (!verified) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.integrityFailed,
+      step: 'verifyASC',
+    });
+  }
+};
+
+const verifyPackage: IVerifyPackage = async (params) => {
+  const verified = await runUpdateOperation('verifyPackage', () =>
+    globalThis.desktopApiProxy.appUpdate.verifyPackage({
+      ...params,
+      buildNumber: String(platformEnv.buildNumber || 1),
+    }),
+  );
+  if (!verified) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.integrityFailed,
+      step: 'verifyPackage',
+    });
+  }
+};
+
+const checkPackageAvailability: ICheckPackageAvailability = async ({
+  latestVersion,
+  downloadedEvent,
+}) => {
+  if (!latestVersion || downloadedEvent?.latestVersion !== latestVersion) {
+    return { status: EAppUpdatePackageAvailabilityStatus.notPrepared };
+  }
+  return runUpdateOperation('install', () =>
+    globalThis.desktopApiProxy.appUpdate.getDownloadedFileAvailability({
+      latestVersion,
+      downloadUrl: downloadedEvent?.downloadUrl,
+    }),
+  );
+};
+
+const installPackage: IInstallPackage = async (params) => {
+  const { downloadedEvent } = params;
+  if (
+    !params.latestVersion ||
+    downloadedEvent?.latestVersion !== params.latestVersion ||
+    !downloadedEvent?.downloadUrl
+  ) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.packageMissing,
+      step: 'install',
+    });
+  }
+  const availability = await checkPackageAvailability(params);
+  if (availability.status === EAppUpdatePackageAvailabilityStatus.missing) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.packageMissing,
+      step: 'install',
+    });
+  }
+  if (availability.status === EAppUpdatePackageAvailabilityStatus.notPrepared) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.packageMissing,
+      step: 'install',
+    });
+  }
+  if (availability.status === EAppUpdatePackageAvailabilityStatus.unavailable) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.storageError,
+      step: 'install',
+    });
+  }
+  return withUpdateError('install', async () => {
+    const [installStarted] = await Promise.all([
+      globalThis.desktopApiProxy.appUpdate.installPackage({
+        ...downloadedEvent,
+        latestVersion: params.latestVersion,
+        buildNumber: String(platformEnv.buildNumber || 1),
+        userInitiated: params.userInitiated,
+        installSource: params.installSource,
+      }),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 3500);
+      }),
+    ]);
+    return installStarted;
+  });
+};
+
+const prepareMacInstall = async (params: IAppUpdateInfo): Promise<void> => {
+  if (!params.downloadedEvent?.downloadUrl || !params.latestVersion) {
+    throw createUpdateError({
+      code: EUpdateErrorCode.packageMissing,
+      step: 'install',
+    });
+  }
+  await runUpdateOperation('install', () =>
+    globalThis.desktopApiProxy.appUpdate.prepareMacInstall({
+      ...params.downloadedEvent,
+      latestVersion: params.latestVersion,
+      buildNumber: String(platformEnv.buildNumber || 1),
+    }),
+  );
+};
+
+const prepareQuitInstall: NonNullable<
+  IAppUpdate['prepareQuitInstall']
+> = async (params, expectedTarget) => {
+  if (!params) {
+    await runUpdateOperation('install', () =>
+      globalThis.desktopApiProxy.appUpdate.prepareQuitInstall(
+        undefined,
+        expectedTarget,
+      ),
+    );
+    return;
+  }
+  if (!params.downloadedEvent?.downloadUrl || !params.latestVersion) return;
+  await runUpdateOperation('install', () =>
+    globalThis.desktopApiProxy.appUpdate.prepareQuitInstall({
+      ...params.downloadedEvent,
+      latestVersion: params.latestVersion,
+      buildNumber: String(platformEnv.buildNumber || 1),
+    }),
+  );
+};
+
+export const useDownloadProgressDetails = (scope?: IDownloadProgressScope) => {
+  const latestVersion = scope?.latestVersion;
+  const bundleVersion = scope?.bundleVersion;
+  const [progress, setProgress] = useState({
+    percent: 0,
+    total: 0,
+    transferred: 0,
+  });
 
   const updatePercent = useThrottledCallback(
-    ({
-      percent: progress,
-    }: {
-      total: number;
-      delta: number;
-      transferred: number;
-      percent: number;
-      bytesPerSecond: number;
-    }) => {
-      defaultLogger.update.app.log('downloading', progress);
-      setPercent(Number(Number(progress).toFixed()));
+    (params: IUpdateProgressUpdate) => {
+      console.log('update/downloading', params);
+      defaultLogger.update.app.log('downloading', params.percent);
+      setProgress({
+        percent: Math.round(params.percent),
+        total: params.total,
+        transferred: params.transferred,
+      });
     },
     10,
   );
 
+  const updatedDownloaded = useCallback(
+    (event: IUpdateDownloadedEvent) => {
+      if (bundleVersion || event?.bundleVersion) return;
+      defaultLogger.update.app.log('downloaded');
+      setProgress((current) => ({
+        ...current,
+        percent: 100,
+        transferred: current.total,
+      }));
+    },
+    [bundleVersion],
+  );
+
   useEffect(() => {
-    updateDownloadingTasks.push(updatePercent);
-    updateDownloadedTasks.push(onSuccess);
-    updateErrorTasks.push(onFailed);
-  }, [onFailed, onSuccess, updatePercent]);
-  return percent;
+    setProgress({ percent: 0, total: 0, transferred: 0 });
+    // Filter before throttling so another destination cannot replace queued progress.
+    const onProgress = (event: IUpdateProgressUpdate) => {
+      if (bundleVersion) {
+        if (
+          event.bundleVersion !== bundleVersion ||
+          event.latestVersion !== latestVersion
+        )
+          return;
+      } else if (event.bundleVersion) return;
+      updatePercent(event);
+    };
+    const onProgressUpdateSubscription =
+      electronUpdateListeners.onProgressUpdate?.(onProgress);
+    const updateDownloadedSubscription =
+      electronUpdateListeners.onDownloaded?.(updatedDownloaded);
+    return () => {
+      onProgressUpdateSubscription?.();
+      updateDownloadedSubscription?.();
+      updatePercent.cancel();
+    };
+  }, [updatedDownloaded, updatePercent, bundleVersion, latestVersion]);
+  return progress;
 };
 
-export const clearPackage: IClearPackage = async () => {
-  window.desktopApi.clearUpdate();
+export const useDownloadProgress: IUseDownloadProgress = (scope) =>
+  useDownloadProgressDetails(scope).percent;
+
+const clearPackage: IClearPackage = async () => {
+  await runUpdateOperation('cleanup', () =>
+    globalThis.desktopApiProxy.appUpdate.clearUpdateCache(),
+  );
+};
+
+// Desktop has no standalone APK artifacts (Android-only concept) — no-op.
+const clearApkCache = async (): Promise<void> => {};
+
+const manualInstallPackage: IManualInstallPackage = async (params) => {
+  await runUpdateOperation('install', () =>
+    Promise.all([
+      globalThis.desktopApiProxy.appUpdate.manualInstallPackage(params),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 3500);
+      }),
+    ]),
+  );
+};
+
+export const AppUpdate: IAppUpdate = {
+  downloadPackage,
+  verifyPackage,
+  verifyASC,
+  downloadASC,
+  checkPackageAvailability,
+  installPackage,
+  prepareMacInstall,
+  prepareQuitInstall,
+  manualInstallPackage,
+  clearPackage,
+  clearApkCache,
+};
+
+let bundleInstallPromise: Promise<void> | undefined;
+let bundleInstallTarget: string | undefined;
+
+export function resetBundleInstallLockForTest() {
+  bundleInstallPromise = undefined;
+  bundleInstallTarget = undefined;
+}
+
+export const BundleUpdate: IBundleUpdate = {
+  getWebEmbedPath: () => '',
+  getWebEmbedPathAsync: () => Promise.resolve(''),
+  downloadBundle: (params) =>
+    runUpdateOperation('download', () =>
+      globalThis.desktopApiProxy.bundleUpdate.downloadBundle(params),
+    ),
+  verifyBundle: (params) =>
+    runUpdateOperation('verifyPackage', () =>
+      globalThis.desktopApiProxy.bundleUpdate.verifyBundle(params),
+    ),
+  verifyBundleASC: (params) =>
+    runUpdateOperation('verifyASC', () =>
+      globalThis.desktopApiProxy.bundleUpdate.verifyBundleASC(params),
+    ),
+  downloadBundleASC: (params) =>
+    runUpdateOperation('downloadASC', () =>
+      globalThis.desktopApiProxy.bundleUpdate.downloadBundleASC(params),
+    ),
+  installBundle: (params) => {
+    const target = `${params?.latestVersion ?? ''}:${params?.bundleVersion ?? ''}`;
+    if (bundleInstallPromise && bundleInstallTarget !== target) {
+      return Promise.reject(
+        new OneKeyLocalError('BUNDLE_INSTALL_TARGET_CONFLICT'),
+      );
+    }
+    if (!bundleInstallPromise) {
+      bundleInstallTarget = target;
+      // Keep the successful operation until restart; share failures with all callers.
+      bundleInstallPromise = (async () => {
+        await runUpdateOperation('install', () =>
+          globalThis.desktopApiProxy.bundleUpdate.installBundle(params),
+        );
+      })().catch((error: unknown) => {
+        bundleInstallPromise = undefined;
+        bundleInstallTarget = undefined;
+        throw error;
+      });
+    }
+    return bundleInstallPromise;
+  },
+  getFallbackBundles: () =>
+    globalThis.desktopApiProxy.bundleUpdate.getFallbackUpdateBundleData(),
+  switchBundle: async (params) => {
+    const exists = await globalThis.desktopApiProxy.bundleUpdate.isBundleExists(
+      params.appVersion,
+      params.bundleVersion,
+    );
+    if (!exists) {
+      throw createUpdateError({
+        code: EUpdateErrorCode.packageMissing,
+        step: 'install',
+      });
+    }
+    await runUpdateOperation('install', () =>
+      globalThis.desktopApiProxy.bundleUpdate.setCurrentUpdateBundleData(
+        params,
+      ),
+    );
+  },
+  isSkipGpgVerificationAllowed: () =>
+    globalThis.desktopApiProxy.bundleUpdate.isSkipGpgVerificationAllowed(),
+  pruneStaleAppVersionBundles: () =>
+    globalThis.desktopApiProxy.bundleUpdate.pruneStaleAppVersionBundles(),
+  isBundleExists: (appVersion, bundleVersion) =>
+    globalThis.desktopApiProxy.bundleUpdate.isBundleExists(
+      appVersion,
+      bundleVersion,
+    ),
+  verifyExtractedBundle: (appVersion, bundleVersion, signature) =>
+    runUpdateOperation('verifyPackage', () =>
+      globalThis.desktopApiProxy.bundleUpdate.verifyExtractedBundle(
+        appVersion,
+        bundleVersion,
+        signature,
+      ),
+    ),
+  listLocalBundles: () =>
+    globalThis.desktopApiProxy.bundleUpdate.listLocalBundles(),
+  clearBundle: () =>
+    runUpdateOperation('cleanup', () =>
+      globalThis.desktopApiProxy.bundleUpdate.clearBundle(),
+    ),
+  clearDownload: () =>
+    runUpdateOperation('cleanup', () =>
+      globalThis.desktopApiProxy.bundleUpdate.clearDownload(),
+    ),
+  resetToBuiltInBundle: () =>
+    runUpdateOperation('cleanup', () =>
+      globalThis.desktopApiProxy.bundleUpdate.resetToBuiltInBundle(),
+    ),
+  restart: () => {
+    return globalThis.desktopApiProxy.bundleUpdate.restart();
+  },
+  clearAllJSBundleData: () =>
+    runUpdateOperation('cleanup', () =>
+      globalThis.desktopApiProxy.bundleUpdate.clearAllJSBundleData(),
+    ),
+  testVerification: () =>
+    globalThis.desktopApiProxy.bundleUpdate.testVerification(),
+  testSkipVerification: () =>
+    globalThis.desktopApiProxy.bundleUpdate.testSkipVerification(),
+  testDeleteJsBundle: (appVersion, bundleVersion) =>
+    globalThis.desktopApiProxy.bundleUpdate.testDeleteJsBundle(
+      appVersion,
+      bundleVersion,
+    ),
+  testDeleteJsRuntimeDir: (appVersion, bundleVersion) =>
+    globalThis.desktopApiProxy.bundleUpdate.testDeleteJsRuntimeDir(
+      appVersion,
+      bundleVersion,
+    ),
+  testDeleteMetadataJson: (appVersion, bundleVersion) =>
+    globalThis.desktopApiProxy.bundleUpdate.testDeleteMetadataJson(
+      appVersion,
+      bundleVersion,
+    ),
+  testWriteEmptyMetadataJson: (appVersion, bundleVersion) =>
+    globalThis.desktopApiProxy.bundleUpdate.testWriteEmptyMetadataJson(
+      appVersion,
+      bundleVersion,
+    ),
+  getNativeAppVersion: () =>
+    globalThis.desktopApiProxy.bundleUpdate.getNativeAppVersion(),
+  getNativeBuildNumber: () =>
+    globalThis.desktopApiProxy.bundleUpdate.getNativeBuildNumber(),
+  getBuiltinBundleVersion: () =>
+    globalThis.desktopApiProxy.bundleUpdate.getBuiltinBundleVersion(),
+  getJsBundlePath: () =>
+    globalThis.desktopApiProxy.bundleUpdate.getJsBundlePath(),
+  getBackgroundJsBundlePath: () => Promise.resolve(''),
+  getSha256FromFilePath: (filePath) =>
+    globalThis.desktopApiProxy.bundleUpdate.getSha256FromFilePath(filePath),
 };

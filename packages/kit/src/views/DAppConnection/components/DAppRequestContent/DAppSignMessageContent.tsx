@@ -20,7 +20,10 @@ import {
   EMessageTypesBtc,
   EMessageTypesCommon,
   EMessageTypesEth,
+  EMessageTypesSolana,
 } from '@onekeyhq/shared/types/message';
+
+import { DAppConnectionTestIDs } from '../../testIDs';
 
 type ITypedDataV1 = {
   type: string;
@@ -47,6 +50,21 @@ function DAppSignMessageContent({
         return message;
       }
 
+      case EMessageTypesSolana.SIGN_OFFCHAIN_MESSAGE: {
+        // Version 1 carries the UTF-8 body verbatim, so it is already displayable.
+        // Version 0 keeps the shared path below.
+        if (payload?.version === 1) {
+          return message;
+        }
+        try {
+          const buffer = ethUtils.toBuffer(message);
+          return buffer.toString('utf8');
+        } catch (e) {
+          console.error('Failed to parse personal sign message: ', e);
+          return message;
+        }
+      }
+
       case EMessageTypesEth.PERSONAL_SIGN:
       case EMessageTypesCommon.SIGN_MESSAGE: {
         try {
@@ -66,16 +84,23 @@ function DAppSignMessageContent({
         return payload?.message ?? message;
       }
 
+      case EMessageTypesAptos.SIGN_IN: {
+        return payload?.message ?? message;
+      }
+
       case EMessageTypesEth.TYPED_DATA_V1: {
         let messageObject = JSON.parse(message) ?? {};
         // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
         messageObject = messageObject.message ?? messageObject;
         if (Array.isArray(messageObject)) {
           const v1Message: ITypedDataV1[] = messageObject;
-          messageObject = v1Message.reduce((acc, cur) => {
-            acc[cur.name] = cur.value;
-            return acc;
-          }, {} as Record<string, string>);
+          messageObject = v1Message.reduce(
+            (acc, cur) => {
+              acc[cur.name] = cur.value;
+              return acc;
+            },
+            {} as Record<string, string>,
+          );
         }
         return JSON.stringify(messageObject, null, 2);
       }
@@ -88,7 +113,7 @@ function DAppSignMessageContent({
           messageObject = messageObject?.message ?? messageObject;
           return JSON.stringify(
             typeof messageObject === 'string'
-              ? JSON.parse(messageObject) ?? {}
+              ? (JSON.parse(messageObject) ?? {})
               : messageObject,
             null,
             2,
@@ -132,6 +157,7 @@ function DAppSignMessageContent({
       <YStack gap="$2">
         <Button
           variant="secondary"
+          testID={DAppConnectionTestIDs.SignMessageToggleRaw}
           onPress={() => setShowRawMessage(!showRawMessage)}
         >
           {showRawMessage
@@ -155,7 +181,10 @@ function DAppSignMessageContent({
   );
 
   return (
-    <YStack justifyContent="center">
+    <YStack
+      justifyContent="center"
+      testID={DAppConnectionTestIDs.SignMessageContent}
+    >
       <XStack alignItems="center" justifyContent="space-between">
         <SizableText color="$text" size="$headingMd" mb="$2">
           {intl.formatMessage({ id: ETranslations.dapp_connect_message })}

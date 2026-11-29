@@ -1,250 +1,219 @@
 import type { ReactNode } from 'react';
-import { useCallback, useMemo } from 'react';
+import { useMemo } from 'react';
 
-import { useIntl } from 'react-intl';
-
-import { ActionList, SizableText, Stack, useMedia } from '@onekeyhq/components';
-import {
-  HeaderButtonGroup,
-  HeaderIconButton,
-} from '@onekeyhq/components/src/layouts/Navigation/Header';
-import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
-import {
-  useAllTokenListAtom,
-  useAllTokenListMapAtom,
-} from '@onekeyhq/kit/src/states/jotai/contexts/tokenList';
-import { useNotificationsAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { Spinner, useMedia } from '@onekeyhq/components';
+import { HeaderButtonGroup } from '@onekeyhq/components/src/layouts/Navigation/Header';
+import { NetworkSelectorTriggerHome } from '@onekeyhq/kit/src/components/AccountSelector/NetworkSelectorTrigger';
+import { LegacyUniversalSearchInput } from '@onekeyhq/kit/src/components/TabPageHeader/LegacyUniversalSearchInput';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import { EModalRoutes, EModalSettingRoutes } from '@onekeyhq/shared/src/routes';
-import { EModalNotificationsRoutes } from '@onekeyhq/shared/src/routes/notifications';
-import extUtils from '@onekeyhq/shared/src/utils/extUtils';
+import { ETabRoutes } from '@onekeyhq/shared/src/routes/tab';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 
-import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
-import useAppNavigation from '../../hooks/useAppNavigation';
-import { UrlAccountNavHeader } from '../../views/Home/pages/urlAccount/UrlAccountNavHeader';
-import useScanQrCode from '../../views/ScanQrCode/hooks/useScanQrCode';
+import {
+  useActiveAccount,
+  useIsAccountSelectorSyncLoading,
+} from '../../states/jotai/contexts/accountSelector';
+import TabCountButton from '../../views/Discovery/components/MobileBrowser/TabCountButton';
+import { HistoryIconButton } from '../../views/Discovery/pages/components/HistoryIconButton';
+import { LazyAllNetworksManagerTrigger } from '../AccountSelector/LazyAllNetworksManagerTrigger';
+import { LazyMoreActionButton } from '../MoreActionButton/LazyMoreActionButton';
 
-import { UniversalSearchInput } from './UniversalSearchInput';
+import {
+  GiftAction,
+  HeaderNotificationIconButton,
+  HeaderUpdateButton,
+  WalletConnectionForWeb,
+} from './components';
+
+export function MoreAction() {
+  return <LazyMoreActionButton key="more-action" />;
+}
+
+export function SelectorTrigger() {
+  const {
+    activeAccount: { network, wallet, account },
+  } = useActiveAccount({ num: 0 });
+  const isSyncLoading = useIsAccountSelectorSyncLoading(0);
+
+  const hasNoUsableWallet = accountUtils.hasNoUsableWallet({ wallet, account });
+
+  if (!platformEnv.isWebDappMode && hasNoUsableWallet) {
+    if (isSyncLoading) {
+      return <Spinner size="small" />;
+    }
+    return null;
+  }
+
+  if (
+    network?.isAllNetworks &&
+    !accountUtils.isOthersWallet({ walletId: wallet?.id ?? '' })
+  ) {
+    return <LazyAllNetworksManagerTrigger num={0} unifiedMode />;
+  }
+
+  return (
+    <NetworkSelectorTriggerHome
+      num={0}
+      size="small"
+      recordNetworkHistoryEnabled
+      unifiedMode
+    />
+  );
+}
+
+export function SearchInput({
+  isUrlWallet = false,
+  tabRoute,
+}: {
+  isUrlWallet?: boolean;
+  tabRoute: ETabRoutes;
+}) {
+  const { gtXl, gtLg, gt2xl } = useMedia();
+
+  let size: boolean;
+  if (isUrlWallet) {
+    size = platformEnv.isWeb ? gt2xl : gtXl;
+  } else {
+    size = platformEnv.isWeb ? gtXl : gtLg;
+  }
+
+  return (
+    <LegacyUniversalSearchInput
+      size={size ? 'large' : 'small'}
+      tabRoute={tabRoute}
+    />
+  );
+}
 
 export function HeaderRight({
+  selectedHeaderTab,
   sceneName,
+  tabRoute,
+  customHeaderRightItems,
+  renderCustomHeaderRightItems,
 }: {
+  selectedHeaderTab?: ETranslations;
   sceneName: EAccountSelectorSceneName;
+  tabRoute: ETabRoutes;
+  customHeaderRightItems?: ReactNode;
+  renderCustomHeaderRightItems?: ({
+    fixedItems,
+  }: {
+    fixedItems: ReactNode;
+  }) => ReactNode;
 }) {
-  const intl = useIntl();
-  const navigation = useAppNavigation();
-  const scanQrCode = useScanQrCode();
-  const [{ firstTimeGuideOpened, badge }] = useNotificationsAtom();
-
-  const {
-    activeAccount: { account },
-  } = useActiveAccount({ num: 0 });
-  const [allTokens] = useAllTokenListAtom();
-  const [map] = useAllTokenListMapAtom();
-  const openSettingPage = useCallback(() => {
-    navigation.pushModal(EModalRoutes.SettingModal, {
-      screen: EModalSettingRoutes.SettingListModal,
-    });
-  }, [navigation]);
-  const onScanButtonPressed = useCallback(
-    () =>
-      scanQrCode.start({
-        handlers: scanQrCode.PARSE_HANDLER_NAMES.all,
-        autoHandleResult: true,
-        account,
-        tokens: {
-          data: allTokens.tokens,
-          keys: allTokens.keys,
-          map,
-        },
-      }),
-    [scanQrCode, account, allTokens, map],
-  );
-
-  const media = useMedia();
-  const openNotificationsModal = useCallback(async () => {
-    navigation.pushModal(EModalRoutes.NotificationsModal, {
-      screen: EModalNotificationsRoutes.NotificationList,
-    });
-  }, [navigation]);
-
   const items = useMemo(() => {
-    const settingsButton = (
-      <HeaderIconButton
-        key="setting"
-        title={intl.formatMessage({ id: ETranslations.settings_settings })}
-        icon="SettingsOutline"
-        testID="setting"
-        onPress={openSettingPage}
-      />
-    );
-
-    const routeInfo = {
-      routes: '',
-    };
-    const layoutExtView = (
-      <ActionList
-        key="layoutExtView"
-        title={intl.formatMessage({
-          id: ETranslations.global_layout,
-        })}
-        items={[
-          platformEnv.isExtensionUiPopup
-            ? {
-                label: intl.formatMessage({
-                  id: ETranslations.open_as_sidebar,
-                }),
-                icon: 'LayoutRightOutline',
-                onPress: async () => {
-                  defaultLogger.account.wallet.openSidePanel();
-                  await extUtils.openPanelOnActionClick(true);
-                  await extUtils.openSidePanel(routeInfo);
-                  window.close();
-                },
-              }
-            : {
-                label: intl.formatMessage({
-                  id: ETranslations.open_as_popup,
-                }),
-                icon: 'LayoutTopOutline',
-                onPress: async () => {
-                  await extUtils.openPanelOnActionClick(false);
-                  window.close();
-                },
-              },
-          {
-            label: intl.formatMessage({
-              id: ETranslations.global_expand_view,
-            }),
-            icon: 'ExpandOutline',
-            onPress: async () => {
-              defaultLogger.account.wallet.openExpandView();
-              window.close();
-              await backgroundApiProxy.serviceApp.openExtensionExpandTab(
-                routeInfo,
-              );
-            },
-          },
-        ]}
-        renderTrigger={
-          <HeaderIconButton
-            key="layoutRightView"
-            title={intl.formatMessage({ id: ETranslations.global_layout })}
-            icon="LayoutRightOutline"
-          />
-        }
-      />
-    );
-    const scanButton = (
-      <HeaderIconButton
-        key="scan"
-        title={intl.formatMessage({ id: ETranslations.scan_scan_qr_code })}
-        icon="ScanOutline"
-        onPress={onScanButtonPressed}
-      />
-    );
-    let notificationsButton: ReactNode | null = (
-      <Stack key="notifications">
-        <HeaderIconButton
-          title={intl.formatMessage({
-            id: ETranslations.global_notifications,
-          })}
-          icon="BellOutline"
-          onPress={openNotificationsModal}
-          // TODO onLongPress also trigger onPress
-          // onLongPress={showNotificationPermissionsDialog}
-        />
-        {!firstTimeGuideOpened || badge ? (
-          <Stack
-            position="absolute"
-            right="$-2.5"
-            top="$-2"
-            alignItems="flex-end"
-            w="$10"
-            pointerEvents="none"
-          >
-            <Stack
-              bg="$bgApp"
-              borderRadius="$full"
-              borderWidth={2}
-              borderColor="$transparent"
-            >
-              <Stack
-                px="$1"
-                borderRadius="$full"
-                bg="$bgCriticalStrong"
-                minWidth="$4"
-                height="$4"
-                alignItems="center"
-                justifyContent="center"
-              >
-                {!firstTimeGuideOpened ? (
-                  <Stack
-                    width="$1"
-                    height="$1"
-                    backgroundColor="white"
-                    borderRadius="$full"
-                  />
-                ) : (
-                  <SizableText color="$textOnColor" size="$bodySm">
-                    {badge && badge > 99 ? '99+' : badge}
-                  </SizableText>
-                )}
-              </Stack>
-            </Stack>
-          </Stack>
-        ) : null}
-      </Stack>
-    );
-    const searchInput = media.gtMd ? (
-      <UniversalSearchInput key="searchInput" />
-    ) : null;
-
-    if (sceneName === EAccountSelectorSceneName.homeUrlAccount) {
-      return [
-        platformEnv.isNative ? null : (
-          <UrlAccountNavHeader.OpenInApp key="urlAccountOpenInApp" />
-        ),
-        <UrlAccountNavHeader.Share key="urlAccountShare" />,
-      ].filter(Boolean);
-    }
-
-    if (platformEnv.isExtensionUiPopup || platformEnv.isExtensionUiSidePanel) {
-      return [layoutExtView, notificationsButton, settingsButton].filter(
-        Boolean,
+    if (customHeaderRightItems) {
+      return platformEnv.isDesktop ? (
+        <>
+          <HeaderUpdateButton />
+          {customHeaderRightItems}
+        </>
+      ) : (
+        customHeaderRightItems
       );
     }
 
-    // notifications is not supported on web currently
-    if (platformEnv.isWeb) {
-      notificationsButton = null;
+    const fixedItems = (
+      <>
+        <HeaderUpdateButton />
+        <HeaderNotificationIconButton testID="header-right-notification" />
+        <MoreAction />
+      </>
+    );
+
+    const earnItems = (
+      <>
+        <GiftAction />
+        {fixedItems}
+      </>
+    );
+
+    if (renderCustomHeaderRightItems) {
+      return renderCustomHeaderRightItems({ fixedItems });
     }
 
-    return [
-      scanButton,
-      notificationsButton,
-      settingsButton,
-      searchInput,
-    ].filter(Boolean);
+    switch (tabRoute) {
+      case ETabRoutes.Home: {
+        if (
+          platformEnv.isNative &&
+          sceneName === EAccountSelectorSceneName.homeUrlAccount
+        ) {
+          return <SelectorTrigger />;
+        }
+
+        return (
+          <>
+            <SelectorTrigger />
+            {fixedItems}
+          </>
+        );
+      }
+      case ETabRoutes.WebviewPerpTrade:
+        return (
+          <>
+            <HeaderUpdateButton />
+            <WalletConnectionForWeb tabRoute={tabRoute} />
+          </>
+        );
+      case ETabRoutes.Market:
+        return <>{fixedItems}</>;
+      case ETabRoutes.Discovery:
+        if (selectedHeaderTab === ETranslations.global_earn) {
+          return (
+            <>
+              <HeaderUpdateButton />
+              <GiftAction />
+            </>
+          );
+        }
+        if (selectedHeaderTab === ETranslations.global_market) {
+          return platformEnv.isDesktop ? <HeaderUpdateButton /> : null;
+        }
+        // Browser tab
+        return (
+          <>
+            <HeaderUpdateButton />
+            <HistoryIconButton />
+            {platformEnv.isNative ? (
+              <TabCountButton testID="browser-header-tabs" />
+            ) : null}
+          </>
+        );
+      case ETabRoutes.Earn:
+        return earnItems;
+      case ETabRoutes.ReferFriends:
+        return fixedItems;
+      default:
+        return platformEnv.isDesktop ? <HeaderUpdateButton /> : undefined;
+    }
   }, [
-    intl,
-    openSettingPage,
-    onScanButtonPressed,
-    openNotificationsModal,
-    badge,
-    firstTimeGuideOpened,
-    media.gtMd,
+    customHeaderRightItems,
+    tabRoute,
+    renderCustomHeaderRightItems,
+    selectedHeaderTab,
     sceneName,
   ]);
-  return (
+  const width = useMemo(() => {
+    if (platformEnv.isNative) {
+      return undefined;
+    }
+    if (platformEnv.isDesktopMac) {
+      return 'unset';
+    }
+    return '100%';
+  }, []);
+  return items ? (
     <HeaderButtonGroup
       testID="Wallet-Page-Header-Right"
       className="app-region-no-drag"
+      width={width}
+      jc={platformEnv.isNative ? undefined : 'flex-end'}
+      flexShrink={platformEnv.isNative ? undefined : 1}
     >
       {items}
     </HeaderButtonGroup>
-  );
+  ) : null;
 }

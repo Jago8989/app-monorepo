@@ -7,12 +7,13 @@ import {
   IconButton,
   Image,
   SizableText,
-  Skeleton,
   Stack,
   XStack,
 } from '@onekeyhq/components';
+import { ANIMATE_ONLY_TRANSFORM } from '@onekeyhq/components/src/utils/animationConstants';
 
 import { useWebTabDataById } from '../../hooks/useWebTabs';
+import { DiscoveryTestIDs } from '../../testIDs';
 
 import type { IWebTab } from '../../types';
 
@@ -40,16 +41,17 @@ function MobileTabListItem({
         onLongPress(id);
       }}
       p="$1"
-      animation="quick"
+      transition="quick"
+      animateOnly={ANIMATE_ONLY_TRANSFORM}
       pressStyle={{
         scale: 0.95,
       }}
-      testID={`tab-modal-list-item-${id}`}
+      testID={DiscoveryTestIDs.browserTabItem(id)}
     >
       <Stack
         borderRadius="$4"
         borderWidth="$1"
-        borderColor={isActive ? '$brand6' : '$transparent'}
+        borderColor={isActive ? '$brand7' : '$transparent'}
         p="$0.5"
         borderCurve="continuous"
         testID={
@@ -73,15 +75,16 @@ function MobileTabListItem({
               bg="$bgSubdued"
               borderCurve="continuous"
             >
-              <Image size="$4" borderRadius="$1">
-                <Image.Source src={tab?.favicon} />
-                <Image.Fallback>
-                  <Icon name="GlobusOutline" size="$4" />
-                </Image.Fallback>
-                <Image.Loading>
-                  <Skeleton width="100%" height="100%" />
-                </Image.Loading>
-              </Image>
+              <Image
+                size="$4"
+                borderRadius="$1"
+                source={{ uri: tab?.favicon }}
+                fallback={
+                  <Image.Fallback>
+                    <Icon name="GlobusOutline" size="$4" />
+                  </Image.Fallback>
+                }
+              />
               <SizableText
                 flex={1}
                 size="$bodySm"
@@ -110,9 +113,9 @@ function MobileTabListItem({
                   h="100%"
                   borderBottomLeftRadius={10}
                   borderBottomRightRadius={10}
-                >
-                  <Image.Source source={{ uri: tab?.thumbnail }} />
-                </Image>
+                  resizeWidth={240}
+                  source={{ uri: tab?.thumbnail }}
+                />
               </Stack>
             </Stack>
           </Group.Item>

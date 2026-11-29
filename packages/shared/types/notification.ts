@@ -1,3 +1,5 @@
+import type { IDialogShowProps, IKeyOfIcons } from '@onekeyhq/components';
+
 import type { IEndpointInfo } from './endpoint';
 import type { CrossEventEmitter } from '@onekeyfe/cross-inpage-provider-core';
 import type { Socket } from 'socket.io-client';
@@ -32,6 +34,63 @@ export type INotificationRemoveParams = {
 export type INotificationPermissionDetail = {
   permission: ENotificationPermission;
   isSupported: boolean;
+};
+
+export enum ENotificationPermissionRecoverySource {
+  homeStartup = 'homeStartup',
+  appActive = 'appActive',
+  settings = 'settings',
+  qaManual = 'qaManual',
+}
+
+export enum ENotificationPermissionRecoveryReason {
+  permissionRequired = 'permissionRequired',
+  permissionGranted = 'permissionGranted',
+  permissionUnsupported = 'permissionUnsupported',
+  pushDisabled = 'pushDisabled',
+  cooldown = 'cooldown',
+  serverSettingsUnavailable = 'serverSettingsUnavailable',
+  queryFailed = 'queryFailed',
+  nonNative = 'nonNative',
+}
+
+export enum ENotificationPermissionRecoveryAction {
+  none = 'none',
+  requestPermission = 'requestPermission',
+  openSettings = 'openSettings',
+}
+
+export enum ENotificationPermissionRecoveryTestScenario {
+  real = 'real',
+  pushOnGranted = 'pushOnGranted',
+  pushOnDefault = 'pushOnDefault',
+  pushOnDenied = 'pushOnDenied',
+  pushOff = 'pushOff',
+  unsupported = 'unsupported',
+  queryFailed = 'queryFailed',
+}
+
+export type INotificationPermissionRecoveryCheckParams = {
+  source: ENotificationPermissionRecoverySource;
+  ignoreCooldown?: boolean;
+  pushEnabled?: boolean;
+};
+
+export type INotificationPermissionRecoveryResult = {
+  shouldShow: boolean;
+  reason: ENotificationPermissionRecoveryReason;
+  permission: ENotificationPermission | undefined;
+  isSupported: boolean | undefined;
+  pushEnabled: boolean | undefined;
+  isTestMode: boolean;
+  checkedAt: number;
+};
+
+export type INotificationPermissionRecoveryActionResult = {
+  action: ENotificationPermissionRecoveryAction;
+  permission: ENotificationPermission;
+  isSupported: boolean;
+  isTestMode: boolean;
 };
 export type INotificationSetBadgeParams = {
   // null: clear badge
@@ -103,14 +162,24 @@ export type INotificationPushSyncAccount = {
   accountId: string;
   accountName: string | undefined;
 };
+
+// /notification/v1/watchlist/tokens
+export type INotificationWatchlistToken = {
+  networkId: string;
+  tokenAddress: string;
+  isNative: boolean;
+  symbol: string;
+  logoURI: string;
+};
 export enum ENotificationPushSyncMethod {
   override = 'override',
-  append = 'append',
-  replace = 'replace',
+  append = 'append', // append or replace
 }
 export enum ENotificationPushTopicTypes {
+  all = 'all',
   accountActivity = 'accountActivity',
   coinPriceAlert = 'coinPriceAlert',
+  system = 'announcement',
 }
 // /notification/v1/account/register
 // /notification/v1/account/unregister
@@ -124,10 +193,16 @@ export type INotificationPushRegisterParams = {
 export type INotificationPushSettings = {
   pushEnabled?: boolean;
   accountActivityPushEnabled?: boolean;
-  // announcementEnabled?: boolean;
-  // coinPriceAlertEnabled?: boolean;
-  // coinVolatilityAlertEnabled?: boolean;
-  // presetCoinsVolatilityAlertEnabled?: boolean;
+  priceAlertsEnabled?: boolean;
+  perpsEnabled?: boolean;
+  announcementEnabled?: boolean;
+  dailyUpdateEnabled?: boolean;
+  maxAccount?: number;
+  supportedNetworks?: {
+    networkId: string;
+    impl: string;
+    chainId: string;
+  }[];
 };
 export type INotificationPushTopic =
   | {
@@ -177,6 +252,21 @@ export enum ENotificationPushMessageAckAction {
   clicked = 'clicked',
   readed = 'readed',
 }
+
+export enum ENotificationPushMessageMode {
+  page = 1,
+  dialog = 2,
+  openInBrowser = 3,
+  openInApp = 4,
+  openInDapp = 5,
+  command = 6,
+}
+
+export enum ENotificationCommand {
+  openRewardDistributionHistoryModal = 'openRewardDistributionHistoryModal',
+  openHardwareSalesOrder = 'openHardwareSalesOrder',
+  openSupportConversation = 'openSupportConversation',
+}
 // /notification/v1/message/ack
 export type INotificationPushMessageAckParams = {
   remotePushMessageInfo?: INotificationPushMessageInfo;
@@ -186,6 +276,9 @@ export type INotificationPushMessageAckParams = {
 export type INotificationPushMessageExtras = {
   badge?: string;
   msgId: string; // TODO obsoleted, use params.msgId instead
+  miniBundlerVersion?: string;
+  mode?: ENotificationPushMessageMode;
+  payload?: string;
   topic: ENotificationPushTopicTypes.accountActivity;
   image?: string;
   // params is a json string on Android
@@ -240,9 +333,26 @@ export type INativeNotificationCenterMessageInfo = {
 };
 export type INotificationPushMessageListItem = {
   msgId: string;
-  topicType: string;
+  topicType: ENotificationPushTopicTypes;
   body: INotificationPushMessageInfo;
   referId: string;
   readed: boolean | undefined;
   createdAt: string;
+  icon: IKeyOfIcons;
+};
+
+export enum ENotificationViewDialogActionType {
+  navigate = 'navigate',
+  openInApp = 'openInApp',
+  openInBrowser = 'openInBrowser',
+}
+
+export type INotificationViewDialogPayload = Omit<
+  IDialogShowProps,
+  'onConfirm' | 'onCancel' | 'renderContent'
+> & {
+  onConfirm: {
+    actionType: ENotificationViewDialogActionType;
+    payload: string | Record<string, Record<string, string>>;
+  };
 };

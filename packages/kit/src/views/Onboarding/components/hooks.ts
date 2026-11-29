@@ -2,17 +2,22 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 
 import wordLists from 'bip39/src/wordlists/english.json';
 import { shuffle } from 'lodash';
-import { InteractionManager } from 'react-native';
 
-import type { useForm } from '@onekeyhq/components';
-import { useClipboard, useKeyboardEvent } from '@onekeyhq/components';
+import { Haptics, useClipboard, useKeyboardEvent } from '@onekeyhq/components';
+import type { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import { dismissKeyboard } from '@onekeyhq/shared/src/keyboard';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
-const isValidWord = (word: string) => wordLists.includes(word);
+import {
+  buildPhraseFormValues,
+  getInvalidWordErrors,
+  mergePastedPhraseWords,
+  resolvePhraseLengthAfterPaste,
+} from '../utils/mnemonicPasteUtils';
 
-export const PHRASE_LENGTHS = [12, 15, 18, 21, 24];
+const wordListSet = new Set(wordLists);
+const isValidWord = (word: string) => wordListSet.has(word);
 export const useSearchWords = () => {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const ref = useRef(new Map<string, string[]>());
@@ -71,19 +76,6 @@ export const useSuggestion = (
 
   const updateByPressLock = useRef(false);
 
-  const checkAllWords = useCallback(() => {
-    const values = form.getValues() as Record<string, string>;
-    const errors: Record<string, boolean> = {};
-    for (let i = 0; i < phraseLength; i += 1) {
-      const key = `phrase${i + 1}`;
-      const value = values[key];
-      if (!isValidWord(value)) {
-        errors[i] = true;
-      }
-    }
-    setIsShowErrors(errors);
-  }, [form, phraseLength]);
-
   const checkIsValidWord = useCallback(
     (index: number, text?: string, isBlur = false) => {
       setTimeout(() => {
@@ -95,7 +87,7 @@ export const useSuggestion = (
         if (platformEnv.isNative && isBlur) {
           if (isValidWord(text)) {
             setIsShowErrors((prev) => ({ ...prev, [index]: false }));
-          } else {
+          } else if (text) {
             setIsShowErrors((prev) => ({ ...prev, [index]: true }));
           }
           return;
@@ -108,7 +100,7 @@ export const useSuggestion = (
         ) {
           if (isValidWord(text)) {
             setIsShowErrors((prev) => ({ ...prev, [index]: false }));
-          } else {
+          } else if (text) {
             setIsShowErrors((prev) => ({ ...prev, [index]: true }));
           }
           return;
@@ -134,7 +126,7 @@ export const useSuggestion = (
   }, [updateSuggestions]);
 
   const focusNextInput = useCallback(async () => {
-    await InteractionManager.runAfterInteractions();
+    await timerUtils.setTimeoutPromised();
     const key = `phrase${selectInputIndex + 2}`;
     await new Promise<void>((resolve) => {
       setTimeout(() => {
@@ -247,46 +239,41 @@ export const useSuggestion = (
   const { clearText } = useClipboard();
 
   const onPasteMnemonic = useCallback(
-    (value: string, inputIndex: number) => {
-      const arrays = value.trim().split(' ');
-      if (arrays.length > 1) {
-        let currentPhraseLength = phraseLength;
-        setTimeout(async () => {
-          clearText();
-          if (
-            PHRASE_LENGTHS.includes(arrays.length) &&
-            arrays.length > currentPhraseLength
-          ) {
-            currentPhraseLength = arrays.length;
-            setPhraseLength(currentPhraseLength.toString());
-            await timerUtils.wait(25);
-          }
-          const formValues = Object.values(form.getValues());
-          const values: string[] = formValues.slice(0, inputIndex);
-          const words = [...values, ...arrays].slice(0, currentPhraseLength);
-          if (words.length < currentPhraseLength) {
-            words.push(...formValues.slice(words.length, currentPhraseLength));
-          }
-          form.reset(
-            words.reduce((prev, next, index) => {
-              prev[`phrase${index + 1}`] = next;
-              return prev;
-            }, {} as Record<`phrase${number}`, string>),
-          );
-          resetSuggestions();
-          await timerUtils.wait(10);
-          checkAllWords();
-        }, 25);
+    (pastedWords: string[], inputIndex: number) => {
+      const currentPhraseLength = resolvePhraseLengthAfterPaste({
+        pastedWordCount: pastedWords.length,
+        currentPhraseLength: phraseLength,
+        inputIndex,
+      });
+      if (currentPhraseLength === null) {
+        return false;
       }
+
+      Haptics.success();
+      setTimeout(() => {
+        clearText();
+        const currentValues = form.getValues() as Record<string, string>;
+        const currentWords = Array.from(
+          { length: phraseLength },
+          (_, index) => currentValues[`phrase${index + 1}`] ?? '',
+        );
+        const words = mergePastedPhraseWords({
+          currentWords,
+          pastedWords,
+          inputIndex,
+          phraseLength: currentPhraseLength,
+        });
+
+        form.reset(buildPhraseFormValues(words));
+        if (currentPhraseLength !== phraseLength) {
+          setPhraseLength(currentPhraseLength.toString());
+        }
+        resetSuggestions();
+        setIsShowErrors(getInvalidWordErrors(words, wordListSet));
+      }, 30);
+      return true;
     },
-    [
-      checkAllWords,
-      clearText,
-      form,
-      phraseLength,
-      resetSuggestions,
-      setPhraseLength,
-    ],
+    [clearText, form, phraseLength, resetSuggestions, setPhraseLength],
   );
 
   const closePopover = useCallback(() => {

@@ -9,9 +9,9 @@
 
 Nachdem Sie den neuesten Code über das Git-Kommandozeilen-Tool geholt haben, installieren Sie die Projektabhängigkeiten im Hauptverzeichnis mit dem Befehl ``yarn``
 
-```
-# Installation aller JS-Abhängigkeiten und Submodul-Abhängigkeiten
+Installation aller JS-Abhängigkeiten und Submodul-Abhängigkeiten
 
+```
 yarn
 ```
 
@@ -19,11 +19,11 @@ yarn
 
 Entwickeln Sie verschiedene Geschäftscodes, indem Sie die folgenden Befehle im Stammverzeichnis ausführen
 
-- yarn web": Web-Modus entwickeln, der einen statischen Server auf Port 3000 lokal startet
-- yarn ios": Debugging-Entwicklung auf iphone-Geräten über USB-Verbindung
-- yarn android": Fehlersuche für Android
-- yarn desktop": Entwicklung im Desktop-Modus
-- `yarn ext`: Entwicklung von Browser-Plugins
+- `yarn app:web`: Web-Modus entwickeln, der einen statischen Server auf Port 3000 lokal startet
+- `yarn app:ios`: Debugging-Entwicklung auf iphone-Geräten über USB-Verbindung
+- `yarn app:android`: Fehlersuche für Android
+- `yarn app:desktop`: Entwicklung im Desktop-Modus
+- `yarn app:ext`: Entwicklung von Browser-Plugins
 
 ### Android-Projektkonfiguration
 

@@ -1,29 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { AnimatePresence } from 'tamagui';
+import { AnimatePresence } from '@onekeyhq/components/src/shared/tamagui';
 
-import { Image, Stack } from '../../primitives';
+import { Image } from '../../primitives/Image';
+import { Stack } from '../../primitives/Stack';
+import { ANIMATE_ONLY_OPACITY } from '../../utils/animationConstants';
 
 import type { ISplashViewProps } from './type';
 
-const removeWebLogo = () => {
+const exitStyle = { opacity: 0 };
+
+const removePreloadElements = () => {
   document.documentElement.style.removeProperty('background-color');
   const img = document.querySelector('.onekey-index-html-preload-image');
   img?.remove();
 };
 
-export function SplashView({ onExit, ready }: ISplashViewProps) {
+export function SplashView({ onExit, canDismissSplash }: ISplashViewProps) {
   const [showLoading, changeLoadingVisibility] = useState(true);
   const hideSplash = useCallback(() => {
-    removeWebLogo();
+    removePreloadElements();
     changeLoadingVisibility(false);
   }, []);
 
   useEffect(() => {
-    void ready.then(() => {
-      hideSplash();
-    });
-  }, [hideSplash, ready]);
+    if (!canDismissSplash) {
+      return;
+    }
+    hideSplash();
+  }, [canDismissSplash, hideSplash]);
+
+  const splashSource = useMemo(
+    () => ({
+      uri: require('../../../assets/splash.svg'),
+    }),
+    [],
+  );
 
   return (
     <AnimatePresence onExitComplete={onExit}>
@@ -31,7 +43,8 @@ export function SplashView({ onExit, ready }: ISplashViewProps) {
         <Stack
           bg="$bgApp"
           key="splash-view"
-          animation="50ms"
+          transition="50ms"
+          animateOnly={ANIMATE_ONLY_OPACITY}
           position="absolute"
           top={0}
           left={0}
@@ -39,9 +52,7 @@ export function SplashView({ onExit, ready }: ISplashViewProps) {
           bottom={0}
           opacity={1}
           flex={1}
-          exitStyle={{
-            opacity: 0,
-          }}
+          exitStyle={exitStyle}
         >
           <Stack
             width="100vw"
@@ -50,12 +61,7 @@ export function SplashView({ onExit, ready }: ISplashViewProps) {
             alignItems="center"
           >
             <Stack w={80} h={80}>
-              <Image
-                flex={1}
-                source={{
-                  uri: require('../../../assets/splash.svg'),
-                }}
-              />
+              <Image flex={1} source={splashSource} />
             </Stack>
           </Stack>
         </Stack>

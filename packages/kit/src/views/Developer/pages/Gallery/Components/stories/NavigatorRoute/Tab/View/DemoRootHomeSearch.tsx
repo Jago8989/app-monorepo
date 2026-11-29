@@ -5,7 +5,6 @@ import { useIntl } from 'react-intl';
 import { Button, SizableText, Stack } from '@onekeyhq/components';
 import type { IPageNavigationProp } from '@onekeyhq/components/src/layouts/Navigation';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import { Layout } from '../../../utils/Layout';
 import { NavigationFocusTools } from '../../../utils/NavigationTools';
@@ -16,11 +15,8 @@ import useDemoAppNavigation from '../../useDemoAppNavigation';
 import { EDemoHomeTabRoutes } from '../Routes';
 
 import type { IDemoHomeTabParamList } from '../RouteParamTypes';
-import type {
-  NativeSyntheticEvent,
-  TextInputChangeEventData,
-  TextInputSubmitEditingEventData,
-} from 'react-native';
+import type { NativeSyntheticEvent } from 'react-native';
+import type { SearchBarTextEventData } from 'react-native-screens';
 
 const DemoRootHomeSearch = () => {
   const intl = useIntl();
@@ -34,10 +30,10 @@ const DemoRootHomeSearch = () => {
           id: ETranslations.explore_search_dapps,
         }),
         inputType: 'text',
-        onChangeText: (event: NativeSyntheticEvent<TextInputChangeEventData>) =>
+        onChangeText: (event: NativeSyntheticEvent<SearchBarTextEventData>) =>
           console.log('onChangeText', event.nativeEvent.text),
         onSearchButtonPress: (
-          event: NativeSyntheticEvent<TextInputSubmitEditingEventData>,
+          event: NativeSyntheticEvent<SearchBarTextEventData>,
         ) => console.log('onSearchButtonPress', event.nativeEvent.text),
       },
     });
@@ -45,7 +41,6 @@ const DemoRootHomeSearch = () => {
 
   return (
     <Layout
-      skipLoading={platformEnv.isNativeIOS}
       description="这是一个带搜索的路由 Header"
       suggestions={['使用方式与 @react-navigation/native-stack 相同']}
       boundaryConditions={['无']}
@@ -54,14 +49,14 @@ const DemoRootHomeSearch = () => {
           title: '使用说明',
           element: (
             <SizableText size="$bodyLg">{`这是一个简单的使用场景
-            1. 需要给 Screen 或者 Layout 设置一个 skipLoading={platformEnv.isNativeIOS} 以确保 iOS controller.headerSearch 动画正常
+            1. 需要给 Screen 或者 Layout 设置一个 lazLoad={!platformEnv.isNativeIOS} 以确保 iOS controller.headerSearch 动画正常
 
             2. useEffect(() => {
                 navigation.setOptions({
                   headerSearchBarOptions: {
                     placeholder: '搜索',
                     inputType: 'text',
-                    onChangeText: (event: NativeSyntheticEvent<TextInputChangeEventData>) =>
+                    onChangeText: (event: NativeSyntheticEvent<SearchBarTextEventData>) =>
                       console.log(event.nativeEvent.text),
                   },
                 });

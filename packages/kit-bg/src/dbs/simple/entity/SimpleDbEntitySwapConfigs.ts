@@ -1,20 +1,30 @@
 import { backgroundMethod } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { capRecentTokenPairsPreservingOrder } from '@onekeyhq/shared/src/utils/swapRecentTokenPairsUtils';
 import { equalTokenNoCaseSensitive } from '@onekeyhq/shared/src/utils/tokenUtils';
-import {
-  type ESwapProviderSort,
-  maxRecentTokenPairs,
+import type {
+  ESwapProviderSort,
+  ISwapProviderManager,
 } from '@onekeyhq/shared/types/swap/SwapProvider.constants';
-import type { ISwapToken } from '@onekeyhq/shared/types/swap/types';
+import type {
+  IPopularTrading,
+  ISwapToken,
+} from '@onekeyhq/shared/types/swap/types';
 
 import { SimpleDbEntityBase } from '../base/SimpleDbEntityBase';
 
 export interface ISwapConfigs {
   providerSort?: ESwapProviderSort;
   recentTokenPairs?: { fromToken: ISwapToken; toToken: ISwapToken }[];
+  swapProviderManager?: ISwapProviderManager[];
+  bridgeProviderManager?: ISwapProviderManager[];
+  swapUserCloseTips?: string[];
+  popularTrading?: IPopularTrading[];
 }
 
 export class SimpleDbEntitySwapConfigs extends SimpleDbEntityBase<ISwapConfigs> {
   entityName = 'swapConfigs';
+
+  override enableCache = false;
 
   @backgroundMethod()
   async getRecentTokenPairs() {
@@ -53,35 +63,77 @@ export class SimpleDbEntitySwapConfigs extends SimpleDbEntityBase<ISwapConfigs> 
           ),
       );
     }
-    let newRecentTokenPairs = [
+    const newRecentTokenPairs = capRecentTokenPairsPreservingOrder([
       {
         fromToken,
         toToken,
       },
       ...recentTokenPairs,
-    ];
-
-    let singleChainTokenPairs = newRecentTokenPairs.filter(
-      (t) => t.fromToken.networkId === t.toToken.networkId,
-    );
-    let crossChainTokenPairs = newRecentTokenPairs.filter(
-      (t) => t.fromToken.networkId !== t.toToken.networkId,
-    );
-
-    if (singleChainTokenPairs.length > maxRecentTokenPairs) {
-      singleChainTokenPairs = singleChainTokenPairs.slice(
-        0,
-        maxRecentTokenPairs,
-      );
-    }
-    if (crossChainTokenPairs.length > maxRecentTokenPairs) {
-      crossChainTokenPairs = crossChainTokenPairs.slice(0, maxRecentTokenPairs);
-    }
-    newRecentTokenPairs = [...singleChainTokenPairs, ...crossChainTokenPairs];
+    ]);
 
     await this.setRawData({
       ...data,
       recentTokenPairs: newRecentTokenPairs,
     });
+  }
+
+  @backgroundMethod()
+  async getSwapProviderManager() {
+    const data = await this.getRawData();
+    return data?.swapProviderManager ?? [];
+  }
+
+  @backgroundMethod()
+  async getBridgeProviderManager() {
+    const data = await this.getRawData();
+    return data?.bridgeProviderManager ?? [];
+  }
+
+  @backgroundMethod()
+  async setSwapProviderManager(providerManager: ISwapProviderManager[]) {
+    const data = await this.getRawData();
+    await this.setRawData({
+      ...data,
+      swapProviderManager: providerManager,
+    });
+  }
+
+  @backgroundMethod()
+  async setBridgeProviderManager(providerManager: ISwapProviderManager[]) {
+    const data = await this.getRawData();
+    await this.setRawData({
+      ...data,
+      bridgeProviderManager: providerManager,
+    });
+  }
+
+  @backgroundMethod()
+  async getSwapUserCloseTips() {
+    const data = await this.getRawData();
+    return data?.swapUserCloseTips ?? [];
+  }
+
+  @backgroundMethod()
+  async setSwapUserCloseTips(tipsId: string) {
+    const data = await this.getRawData();
+    await this.setRawData({
+      ...data,
+      swapUserCloseTips: [...(data?.swapUserCloseTips ?? []), tipsId],
+    });
+  }
+
+  @backgroundMethod()
+  async updatePopularTrading(popularTrading: IPopularTrading[]) {
+    const data = await this.getRawData();
+    await this.setRawData({
+      ...data,
+      popularTrading,
+    });
+  }
+
+  @backgroundMethod()
+  async getPopularTrading() {
+    const data = await this.getRawData();
+    return data?.popularTrading ?? [];
   }
 }

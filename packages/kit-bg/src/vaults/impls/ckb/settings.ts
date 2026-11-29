@@ -1,4 +1,5 @@
-import { ECoreApiExportedSecretKeyType } from '@onekeyhq/core/src/types';
+import { EDeviceType } from '@onekeyfe/hd-shared';
+
 import {
   COINTYPE_CKB,
   IMPL_CKB,
@@ -24,7 +25,7 @@ const settings: IVaultSettings = {
   coinTypeDefault: COINTYPE_CKB,
   accountType: EDBAccountType.SIMPLE,
 
-  importedAccountEnabled: true,
+  importedAccountEnabled: false,
   hardwareAccountEnabled: true,
   externalAccountEnabled: false,
   watchingAccountEnabled: true,
@@ -34,6 +35,15 @@ const settings: IVaultSettings = {
     // ECoreApiExportedSecretKeyType.publicKey,
   ],
 
+  supportedDeviceTypes: [
+    EDeviceType.Classic,
+    EDeviceType.Classic1s,
+    EDeviceType.ClassicPure,
+    EDeviceType.Mini,
+    EDeviceType.Touch,
+    EDeviceType.Pro,
+  ],
+
   defaultFeePresetIndex: 0,
 
   isUtxo: false,
@@ -41,12 +51,14 @@ const settings: IVaultSettings = {
   NFTEnabled: false,
   nonceRequired: false,
   feeUTXORequired: false,
-  editFeeEnabled: false,
+  editFeeEnabled: true,
   replaceTxEnabled: false,
   estimatedFeePollingInterval: 6,
 
   minTransferAmount: '0.00000546',
   nativeMinTransferAmount: '61',
+
+  customRpcEnabled: true,
 
   accountDeriveInfo,
   networkInfo: {

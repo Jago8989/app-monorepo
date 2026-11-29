@@ -1,3 +1,5 @@
+import { EDeviceType } from '@onekeyfe/hd-shared';
+
 import {
   COINTYPE_LIGHTNING_TESTNET,
   IMPL_LIGHTNING_TESTNET,
@@ -28,6 +30,15 @@ const settings: IVaultSettings = {
 
   addressBookDisabled: true,
 
+  supportedDeviceTypes: [
+    EDeviceType.Classic,
+    EDeviceType.Classic1s,
+    EDeviceType.ClassicPure,
+    EDeviceType.Mini,
+    EDeviceType.Touch,
+    EDeviceType.Pro,
+  ],
+
   defaultFeePresetIndex: 0,
 
   isUtxo: false,
@@ -48,6 +59,7 @@ const settings: IVaultSettings = {
   },
   validationRequired: true,
   hideAmountInputOnFirstEntry: true,
+  hideBlockExplorer: true,
 };
 
 export default Object.freeze(settings);

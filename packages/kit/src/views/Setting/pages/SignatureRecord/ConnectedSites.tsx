@@ -7,16 +7,21 @@ import {
   Image,
   SectionList,
   SizableText,
+  Skeleton,
   Stack,
+  Tabs,
   XStack,
   YStack,
 } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { NetworkAvatar } from '@onekeyhq/kit/src/components/NetworkAvatar';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import utils from '@onekeyhq/shared/src/utils/accountUtils';
 import { formatTime } from '@onekeyhq/shared/src/utils/dateUtils';
 import type { IConnectedSite } from '@onekeyhq/shared/types/signatureRecord';
+
+import { SETTINGS_PAGE_CONTENT_PADDING_X } from '../Tab/settingsSurface';
 
 import { useGetSignatureSections } from './hooks';
 
@@ -29,7 +34,7 @@ const getConnectedSiteTitle = (url: string) => {
 };
 
 const ConnectedSiteItem = ({ item }: { item: IConnectedSite }) => (
-  <Stack px="$5" pb="$3">
+  <Stack px={SETTINGS_PAGE_CONTENT_PADDING_X} pb="$3">
     <YStack
       borderWidth={StyleSheet.hairlineWidth}
       borderRadius="$3"
@@ -45,26 +50,17 @@ const ConnectedSiteItem = ({ item }: { item: IConnectedSite }) => (
         <Image
           borderRadius="$full"
           overflow="hidden"
-          width={40}
-          height={40}
+          size={40}
           mr="$3"
-        >
-          <Image.Source
-            source={{
-              uri: item.logo,
-            }}
-          />
-          <Image.Fallback
-            alignItems="center"
-            justifyContent="center"
-            bg="$gray5"
-            delayMs={1000}
-          >
-            <Icon size={40} name="GlobusOutline" color="$iconSubdued" />
-          </Image.Fallback>
-        </Image>
+          source={{ uri: item.logo }}
+          fallback={
+            <Image.Fallback>
+              <Icon size={40} name="GlobusOutline" color="$iconSubdued" />
+            </Image.Fallback>
+          }
+        />
         <SizableText size="$bodyLgMedium" numberOfLines={1} flexShrink={1}>
-          {`${getConnectedSiteTitle(item.url)}`}
+          {getConnectedSiteTitle(item.url)}
         </SizableText>
       </XStack>
       <YStack p="$3" backgroundColor="$bgSubdued">
@@ -74,8 +70,6 @@ const ConnectedSiteItem = ({ item }: { item: IConnectedSite }) => (
               <NetworkAvatar size={16} networkId={networkId} />
             </Stack>
             <SizableText color="$textSubdued" size="$bodySmMedium">
-              {item.networks[i].name}
-              {' • '}
               {utils.shortenAddress({ address: item.addresses[i] })}
             </SizableText>
           </XStack>
@@ -90,17 +84,30 @@ type ISectionListData = {
   data: IConnectedSite[];
 };
 
-const ListEmptyComponent = () => {
+const ListEmptyComponent = ({ onRetry }: { onRetry?: () => void }) => {
   const intl = useIntl();
   return (
     <Empty
       title={intl.formatMessage({
-        id: ETranslations.settings_no_connected_sites,
+        id: onRetry
+          ? ETranslations.global_an_error_occurred
+          : ETranslations.settings_no_connected_sites,
       })}
       description={intl.formatMessage({
-        id: ETranslations.settings_no_connected_sites_desc,
+        id: onRetry
+          ? ETranslations.global_an_error_occurred_desc
+          : ETranslations.settings_no_connected_sites_desc,
       })}
-      icon="ClockAlertOutline"
+      illustration={onRetry ? undefined : 'DocumentGlobeCenter'}
+      buttonProps={
+        onRetry
+          ? {
+              children: intl.formatMessage({ id: ETranslations.global_retry }),
+              onPress: onRetry,
+              testID: 'signature-connected-sites-retry',
+            }
+          : undefined
+      }
     />
   );
 };
@@ -112,24 +119,45 @@ const keyExtractor = (item: unknown) => {
 };
 
 export const ConnectedSites = () => {
-  const { sections, onEndReached } = useGetSignatureSections(async (params) =>
-    backgroundApiProxy.serviceSignature.getConnectedSites(params),
+  const { sections, isLoading, hasError, onRetry, onEndReached } =
+    useGetSignatureSections(async (params) =>
+      backgroundApiProxy.serviceSignature.getConnectedSites(params),
+    );
+
+  const listEmptyComponent = hasError ? (
+    <ListEmptyComponent onRetry={onRetry} />
+  ) : (
+    ListEmptyComponent
   );
 
   return (
-    <SectionList
+    <Tabs.SectionList
+      windowSize={platformEnv.isNativeAndroid ? 3 : undefined}
+      stickySectionHeadersEnabled={false}
       sections={sections}
-      estimatedItemSize={154}
-      ItemSeparatorComponent={null}
-      SectionSeparatorComponent={null}
+      // estimatedItemSize={154}
+      ItemSeparatorComponent={undefined}
+      SectionSeparatorComponent={undefined}
       renderSectionHeader={({ section }) => (
         <SectionList.SectionHeader
+          px={SETTINGS_PAGE_CONTENT_PADDING_X}
           title={(section as ISectionListData).title}
         />
       )}
       keyExtractor={keyExtractor}
       renderItem={({ item }) => <ConnectedSiteItem item={item} />}
-      ListEmptyComponent={ListEmptyComponent}
+      ListEmptyComponent={
+        isLoading ? (
+          <Skeleton.Group show>
+            <YStack px={SETTINGS_PAGE_CONTENT_PADDING_X} pt="$3" gap="$3">
+              <Skeleton w="100%" h="$24" />
+              <Skeleton w="100%" h="$24" />
+            </YStack>
+          </Skeleton.Group>
+        ) : (
+          listEmptyComponent
+        )
+      }
       onEndReached={onEndReached}
       onEndReachedThreshold={0.3}
     />

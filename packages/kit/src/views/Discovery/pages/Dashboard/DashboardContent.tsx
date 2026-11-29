@@ -1,64 +1,49 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 
+import pRetry from 'p-retry';
+import { View } from 'react-native';
+
 import {
+  Page,
   RefreshControl,
   ScrollView,
   Stack,
-  useMedia,
+  useScrollContentTabBarOffset,
 } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { ReviewControl } from '@onekeyhq/kit/src/components/ReviewControl';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import useListenTabFocusState from '@onekeyhq/kit/src/hooks/useListenTabFocusState';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
 import { useRouteIsFocused as useIsFocused } from '@onekeyhq/kit/src/hooks/useRouteIsFocused';
-import { useBrowserAction } from '@onekeyhq/kit/src/states/jotai/contexts/discovery';
-import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import { EEnterMethod } from '@onekeyhq/shared/src/logger/scopes/discovery/scenes/dapp';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import {
-  EDiscoveryModalRoutes,
-  EModalRoutes,
-  ETabRoutes,
-} from '@onekeyhq/shared/src/routes';
-import { openUrlExternal } from '@onekeyhq/shared/src/utils/openUrlUtils';
+import { ETabRoutes } from '@onekeyhq/shared/src/routes';
+import { travelModeManager } from '@onekeyhq/shared/src/travelMode';
+import { swrKeys } from '@onekeyhq/shared/src/utils/swrCacheUtils';
 
+import { useBannerData } from '../../hooks/useBannerData';
 import { useDisplayHomePageFlag } from '../../hooks/useWebTabs';
+import { DiscoveryTestIDs } from '../../testIDs';
 
 import { DashboardBanner } from './Banner';
-import { BookmarksAndHistoriesSection } from './BookmarksAndHistoriesSection';
-import { SuggestedAndExploreSection } from './SuggestAndExploreSection';
+import { BookmarksSection } from './BookmarksSection';
+import { DiveInContent } from './DiveInContent';
+import { TrendingSection } from './TrendingSection';
+import { Welcome } from './Welcome';
 
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 
 function DashboardContent({
+  isActive = true,
   onScroll,
+  tabId,
 }: {
+  isActive?: boolean;
   onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  tabId?: string;
 }) {
-  const navigation = useAppNavigation();
   const isFocused = useIsFocused();
-  const { displayHomePage } = useDisplayHomePageFlag();
-  const { gtMd } = useMedia();
-  const { handleOpenWebSite } = useBrowserAction().current;
-  const { result: [bookmarksData, historiesData] = [], run: refreshLocalData } =
-    usePromiseResult(
-      async () => {
-        const bookmarks = backgroundApiProxy.serviceDiscovery.getBookmarkData({
-          generateIcon: true,
-          sliceCount: 8,
-        });
-        const histories = backgroundApiProxy.serviceDiscovery.getHistoryData({
-          generateIcon: true,
-          sliceCount: 8,
-        });
-        return Promise.all([bookmarks, histories]);
-      },
-      [],
-      {
-        watchLoading: true,
-      },
-    );
+  const tabBarOffset = useScrollContentTabBarOffset() ?? 0;
+  const isContentActive = isFocused && isActive;
 
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -68,15 +53,27 @@ function DashboardContent({
     run,
   } = usePromiseResult(
     async () => {
-      const homePageResponse =
-        await backgroundApiProxy.serviceDiscovery.fetchDiscoveryHomePageData();
-      setIsRefreshing(false);
-      return homePageResponse;
+      try {
+        return await pRetry(
+          () =>
+            backgroundApiProxy.serviceDiscovery.fetchDiscoveryHomePageData(),
+          {
+            retries: 3,
+          },
+        );
+      } catch (error) {
+        console.error(error);
+        return undefined;
+      } finally {
+        setIsRefreshing(false);
+      }
     },
     [],
     {
       watchLoading: true,
       checkIsFocused: false,
+      revalidateOnReconnect: true,
+      swrKey: swrKeys.discoveryHomePageData(),
     },
   );
 
@@ -85,138 +82,141 @@ function DashboardContent({
     void run();
   }, [run]);
 
+  // Use the useBannerData hook to get processed banner data
+  const { hasActiveBanners } = useBannerData(homePageData?.banners || []);
+  const showBanners =
+    hasActiveBanners &&
+    travelModeManager.getRuntimeEnvironmentSync().profile.kind !==
+      'travel-mode';
+
+  // Add usePromiseResult hooks to get bookmark and trending data
+  const { result: bookmarksData, run: refreshBookmarks } = usePromiseResult(
+    async () => {
+      const bookmarks =
+        await backgroundApiProxy.serviceDiscovery.getBookmarkData({
+          generateIcon: true,
+          sliceCount: 14,
+        });
+
+      return bookmarks;
+    },
+    [],
+    {
+      watchLoading: true,
+      swrKey: swrKeys.discoveryHomeBookmarks(),
+    },
+  );
+
   useListenTabFocusState(ETabRoutes.Discovery, (isFocus) => {
     if (isFocus) {
       // Execute the `usePromiseResult` in the nextTick because the focus state may not have been updated.
       setTimeout(() => {
-        void refreshLocalData();
+        void refreshBookmarks();
       });
     }
   });
 
+  const { displayHomePage } = useDisplayHomePageFlag();
   useEffect(() => {
     if (displayHomePage && platformEnv.isNative) {
-      void refreshLocalData();
+      void refreshBookmarks();
     }
-  }, [displayHomePage, refreshLocalData]);
+  }, [displayHomePage, refreshBookmarks]);
 
-  const onPressMore = useCallback(
-    (isHistoriesView: boolean) => {
-      navigation.pushModal(EModalRoutes.DiscoveryModal, {
-        screen: isHistoriesView
-          ? EDiscoveryModalRoutes.HistoryListModal
-          : EDiscoveryModalRoutes.BookmarkListModal,
-      });
-    },
-    [navigation],
+  // Check if both bookmarks and trending have no data
+  const hasBookmarks = bookmarksData && bookmarksData.length > 0;
+  const hasTrending =
+    homePageData?.trending && homePageData.trending.length > 0;
+  const showDiveInDescription = !hasBookmarks && !hasTrending;
+  const isInitialLoading = Boolean(
+    (isLoading && !homePageData) || bookmarksData === undefined,
   );
 
   const content = useMemo(
     () => (
       <>
-        <DashboardBanner
-          key="Banner"
-          banners={
-            Array.isArray(homePageData?.banners) ? homePageData?.banners : []
+        <Welcome
+          tabId={tabId}
+          banner={
+            showBanners ? (
+              <View
+                style={{ width: '100%', alignItems: 'center' }}
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+              >
+                <DashboardBanner
+                  key="Banner"
+                  banners={homePageData?.banners || []}
+                  isLoading={isInitialLoading}
+                  autoplayEnabled={isContentActive}
+                />
+              </View>
+            ) : null
           }
-          handleOpenWebSite={({ webSite, useSystemBrowser }) => {
-            if (useSystemBrowser && webSite?.url) {
-              openUrlExternal(webSite.url);
-            } else if (webSite?.url) {
-              handleOpenWebSite({
-                switchToMultiTabBrowser: gtMd,
-                webSite,
-                navigation,
-                shouldPopNavigation: false,
-              });
-            }
-            defaultLogger.discovery.dapp.enterDapp({
-              dappDomain: webSite?.url || '',
-              dappName: webSite?.title || '',
-              enterMethod: EEnterMethod.banner,
-            });
-          }}
-          isLoading={isLoading}
+          discoveryData={homePageData}
         />
-        {platformEnv.isExtension || platformEnv.isWeb ? null : (
-          <BookmarksAndHistoriesSection
-            key="BookmarksAndHistoriesSection"
-            bookmarksData={bookmarksData}
-            historiesData={historiesData}
-            onPressMore={onPressMore}
-            handleOpenWebSite={({ webSite }) => {
-              handleOpenWebSite({
-                switchToMultiTabBrowser: gtMd,
-                webSite,
-                navigation,
-                shouldPopNavigation: false,
-              });
-              defaultLogger.discovery.dapp.enterDapp({
-                dappDomain: webSite?.url || '',
-                dappName: webSite?.title || '',
-                enterMethod: EEnterMethod.dashboard,
-              });
-            }}
-          />
-        )}
-        <ReviewControl>
-          <SuggestedAndExploreSection
-            key="SuggestedAndExploreSection"
-            suggestedData={
-              Array.isArray(homePageData?.categories)
-                ? homePageData.categories
-                : []
-            }
-            handleOpenWebSite={({ webSite }) => {
-              handleOpenWebSite({
-                switchToMultiTabBrowser: gtMd,
-                webSite,
-                navigation,
-                shouldPopNavigation: false,
-              });
-              defaultLogger.discovery.dapp.enterDapp({
-                dappDomain: webSite?.url || '',
-                dappName: webSite?.title || '',
-                enterMethod: EEnterMethod.dashboard,
-              });
-            }}
-            isLoading={isLoading}
-          />
-        </ReviewControl>
+
+        <Stack alignItems="center">
+          {!isInitialLoading && showDiveInDescription ? (
+            <DiveInContent onReload={refresh} />
+          ) : (
+            <>
+              {hasBookmarks ? (
+                <Stack px="$pagePadding" width="100%">
+                  <BookmarksSection key="BookmarksSection" />
+                </Stack>
+              ) : null}
+
+              <Stack px="$pagePadding" width="100%" mt="$4">
+                <ReviewControl>
+                  <TrendingSection
+                    data={homePageData?.trending || []}
+                    isLoading={isInitialLoading}
+                  />
+                </ReviewControl>
+              </Stack>
+            </>
+          )}
+        </Stack>
       </>
     ),
     [
-      homePageData?.banners,
-      homePageData?.categories,
-      isLoading,
-      bookmarksData,
-      historiesData,
-      onPressMore,
-      handleOpenWebSite,
-      gtMd,
-      navigation,
+      showBanners,
+      homePageData,
+      isInitialLoading,
+      showDiveInDescription,
+      refresh,
+      hasBookmarks,
+      isContentActive,
+      tabId,
     ],
   );
 
   if (platformEnv.isNative) {
     return (
       <ScrollView
-        onScroll={isFocused ? (onScroll as any) : undefined}
+        testID={DiscoveryTestIDs.dashboardPage}
+        height="100%"
+        onScroll={isContentActive ? (onScroll as any) : undefined}
         scrollEventThrottle={16}
+        // Keep the last row clear of the tab bar floating over the content.
+        contentContainerStyle={{ paddingBottom: tabBarOffset + 16 }}
         refreshControl={
           <RefreshControl refreshing={isRefreshing} onRefresh={refresh} />
         }
       >
+        {/* Deliberately not frozen while inactive: the content is light, and
+            a frozen dashboard is blank whenever a modal sheet, a tab switch
+            or a back swipe reveals it (OK-63713). */}
         {content}
       </ScrollView>
     );
   }
 
   return (
-    <ScrollView>
-      <Stack maxWidth={1280} width="100%" alignSelf="center">
-        {content}
-      </Stack>
+    <ScrollView testID={DiscoveryTestIDs.dashboardPage}>
+      <Page.Container padded={false}>{content}</Page.Container>
     </ScrollView>
   );
 }

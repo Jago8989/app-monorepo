@@ -34,9 +34,8 @@ const Demo = () => {
 
 const RefreshControllerGallery = () => (
   <Layout
-    description=".."
-    suggestions={['...']}
-    boundaryConditions={['...']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="RefreshControl"
     scrollEnabled={false}
     elements={[
       {

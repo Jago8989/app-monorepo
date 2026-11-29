@@ -26,6 +26,10 @@ import { EFirmwareUpdateTipMessages } from '@onekeyhq/shared/types/device';
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
 import { usePrevious } from '../../../hooks/usePrevious';
 
+import {
+  FirmwareUpdatePromptWebUsbDevice,
+  useWebUsbReconnectRequests,
+} from './FirmwareUpdatePromptWebUsbDevice';
 import { FirmwareVersionProgressBar } from './FirmwareVersionProgressBar';
 
 type IProgressType =
@@ -284,6 +288,25 @@ export function FirmwareUpdateProgressBar({
             }),
         },
         {
+          type: [
+            EFirmwareUpdateTipMessages.SelectDeviceInBootloaderForWebDevice,
+          ],
+          progress: () => 11,
+          desc: () =>
+            intl.formatMessage({
+              id: ETranslations.firmware_update_grant_usb_instruction,
+            }),
+        },
+        {
+          type: [EFirmwareUpdateTipMessages.SwitchFirmwareReconnectDevice],
+          progress: () => progressRef.current,
+          progressMax: () => 99,
+          desc: () =>
+            intl.formatMessage({
+              id: ETranslations.firmware_update_switch_firmware_reconnect_device,
+            }),
+        },
+        {
           type: [EFirmwareUpdateTipMessages.GoToBootloaderSuccess],
           progress: () => 12,
           desc: () =>
@@ -408,7 +431,13 @@ export function FirmwareUpdateProgressBar({
   }, [firmwareType, prevFirmwareType, retryInfo]);
 
   useEffect(() => {
-    if (stepInfo?.step === EFirmwareUpdateSteps.updateStart || !firmwareType) {
+    if (
+      (stepInfo?.step === EFirmwareUpdateSteps.updateStart || !firmwareType) &&
+      stepInfo?.step !==
+        EFirmwareUpdateSteps.requestDeviceInBootloaderForWebDevice &&
+      stepInfo?.step !==
+        EFirmwareUpdateSteps.requestDeviceForSwitchFirmwareWebDevice
+    ) {
       setDesc(defaultDesc());
     }
   }, [defaultDesc, firmwareType, stepInfo?.step]);
@@ -476,12 +505,40 @@ export function FirmwareUpdateProgressBar({
     }
   }, [lastFirmwareTipMessage]);
 
+  const previousStepInfo = useWebUsbReconnectRequests();
+
+  const renderGrantUSBAccessButton = useCallback(() => {
+    if (
+      stepInfo?.step ===
+      EFirmwareUpdateSteps.requestDeviceInBootloaderForWebDevice
+    ) {
+      return (
+        <FirmwareUpdatePromptWebUsbDevice
+          previousStepInfo={previousStepInfo.current}
+          requestType="bootloader"
+        />
+      );
+    }
+    if (
+      stepInfo?.step ===
+      EFirmwareUpdateSteps.requestDeviceForSwitchFirmwareWebDevice
+    ) {
+      return (
+        <FirmwareUpdatePromptWebUsbDevice
+          previousStepInfo={previousStepInfo.current}
+          requestType="switchFirmware"
+        />
+      );
+    }
+  }, [stepInfo?.step, previousStepInfo]);
+
   const [showDebugInfo, setShowDebugInfo] = useState(false);
   const debugInfo = useMemo(() => {
     if (process.env.NODE_ENV !== 'production') {
       return (
         <Stack my="$6">
           <Button
+            testID="firmware-update-debug-info-btn"
             size="small"
             onPress={() => {
               setShowDebugInfo((v) => !v);
@@ -523,6 +580,7 @@ export function FirmwareUpdateProgressBar({
         fromVersion={firmwareVersionInfo?.fromVersion}
         toVersion={firmwareVersionInfo?.toVersion}
       />
+      {renderGrantUSBAccessButton()}
       {debugInfo}
     </Stack>
   );

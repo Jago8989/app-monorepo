@@ -20,11 +20,19 @@ import {
 import type { ICosmosProtoMsgsOrWithAminoMsgs } from '@onekeyhq/core/src/chains/cosmos/sdkCosmos/ITxMsgBuilder';
 import type {
   ICosmosStdFee,
+  IDecodedTxExtraCosmos,
   IEncodedTxCosmos,
 } from '@onekeyhq/core/src/chains/cosmos/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
-import type { IEncodedTx, IUnsignedTxPro } from '@onekeyhq/core/src/types';
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
@@ -36,8 +44,16 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
 import type { IFeeInfoUnit } from '@onekeyhq/shared/types/fee';
-import type { IStakeTxCosmosAmino } from '@onekeyhq/shared/types/staking';
+import type { IOnChainHistoryTx } from '@onekeyhq/shared/types/history';
+import type {
+  IInternalDappTxParams,
+  IStakeTxCosmosAmino,
+} from '@onekeyhq/shared/types/staking';
 import {
   EDecodedTxActionType,
   EDecodedTxDirection,
@@ -52,10 +68,13 @@ import { KeyringHardware } from './KeyringHardware';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { ClientCosmos } from './sdkCosmos/ClientCosmos';
+import { SecretNetworkEncryption } from './sdkCosmos/SecretNetworkEncryption';
 
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -172,12 +191,24 @@ export default class VaultCosmos extends VaultBase {
           );
           msgs.protoMsgs.push(...msg.protoMsgs);
           msgs.aminoMsgs.push(...msg.aminoMsgs);
-        } else {
-          const msg = this.txMsgBuilder.makeSendCwTokenMsg(
+        }
+        // else { // else cw20 token
+        //   const msg = this.txMsgBuilder.makeSendCwTokenMsg(
+        //     from,
+        //     address,
+        //     to,
+        //     amountValue,
+        //   );
+        //   msgs.protoMsgs.push(...msg.protoMsgs);
+        //   msgs.aminoMsgs.push(...msg.aminoMsgs);
+        // }
+        else {
+          // native token
+          const msg = this.txMsgBuilder.makeSendNativeMsg(
             from,
-            address,
             to,
             amountValue,
+            address,
           );
           msgs.protoMsgs.push(...msg.protoMsgs);
           msgs.aminoMsgs.push(...msg.aminoMsgs);
@@ -203,7 +234,7 @@ export default class VaultCosmos extends VaultBase {
         withNonce: true,
       });
     if (!accountInfo) {
-      throw new Error('Invalid account');
+      throw new OneKeyLocalError('Invalid account');
     }
     const txBuilder = new TxAminoBuilder();
     const account = await this.getAccount();
@@ -239,20 +270,23 @@ export default class VaultCosmos extends VaultBase {
   ): Promise<IEncodedTx> {
     const { transfersInfo } = params;
     if (!transfersInfo || transfersInfo.length === 0) {
-      throw new Error('transfersInfo is required');
+      throw new OneKeyLocalError('transfersInfo is required');
     }
     transfersInfo.forEach((transferInfo) => {
       if (!transferInfo.to) {
-        throw new Error('Invalid transferInfo.to params');
+        throw new OneKeyLocalError('Invalid transferInfo.to params');
       }
     });
     return this._buildEncodedTxWithFee({ transfersInfo });
   }
 
-  override async buildStakeEncodedTx(
-    params: IStakeTxCosmosAmino,
+  override async buildInternalDappEncodedTx(
+    params: IInternalDappTxParams,
   ): Promise<IEncodedTxCosmos> {
-    return TransactionWrapper.fromAminoSignDoc(params, undefined).toObject();
+    return TransactionWrapper.fromAminoSignDoc({
+      signDoc: params.internalDappTx as IStakeTxCosmosAmino,
+      msg: undefined,
+    }).toObject();
   }
 
   private _getTransactionTypeByMessage(
@@ -272,7 +306,7 @@ export default class VaultCosmos extends VaultBase {
   override async buildDecodedTx(
     params: IBuildDecodedTxParams,
   ): Promise<IDecodedTx> {
-    const { unsignedTx } = params;
+    const { unsignedTx, transferPayload } = params;
     const encodedTx = unsignedTx.encodedTx as IEncodedTxCosmos;
     const network = await this.getNetwork();
     const account = await this.getAccount();
@@ -335,7 +369,7 @@ export default class VaultCosmos extends VaultBase {
             type: EDecodedTxActionType.UNKNOWN,
             direction: EDecodedTxDirection.OTHER,
             unknownAction: {
-              from: '',
+              from: account.address,
               to: '',
             },
           };
@@ -348,11 +382,14 @@ export default class VaultCosmos extends VaultBase {
     const fee = getFee(txWrapper);
     const sequence = getSequence(txWrapper);
 
-    let feePrice = '0.01';
+    let feePrice = '0';
     if (fee?.gas_limit) {
-      feePrice = new BigNumber(fee?.amount[0]?.amount ?? '1')
-        .div(fee?.gas_limit)
-        .toFixed(6);
+      const feeAmount = new BigNumber(fee?.amount[0]?.amount ?? '0');
+      if (feeAmount.isZero()) {
+        feePrice = '0';
+      } else {
+        feePrice = feeAmount.div(fee?.gas_limit).toFixed(6);
+      }
     }
 
     const result: IDecodedTx = {
@@ -376,10 +413,23 @@ export default class VaultCosmos extends VaultBase {
           gasLimit: fee?.gas_limit,
         },
       },
-      extraInfo: null,
+      extraInfo: {
+        memo: transferPayload?.memo,
+      },
       encodedTx,
     };
     return result;
+  }
+
+  override buildOnChainHistoryTxExtraInfo({
+    onChainHistoryTx,
+  }: {
+    onChainHistoryTx: IOnChainHistoryTx;
+  }): Promise<IDecodedTxExtraCosmos | null> {
+    if (!onChainHistoryTx.memo) return Promise.resolve(null);
+    return Promise.resolve({
+      memo: onChainHistoryTx.memo,
+    });
   }
 
   override async buildUnsignedTx(
@@ -395,10 +445,25 @@ export default class VaultCosmos extends VaultBase {
     throw new OneKeyInternalError();
   }
 
+  override async attachFeeInfoToDAppEncodedTx(params: {
+    encodedTx: IEncodedTx;
+    feeInfo: IFeeInfoUnit;
+  }): Promise<IEncodedTx> {
+    const newEncodedTx = params.encodedTx as IEncodedTxCosmos;
+    if (newEncodedTx.signOptions?.preferNoSetFee) {
+      return Promise.resolve('');
+    }
+    return newEncodedTx;
+  }
+
   private async _attachFeeInfoToEncodedTx(params: {
     encodedTx: IEncodedTxCosmos;
     feeInfo: IFeeInfoUnit;
   }): Promise<IEncodedTxCosmos> {
+    if (params.encodedTx.signOptions?.preferNoSetFee) {
+      return params.encodedTx;
+    }
+
     const { gas, common } = params.feeInfo;
     const { gasPrice: price, gasLimit: limit } = gas ?? {};
 
@@ -414,7 +479,7 @@ export default class VaultCosmos extends VaultBase {
       .multipliedBy(gasPriceNum)
       .shiftedBy(common.feeDecimals)
       .integerValue(BigNumber.ROUND_CEIL)
-      .toString();
+      .toFixed();
     const newAmount = [
       {
         denom: common.feeSymbol,
@@ -441,6 +506,13 @@ export default class VaultCosmos extends VaultBase {
   override async updateUnsignedTx(
     params: IUpdateUnsignedTxParams,
   ): Promise<IUnsignedTxPro> {
+    if (
+      (params.unsignedTx?.encodedTx as unknown as IEncodedTxCosmos | undefined)
+        ?.signOptions?.preferNoSetFee
+    ) {
+      return params.unsignedTx;
+    }
+
     if (!params.unsignedTx || !params.feeInfo) {
       throw new OneKeyInternalError('unsignedTx and feeInfo are required');
     }
@@ -552,6 +624,100 @@ export default class VaultCosmos extends VaultBase {
     });
     return {
       encodedTx: bufferUtils.bytesToHex(rawTx) as unknown as IEncodedTx,
+    };
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new ClientCosmos({ url: params.rpcUrl });
+    const start = performance.now();
+    const { height } = await client.fetchBlockHeaderV1beta1();
+    const bestBlockNumber = parseInt(height, 10);
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber,
+    };
+  }
+
+  private _enigmaUtils: SecretNetworkEncryption | null = null;
+
+  async getEnigmaSeed(params: { password: string }): Promise<Uint8Array> {
+    const keyring = this.keyring as {
+      getEnigmaSeed?: (p: { password: string }) => Promise<Uint8Array>;
+    };
+    if (!keyring.getEnigmaSeed) {
+      throw new OneKeyInternalError(
+        'Enigma encryption is not supported for this wallet type',
+      );
+    }
+    return keyring.getEnigmaSeed(params);
+  }
+
+  async getOrCreateEnigmaUtils(params: {
+    password: string;
+  }): Promise<SecretNetworkEncryption> {
+    if (this._enigmaUtils) {
+      return this._enigmaUtils;
+    }
+
+    const seed = await this.getEnigmaSeed(params);
+
+    const fetchConsensusIoPubKey = async (): Promise<Uint8Array> => {
+      const customRpc =
+        await this.backgroundApi.simpleDb.customRpc.getCustomRpcForNetwork(
+          this.networkId,
+        );
+      if (customRpc?.enabled && customRpc.rpc) {
+        // Custom RPC: direct call
+        const client = new ClientCosmos({ url: customRpc.rpc });
+        const result = await client.fetchConsensusIoPubKey();
+        return Uint8Array.from(Buffer.from(result.key, 'base64'));
+      }
+      // Default: OneKey backend proxy
+      const [result] =
+        await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+          key: string;
+        }>({
+          networkId: this.networkId,
+          body: [
+            {
+              route: 'rpc',
+              params: {
+                method: 'GET',
+                url: '/registration/v1beta1/tx-key',
+                params: {},
+              },
+            },
+          ],
+        });
+      return Uint8Array.from(Buffer.from(result.key, 'base64'));
+    };
+
+    this._enigmaUtils = new SecretNetworkEncryption(
+      seed,
+      fetchConsensusIoPubKey,
+    );
+    return this._enigmaUtils;
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    const client = new ClientCosmos({ url: rpcUrl });
+    const txId = await client.broadcastTransaction({ rawTx: signedTx.rawTx });
+    console.log('broadcastTransaction Done:', {
+      txId,
+      rawTx: signedTx.rawTx,
+    });
+
+    if (!txId) throw new OneKeyLocalError('broadcastTransaction failed');
+
+    return {
+      ...signedTx,
+      txid: txId,
     };
   }
 }

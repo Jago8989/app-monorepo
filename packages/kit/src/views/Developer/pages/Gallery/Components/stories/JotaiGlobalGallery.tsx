@@ -158,9 +158,8 @@ function JotaiDemo2() {
 
 const JotaiGlobalGallery = () => (
   <Layout
-    description="jotai"
-    suggestions={['jotai']}
-    boundaryConditions={['jotai']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="JotaiGlobal"
     elements={[
       {
         title: 'DemoAtom',

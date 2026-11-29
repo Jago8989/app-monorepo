@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
 import { BIP32Factory } from 'bip32';
 import {
   address as BitcoinJsAddress,
@@ -6,21 +7,27 @@ import {
   initEccLib,
   payments,
 } from 'bitcoinjs-lib';
-import { toXOnly } from 'bitcoinjs-lib/src/psbt/bip371';
 import bs58check from 'bs58check';
 import { ECPairFactory } from 'ecpair';
 import { cloneDeep, isNil, omit } from 'lodash';
 
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import errorUtils from '@onekeyhq/shared/src/errors/utils/errorUtils';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
+import {
+  isTaprootAddress,
+  isTaprootPath,
+} from '@onekeyhq/shared/src/utils/btcUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import type {
   IAddressValidation,
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
-import type { ISignPsbtParams } from '@onekeyhq/shared/types/ProviderApis/ProviderApiSui.type';
+import type { ISignPsbtOptions } from '@onekeyhq/shared/types/ProviderApis/ProviderApiBtc.type';
 
 import {
   CKDPub,
@@ -30,9 +37,13 @@ import {
 } from '../../../secret';
 import { EAddressEncodings } from '../../../types';
 
+import { toXOnly } from './bip371';
 import { getBtcForkNetwork } from './networks';
 
-import type { IBip32ExtendedKey } from '../../../secret';
+import type {
+  IBip32ExtendedKey,
+  IHdCredentialDecryptCacheParams,
+} from '../../../secret';
 import type {
   ICoreApiSignAccount,
   ICurveName,
@@ -75,7 +86,7 @@ export function getBitcoinECPair() {
   return ECPair;
 }
 
-function tapTweakHash(pubKey: Buffer, h: Buffer | undefined): Buffer {
+function tapTweakHash(pubKey: Uint8Array, h: Buffer | undefined): Uint8Array {
   return crypto.taggedHash(
     'TapTweak',
     Buffer.concat(h ? [pubKey, h] : [pubKey]),
@@ -94,30 +105,30 @@ export function tweakSigner(
   // new Uint8Array(privKey.buffer) return 8192 length on NODE.js 20
   let privateKey: Uint8Array | null = new Uint8Array(privKey);
   if (!privateKey) {
-    throw new Error('Private key is required for tweaking signer!');
+    throw new OneKeyLocalError('Private key is required for tweaking signer!');
   }
   if (publicKey[0] === 3) {
     privateKey = ecc.privateNegate(privateKey);
   }
 
   if (!privateKey) {
-    throw new Error('Private key is required for tweaking signer!');
+    throw new OneKeyLocalError('Private key is required for tweaking signer!');
   }
 
-  const tweakedPrivateKey = ecc.privateAdd(
-    privateKey,
-    tapTweakHash(toXOnly(publicKey), opts.tweakHash),
-  );
-  if (!tweakedPrivateKey) {
-    throw new Error('Invalid tweaked private key!');
+  if (opts.needTweak) {
+    const tweakedPrivateKey = ecc.privateAdd(
+      privateKey,
+      tapTweakHash(toXOnly(publicKey), opts.tweakHash),
+    );
+    if (!tweakedPrivateKey) {
+      throw new OneKeyLocalError('Invalid tweaked private key!');
+    }
+    privateKey = tweakedPrivateKey;
   }
 
-  return getBitcoinECPair().fromPrivateKey(
-    Buffer.from(opts.needTweak ? tweakedPrivateKey : privateKey),
-    {
-      network: opts.network,
-    },
-  );
+  return getBitcoinECPair().fromPrivateKey(Buffer.from(privateKey), {
+    network: opts.network,
+  });
 }
 
 const TX_OP_RETURN_SIZE_LIMIT = 80;
@@ -127,26 +138,19 @@ export const loadOPReturn = (
   opReturnSizeLimit: number = TX_OP_RETURN_SIZE_LIMIT,
 ) => {
   if (opReturn.length > opReturnSizeLimit) {
-    throw new Error('OP_RETURN data is too large.');
+    throw new OneKeyLocalError('OP_RETURN data is too large.');
   }
   const buffer = Buffer.from(opReturn);
   return buffer.slice(0, opReturnSizeLimit);
 };
 
-export const isTaprootPath = (pathPrefix: string) =>
-  pathPrefix.startsWith(`m/86'/`);
-export const isNativeSegwitPath = (pathPrefix: string) =>
-  pathPrefix.startsWith(`m/84'/`);
-
-// eslint-disable-next-line spellcheck/spell-checker
-// Taproot addresses start with 'bc1p' on mainnet
-// eslint-disable-next-line spellcheck/spell-checker
-// Taproot addresses start with 'tb1p' on testnet
-export const isTaprootAddress = (address: string): boolean =>
-  address.startsWith('bc1p') || address.startsWith('tb1p');
-
-export const isNativeSegwitAddress = (address: string): boolean =>
-  address.startsWith('bc1q') || address.startsWith('tb1q');
+// Re-export from shared for backward compatibility
+export {
+  isTaprootPath,
+  isNativeSegwitPath,
+  isTaprootAddress,
+  isNativeSegwitAddress,
+} from '@onekeyhq/shared/src/utils/btcUtils';
 
 export function scriptPkToAddress(
   scriptPk: string | Buffer,
@@ -174,7 +178,7 @@ export function getInputsToSignFromPsbt({
   account: ICoreApiSignAccount;
   psbt: Psbt;
   psbtNetwork: networks.Network;
-  isBtcWalletProvider: ISignPsbtParams['options']['isBtcWalletProvider'];
+  isBtcWalletProvider: ISignPsbtOptions['isBtcWalletProvider'];
 }) {
   const inputsToSign: ITxInputToSign[] = [];
   psbt.data.inputs.forEach((v, index) => {
@@ -182,12 +186,12 @@ export function getInputsToSignFromPsbt({
     let value = 0;
     if (v.witnessUtxo) {
       script = v.witnessUtxo.script;
-      value = v.witnessUtxo.value;
+      value = Number(v.witnessUtxo.value);
     } else if (v.nonWitnessUtxo) {
       const tx = Transaction.fromBuffer(v.nonWitnessUtxo);
       const output = tx.outs[psbt.txInputs[index].index];
       script = output.script;
-      value = output.value;
+      value = Number(output.value);
     }
     const isSigned = v.finalScriptSig || v.finalScriptWitness;
 
@@ -223,6 +227,42 @@ export function getInputsToSignFromPsbt({
     }
   });
   return inputsToSign;
+}
+
+export function findBtcSighashNoneInput({
+  psbt,
+  inputsToSign,
+}: {
+  psbt: Psbt;
+  inputsToSign: readonly Pick<ITxInputToSign, 'index'>[];
+}) {
+  return inputsToSign.find((input) => {
+    const sighashType = psbt.data.inputs[input.index]?.sighashType;
+    if (typeof sighashType !== 'number') {
+      return false;
+    }
+
+    // Mask off ANYONECANPAY so NONE and NONE|ANYONECANPAY are both rejected.
+    const outputType = sighashType & Transaction.SIGHASH_OUTPUT_MASK;
+    return outputType === Transaction.SIGHASH_NONE;
+  });
+}
+
+// UniSat-compatible `signPsbts` passes `options` as an array (one entry per
+// psbt); OneKey/legacy callers pass a single shared options object. Return the
+// options that apply to the psbt at `index` for both shapes. Dropping the
+// per-psbt entry (e.g. by reusing the whole array as a single object) loses
+// `toSignInputs` / `isBtcWalletProvider` / `autoFinalized`, which makes
+// `getInputsToSignFromPsbt` skip script-path inputs whose address differs from
+// the account (e.g. Babylon staking) and yields an empty `inputsToSign`.
+export function getSignPsbtOptionsForPsbtIndex({
+  options,
+  index,
+}: {
+  options: ISignPsbtOptions | ISignPsbtOptions[] | undefined;
+  index: number;
+}): ISignPsbtOptions | undefined {
+  return Array.isArray(options) ? options[index] : options;
 }
 
 export function isBRC20Token(tokenAddress?: string) {
@@ -322,6 +362,7 @@ export function validateBtcAddress({
   } catch (e) {
     errorUtils.autoPrintErrorIgnore(e);
     try {
+      // oxlint-disable-next-line @cspell/spellchecker
       const decoded = BitcoinJsAddress.fromBech32(address);
       if (
         decoded.version === 0x00 &&
@@ -394,7 +435,9 @@ export function getBtcXpubFromXprvt({
   const xprvVersionBytesNum = parseInt(xprv.slice(0, 4).toString('hex'), 16);
 
   if (isNil(xprvVersionBytesNum) || Number.isNaN(xprvVersionBytesNum)) {
-    throw new Error('Invalid X Private Key: xprvVersionBytesNum not found');
+    throw new OneKeyLocalError(
+      'Invalid X Private Key: xprvVersionBytesNum not found',
+    );
   }
   const versionByteOptions = [
     // ...Object.values(network.segwitVersionBytes || {}),
@@ -507,7 +550,8 @@ export async function buildBtcXpubSegwitAsync({
     hdCredential: string;
     password: string;
     path: string;
-  };
+    rootFingerprintHex?: string;
+  } & IHdCredentialDecryptCacheParams;
 }) {
   let xpubSegwit = xpub;
   if (encoding === EAddressEncodings.P2TR) {
@@ -517,12 +561,26 @@ export async function buildBtcXpubSegwitAsync({
     // https://github.com/bitcoin/bitcoin/blob/master/doc/descriptors.md
     // https://github.com/trezor/blockbook/blob/master/docs/api.md#get-xpub
     if (hdAccountPayload) {
-      const { curveName, hdCredential, password, path } = hdAccountPayload;
-      const rootFingerprint = await generateRootFingerprintHexAsync({
+      const {
         curveName,
         hdCredential,
         password,
-      });
+        path,
+        hdCredentialCacheScopeId,
+        kdfBackend,
+        enablePbkdf2Cache,
+        rootFingerprintHex,
+      } = hdAccountPayload;
+      const rootFingerprint =
+        rootFingerprintHex ??
+        (await generateRootFingerprintHexAsync({
+          curveName,
+          hdCredential,
+          password,
+          hdCredentialCacheScopeId,
+          kdfBackend,
+          enablePbkdf2Cache,
+        }));
       const fingerprint = Number(
         Buffer.from(rootFingerprint, 'hex').readUInt32BE(0) || 0,
       )
@@ -549,7 +607,7 @@ export function getBip32FromBase58({
   //   network = getBtcForkNetwork('tbtc');
   // }
   // if (!network) {
-  //   throw new Error(`network not support: ${impl}`);
+  //   throw new OneKeyLocalError(`network not support: ${impl}`);
   // }
 
   // const accountNameInfoMap = getAccountNameInfoByImpl(IMPL_BTC);
@@ -615,7 +673,7 @@ export function pubkeyToPayment({
       break;
 
     default:
-      throw new Error(`Invalid encoding: ${encoding as string}`);
+      throw new OneKeyLocalError(`Invalid encoding: ${encoding as string}`);
   }
 
   return payment;
@@ -653,7 +711,7 @@ export async function getAddressFromXpub({
       xpub,
     });
     if (supportEncodings.length > 1) {
-      throw new Error(
+      throw new OneKeyLocalError(
         'getAddressFromXpub ERROR: supportEncodings length > 1, you should specify addressEncoding by params',
       );
     }
@@ -691,7 +749,7 @@ export async function getAddressFromXpub({
       const index = part.endsWith("'")
         ? parseInt(part.slice(0, -1), 10) + 2 ** 31
         : parseInt(part, 10);
-      extendedKey = CKDPub(curve, extendedKey, index);
+      extendedKey = await CKDPub(curve, extendedKey, index);
       cache.set(relPath, extendedKey);
     }
 
@@ -745,7 +803,7 @@ export function convertBtcScriptTypeForHardware(sdkScriptType: string) {
   const val = map[sdkScriptType];
 
   if (isNil(val)) {
-    throw new Error(`${sdkScriptType} not found in map`);
+    throw new OneKeyLocalError(`${sdkScriptType} not found in map`);
   }
   return val;
 }
@@ -769,7 +827,7 @@ export function getBtcForkVersionBytesByAddressEncoding({
   }
 
   if (!versionBytes) {
-    throw new Error(
+    throw new OneKeyLocalError(
       `getBtcForkVersionBytesByAddressEncoding ERROR: Invalid addressEncoding ${addressEncoding}`,
     );
   }
@@ -795,14 +853,18 @@ export function convertBtcForkXpub({
   addressEncoding: EAddressEncodings | undefined;
 }) {
   if (!addressEncoding) {
-    throw new Error('convertBtcForkXpub ERROR: Invalid addressEncoding');
+    throw new OneKeyLocalError(
+      'convertBtcForkXpub ERROR: Invalid addressEncoding',
+    );
   }
   const versionBytes = getBtcForkVersionBytesByAddressEncoding({
     addressEncoding,
     btcForkNetwork,
   });
   if (!versionBytes || isNil(versionBytes.public)) {
-    throw new Error('convertBtcForkXpub ERROR: Invalid versionBytes');
+    throw new OneKeyLocalError(
+      'convertBtcForkXpub ERROR: Invalid versionBytes',
+    );
   }
 
   // eslint-disable-next-line no-param-reassign
@@ -815,4 +877,32 @@ export function convertBtcForkXpub({
       data.slice(4),
     ]),
   );
+}
+
+export async function convertLtcXpub({
+  purpose,
+  xpub,
+}: {
+  purpose: string;
+  xpub: string;
+}) {
+  let magic: number | undefined;
+  if (purpose === "44'" || purpose === "48'") {
+    magic = 0x01_9d_a4_62;
+  } else if (purpose === "49'") {
+    magic = 0x01_b2_6e_f6;
+  } else if (purpose === "84'") {
+    magic = 0x04_b2_47_46;
+  }
+
+  if (magic) {
+    const decodedXpub = bs58check.decode(xpub);
+    const newXpubBuffer = Buffer.from(decodedXpub);
+    newXpubBuffer.writeUInt32BE(magic, 0);
+    const newXpub = bs58check.encode(newXpubBuffer);
+
+    return newXpub;
+  }
+
+  return undefined;
 }

@@ -2,6 +2,7 @@ import type { CoreChainScopeBase } from '@onekeyhq/core/src/base/CoreChainScopeB
 import { getCoreChainApiScopeByImpl } from '@onekeyhq/core/src/instance/coreChainApi';
 import { DB_MAIN_CONTEXT_ID } from '@onekeyhq/shared/src/consts/dbConsts';
 import { COINTYPE_ETH } from '@onekeyhq/shared/src/engine/engineConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { ensureRunOnBackground } from '@onekeyhq/shared/src/utils/assertUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
 
@@ -34,7 +35,7 @@ export class V4MigrationManagerBase {
     const impl = networkUtils.getNetworkImpl({ networkId });
     const coreApi = getCoreChainApiScopeByImpl({ impl });
     if (!coreApi) {
-      throw new Error(`No coreApi found for networkId ${networkId}`);
+      throw new OneKeyLocalError(`No coreApi found for networkId ${networkId}`);
     }
     return coreApi;
   }
@@ -45,7 +46,7 @@ export class V4MigrationManagerBase {
       ids: v4wallet.accounts,
     });
     const v4accounts: IV4DBAccount[] = r?.records || [];
-    const result = v4accounts.filter(Boolean).sort((a, b) => {
+    const result = v4accounts.filter(Boolean).toSorted((a, b) => {
       if (a.coinType === COINTYPE_ETH && b.coinType === COINTYPE_ETH) {
         // BIP44 first, Ledger live second
         if (a?.id?.endsWith?.('--LedgerLive')) {

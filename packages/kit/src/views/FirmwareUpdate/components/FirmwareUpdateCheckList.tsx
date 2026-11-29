@@ -1,21 +1,16 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
 import { Checkbox, Dialog, Stack } from '@onekeyhq/components';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import {
-  EFirmwareUpdateSteps,
-  useFirmwareUpdateStepInfoAtom,
-  useFirmwareUpdateWorkflowRunningAtom,
-} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
-import { toPlainErrorObject } from '@onekeyhq/shared/src/errors/utils/errorUtils';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import { EModalFirmwareUpdateRoutes } from '@onekeyhq/shared/src/routes';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import type { ICheckAllFirmwareReleaseResult } from '@onekeyhq/shared/types/device';
 
-import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
+import { isBluetoothFirmwareUpdateTransport } from '../firmwareUpdateTransportUtils';
+import { useStartFirmwareUpdateWorkflow } from '../hooks/useStartFirmwareUpdateWorkflow';
+import { FirmwareUpdateTestIDs } from '../testIDs';
 
 export function FirmwareUpdateCheckList({
   result,
@@ -23,79 +18,83 @@ export function FirmwareUpdateCheckList({
   result: ICheckAllFirmwareReleaseResult | undefined;
 }) {
   const intl = useIntl();
-  const navigation = useAppNavigation();
-  const [, setStepInfo] = useFirmwareUpdateStepInfoAtom();
-  const [, setWorkflowIsRunning] = useFirmwareUpdateWorkflowRunningAtom();
-  const [checkValueList, setCheckValueList] = useState([
-    {
-      label: intl.formatMessage({
-        id: ETranslations.update_i_have_backed_up_my_recovery_phrase,
-      }),
-      emoji: '✅',
-      value: false,
+  const { start: startWorkflow } = useStartFirmwareUpdateWorkflow();
+  const isMountedRef = useRef(true);
+  const isBluetoothTransport = isBluetoothFirmwareUpdateTransport({
+    isNative: platformEnv.isNative,
+  });
+
+  useEffect(
+    () => () => {
+      isMountedRef.current = false;
     },
-    {
-      label: intl.formatMessage({
-        id: platformEnv.isNative
-          ? ETranslations.update_device_connected_via_bluetooth
-          : ETranslations.update_device_connected_via_usb,
-      }),
-      emoji: '📲',
-      value: false,
-    },
-    {
-      label: intl.formatMessage({
-        id: ETranslations.update_device_fully_charged,
-      }),
-      emoji: '🔋',
-      value: false,
-    },
-    ...(platformEnv.isNative
-      ? []
-      : [
-          {
-            label: intl.formatMessage({
-              id: ETranslations.update_only_one_device_connected,
-            }),
-            emoji: '📱',
-            value: false,
-          },
-          {
-            label: intl.formatMessage({
-              id: ETranslations.update_all_other_apps_closed,
-            }),
-            emoji: '🆗',
-            value: false,
-          },
-        ]),
-  ]);
-  const onCheckChanged = useCallback(
-    (checkValue: { value: boolean }) => {
-      checkValue.value = !checkValue.value;
-      setCheckValueList([...checkValueList]);
-    },
-    [checkValueList],
+    [],
   );
+
+  const checkItems = useMemo(
+    () => [
+      {
+        id: 'backup',
+        label: intl.formatMessage({
+          id: ETranslations.update_i_have_backed_up_my_recovery_phrase,
+        }),
+        emoji: '✅',
+      },
+      {
+        id: 'connection',
+        label: intl.formatMessage({
+          id: isBluetoothTransport
+            ? ETranslations.update_device_connected_via_bluetooth
+            : ETranslations.update_device_connected_via_usb,
+        }),
+        emoji: isBluetoothTransport ? '📲' : '🔌',
+      },
+      ...(isBluetoothTransport
+        ? []
+        : [
+            {
+              id: 'single-device',
+              label: intl.formatMessage({
+                id: ETranslations.update_only_one_device_connected,
+              }),
+              emoji: '📱',
+            },
+            {
+              id: 'apps-closed',
+              label: intl.formatMessage({
+                id: ETranslations.update_all_other_apps_closed,
+              }),
+              emoji: '🆗',
+            },
+          ]),
+    ],
+    [intl, isBluetoothTransport],
+  );
+  const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
+  const onCheckChanged = useCallback((id: string) => {
+    if (!isMountedRef.current) return;
+    setCheckedMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
   const isAllChecked = useMemo(
-    () => checkValueList.every((x) => x.value),
-    [checkValueList],
+    () => checkItems.every((item) => checkedMap[item.id]),
+    [checkItems, checkedMap],
   );
 
   return (
     <Stack>
-      <Stack gap="$3" mr="$3">
-        {checkValueList.map((checkValue) => (
-          <Checkbox
-            key={checkValue.label}
-            value={checkValue.value}
-            label={
-              checkValue.value
-                ? `${checkValue.label} ${checkValue.emoji}`
-                : checkValue.label
-            }
-            onChange={() => onCheckChanged(checkValue)}
-          />
-        ))}
+      <Stack>
+        {checkItems.map((item) => {
+          const checked = !!checkedMap[item.id];
+          return (
+            <Checkbox
+              key={item.id}
+              value={checked}
+              testID={FirmwareUpdateTestIDs.checklistCheckbox}
+              label={checked ? `${item.label} ${item.emoji}` : item.label}
+              onChange={() => onCheckChanged(item.id)}
+            />
+          );
+        })}
       </Stack>
       <Dialog.Footer
         confirmButtonProps={{
@@ -104,45 +103,20 @@ export function FirmwareUpdateCheckList({
         onConfirm={
           result
             ? async (dialog) => {
-                try {
-                  await dialog.close();
-                  setStepInfo({
-                    step: EFirmwareUpdateSteps.updateStart,
-                    payload: {
-                      startAtTime: Date.now(),
-                    },
-                  });
-                  navigation.navigate(EModalFirmwareUpdateRoutes.Install, {
-                    result,
-                  });
-                  setWorkflowIsRunning(true);
-                  await backgroundApiProxy.serviceFirmwareUpdate.startUpdateWorkflow(
-                    {
-                      backuped: true,
-                      usbConnected: true,
-                      releaseResult: result,
-                    },
-                  );
-                  setStepInfo({
-                    step: EFirmwareUpdateSteps.updateDone,
-                    payload: undefined,
-                  });
-                } catch (error) {
-                  setStepInfo({
-                    step: EFirmwareUpdateSteps.error,
-                    payload: {
-                      error: toPlainErrorObject(error as any),
-                    },
-                  });
-                } finally {
-                  setWorkflowIsRunning(false);
-                }
+                await dialog.close();
+
+                // Wait for React Native Fabric to complete view cleanup
+                // This prevents RetryableMountingLayerException during rapid navigation
+                await timerUtils.wait(150);
+
+                await startWorkflow({ result, navigateToInstallPage: true });
               }
             : undefined
         }
         onConfirmText={intl.formatMessage({
           id: ETranslations.global_continue,
         })}
+        showCancelButton={false}
       />
     </Stack>
   );

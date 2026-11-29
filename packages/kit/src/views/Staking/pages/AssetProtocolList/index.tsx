@@ -8,6 +8,7 @@ import {
   Dialog,
   IconButton,
   ListView,
+  NumberSizeableText,
   Page,
   SizableText,
   Skeleton,
@@ -25,8 +26,13 @@ import { useRouteIsFocused as useIsFocused } from '@onekeyhq/kit/src/hooks/useRo
 import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import type { IModalStakingParamList } from '@onekeyhq/shared/src/routes';
-import { EModalStakingRoutes } from '@onekeyhq/shared/src/routes';
+import type {
+  EModalStakingRoutes,
+  IModalStakingParamList,
+} from '@onekeyhq/shared/src/routes';
+import { ETabEarnRoutes } from '@onekeyhq/shared/src/routes';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
+import { getEarnProviderDisplayName } from '@onekeyhq/shared/types/earn/earnProvider.constants';
 import type { IStakeProtocolListItem } from '@onekeyhq/shared/types/staking';
 
 import {
@@ -34,22 +40,9 @@ import {
   isErrorState,
   isLoadingState,
 } from '../../components/PageFrame';
-import { capitalizeString } from '../../utils/utils';
+import { StakingTestIDs } from '../../testIDs';
 
 import { AssetProtocolContent } from './AssetProtocolIntro';
-
-function formatNumber(num: number): string {
-  if (num >= 1_000_000_000) {
-    return `${(num / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
-  }
-  if (num >= 1_000_000) {
-    return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  }
-  if (num >= 1000) {
-    return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}K`;
-  }
-  return num.toFixed(2);
-}
 
 function StakeTypeBadge({
   stakeType,
@@ -88,11 +81,11 @@ function StakeTypeBadge({
     </Stack>
   );
 }
-const AssetProtocolIntroButton = ({
+function AssetProtocolIntroButton({
   providerTypes,
 }: {
   providerTypes?: IStakeProtocolListItem['provider']['type'][];
-}) => {
+}) {
   const intl = useIntl();
   const onPress = useCallback(() => {
     Dialog.show({
@@ -109,54 +102,76 @@ const AssetProtocolIntroButton = ({
       // size="small"
       variant="tertiary"
       onPress={onPress}
+      testID={StakingTestIDs.protocolListInfoBtn}
     />
   ) : null;
-};
+}
 
-const ProviderTypeBadge = ({
+function ProviderTypeBadge({
   type,
 }: {
   type?: IStakeProtocolListItem['provider']['type'];
-}) => {
+}) {
   const intl = useIntl();
   if (!type) {
     return null;
   }
-  const stakeType = type === 'native' ? 'locked' : 'liquid';
-  const label =
-    type === 'native'
-      ? intl.formatMessage({ id: ETranslations.earn_native_staking })
-      : intl.formatMessage({ id: ETranslations.earn_liquid_staking });
-  return <StakeTypeBadge stakeType={stakeType} label={label} />;
-};
 
-const AssetProtocolListContent = ({
+  const getStakeType = () => {
+    switch (type) {
+      case 'native':
+        return 'locked';
+      case 'lending':
+        return 'lending';
+      default:
+        return 'liquid';
+    }
+  };
+
+  const getLabelText = () => {
+    switch (type) {
+      case 'native':
+        return intl.formatMessage({ id: ETranslations.earn_native_staking });
+      case 'lending':
+        return intl.formatMessage({ id: ETranslations.earn_lending });
+      default:
+        return intl.formatMessage({ id: ETranslations.earn_liquid_staking });
+    }
+  };
+
+  return <StakeTypeBadge stakeType={getStakeType()} label={getLabelText()} />;
+}
+
+function AssetProtocolListContent({
   items,
 }: {
   items: IStakeProtocolListItem[];
-}) => {
+}) {
   const appRoute = useAppRoute<
     IModalStakingParamList,
     EModalStakingRoutes.AssetProtocolList
   >();
   const intl = useIntl();
-  const { accountId, indexedAccountId, symbol } = appRoute.params;
+  const { symbol } = appRoute.params;
   const appNavigation = useAppNavigation();
   const onPress = useCallback(
-    ({ item }: { item: IStakeProtocolListItem }) => {
+    async ({ item }: { item: IStakeProtocolListItem }) => {
       defaultLogger.staking.page.selectProvider({
         network: item.network.networkId,
         stakeProvider: item.provider.name,
       });
-      appNavigation.navigate(EModalStakingRoutes.ProtocolDetails, {
-        accountId,
+      appNavigation.push(ETabEarnRoutes.EarnProtocolDetails, {
         networkId: item.network.networkId,
-        indexedAccountId,
-        symbol: symbol.toUpperCase(),
+        symbol,
         provider: item.provider.name,
+        vault: earnUtils.shouldSendEarnProtocolVault({
+          providerName: item.provider.name,
+        })
+          ? item.provider.vault
+          : undefined,
       });
     },
-    [appNavigation, accountId, indexedAccountId, symbol],
+    [appNavigation, symbol],
   );
   const [
     {
@@ -166,10 +181,15 @@ const AssetProtocolListContent = ({
 
   return (
     <ListView
+      testID={StakingTestIDs.protocolList}
       estimatedItemSize={60}
       data={items}
       renderItem={({ item }: { item: IStakeProtocolListItem }) => (
-        <ListItem userSelect="none" onPress={() => onPress?.({ item })}>
+        <ListItem
+          userSelect="none"
+          onPress={() => onPress?.({ item })}
+          testID={StakingTestIDs.protocolListItem}
+        >
           <Token
             size="lg"
             borderRadius="$2"
@@ -181,24 +201,31 @@ const AssetProtocolListContent = ({
             primary={
               <XStack gap="$1.5" ai="center">
                 <SizableText>
-                  {capitalizeString(item.provider.name)}
+                  {getEarnProviderDisplayName(item.provider.name)}
                 </SizableText>
                 <ProviderTypeBadge type={item.provider.type} />
               </XStack>
             }
-            secondary={`TVL ${currencySymbol}${formatNumber(
-              Number(item.provider.totalFiatValue),
-            )}`}
-            secondaryTextProps={{
-              color: '$textSubdued',
-              size: '$bodyMd',
-            }}
+            secondary={
+              <NumberSizeableText
+                userSelect="none"
+                color="$textSubdued"
+                size="$bodyMd"
+                formatterOptions={{ currency: currencySymbol }}
+                formatter="marketCap"
+              >
+                {item.provider.totalFiatValue}
+              </NumberSizeableText>
+            }
           />
           <ListItem.Text
             align="right"
+            testID={StakingTestIDs.protocolListApr}
             primary={
-              Number(item.provider.apr) > 0
-                ? `${BigNumber(item.provider.apr ?? 0).toFixed(2)}% APR`
+              Number(item.provider.aprWithoutFee) > 0
+                ? `${BigNumber(item.provider.aprWithoutFee ?? 0).toFixed(2)}% ${
+                    item.provider.rewardUnit
+                  }`
                 : null
             }
             secondary={
@@ -217,27 +244,29 @@ const AssetProtocolListContent = ({
       )}
     />
   );
-};
+}
 
-const LoadingSkeleton = () => (
-  <Stack>
-    {Array.from({ length: 3 }).map((_, index) => (
-      <ListItem key={index}>
-        <Skeleton w="$10" h="$10" borderRadius="$2" />
-        <YStack>
-          <YStack py="$1">
-            <Skeleton h="$4" w={120} borderRadius="$2" />
+function LoadingSkeleton() {
+  return (
+    <Stack>
+      {Array.from({ length: 3 }).map((_, index) => (
+        <ListItem key={index}>
+          <Skeleton w="$10" h="$10" borderRadius="$2" />
+          <YStack>
+            <YStack py="$1">
+              <Skeleton h="$4" w={120} borderRadius="$2" />
+            </YStack>
+            <YStack py="$1">
+              <Skeleton h="$3" w={80} borderRadius="$2" />
+            </YStack>
           </YStack>
-          <YStack py="$1">
-            <Skeleton h="$3" w={80} borderRadius="$2" />
-          </YStack>
-        </YStack>
-      </ListItem>
-    ))}
-  </Stack>
-);
+        </ListItem>
+      ))}
+    </Stack>
+  );
+}
 
-const AssetProtocolList = () => {
+function AssetProtocolList() {
   const appRoute = useAppRoute<
     IModalStakingParamList,
     EModalStakingRoutes.AssetProtocolList
@@ -251,7 +280,8 @@ const AssetProtocolList = () => {
         accountId,
         indexedAccountId,
         networkId,
-        filter,
+        filterNetworkId: filter ? networkId : undefined,
+        includeWithdrawOnly: true,
       }),
     [filter, symbol, networkId, accountId, indexedAccountId],
     { watchLoading: true },
@@ -303,6 +333,6 @@ const AssetProtocolList = () => {
       </Page.Body>
     </Page>
   );
-};
+}
 
 export default AssetProtocolList;

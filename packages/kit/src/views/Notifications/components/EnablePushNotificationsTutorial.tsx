@@ -73,7 +73,12 @@ function PlatformNotification({
             OneKey
           </SizableText>
         </Stack>
-        <Switch value size="small" bg="$bgInfoStrong" />
+        <Switch
+          value
+          size="small"
+          bg="$bgInfoStrong"
+          testID="notifications-intl-switch"
+        />
       </XStack>
       <SizableText size="$bodySm" color="$textInfo" textAlign="center">
         {intl.formatMessage({
@@ -126,8 +131,8 @@ function EnablePushNotificationsTutorial() {
     return (
       <SharedWrapper bg="$bgSubdued" outlineColor="$neutral3">
         <XStack alignItems="center" p="$2" gap="$3">
-          <NotificationsHelpCenterInstruction />
-          <NotificationsTestButton size="small" />
+          <NotificationsHelpCenterInstruction showDescription />
+          <NotificationsTestButton size="small" flexShrink={0} />
         </XStack>
       </SharedWrapper>
     );

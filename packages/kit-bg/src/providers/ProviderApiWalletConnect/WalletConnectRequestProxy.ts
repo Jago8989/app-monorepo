@@ -1,9 +1,12 @@
+import uriUtils from '@onekeyhq/shared/src/utils/uriUtils';
+
 import type ProviderApiWalletConnect from './ProviderApiWalletConnect';
 import type { IInjectedProviderNames } from '@onekeyfe/cross-inpage-provider-types';
-import type { Web3WalletTypes } from '@walletconnect/web3wallet';
+import type { WalletKitTypes } from '@reown/walletkit';
 
 export type IWalletConnectRequestOptions = {
-  sessionRequest?: Web3WalletTypes.SessionRequest;
+  sessionRequest?: WalletKitTypes.SessionRequest;
+  wcChain?: string;
 };
 
 export abstract class WalletConnectRequestProxy {
@@ -32,7 +35,23 @@ export abstract class WalletConnectRequestProxy {
     const resp = await this.client.backgroundApi.handleProviderMethods<T>({
       scope: this.providerName,
       origin: this.client.getDAppOrigin(options),
-      data,
+      data: {
+        ...data,
+        wcChainName: options.wcChain,
+        walletConnectTopic: options.sessionRequest?.topic,
+        walletConnectDisplayOrigin:
+          uriUtils.safeGetWalletConnectVerifiedOrigin({
+            verifyContext: options.sessionRequest?.verifyContext,
+            claimedOrigin:
+              this.client.web3Wallet?.getActiveSessions()?.[
+                options.sessionRequest?.topic ?? ''
+              ]?.peer.metadata.url,
+          }) ?? '',
+        // Forward Reown's identity attestation through the data envelope.
+        // ServiceDApp.openModal hoists this back onto $sourceInfo so the
+        // modal can call useRiskDetection({ walletConnectVerifyContext }).
+        walletConnectVerifyContext: options.sessionRequest?.verifyContext,
+      },
       isWalletConnectRequest: true,
     });
     return Promise.resolve(resp.result as T);

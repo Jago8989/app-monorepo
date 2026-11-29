@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 import { StyleSheet } from 'react-native';
@@ -29,7 +29,7 @@ export function OpenInAppButton({
   buildFullUrl: () => Promise<string>;
 }) {
   const intl = useIntl();
-  const { result: deepLinkUrl } = usePromiseResult(async () => {
+  usePromiseResult(async () => {
     if (platformEnv.isWeb || platformEnv.isExtension) {
       const url = buildDeepLinkUrl();
       if (await openUrlUtils.linkingCanOpenURL(url)) {
@@ -38,19 +38,6 @@ export function OpenInAppButton({
     }
     return '';
   }, [buildDeepLinkUrl]);
-
-  const openByAppButtonLabel = useMemo<string | undefined>(() => {
-    if (!platformEnv.isWebMobile) {
-      return 'Open by OneKey Desktop';
-    }
-    if (platformEnv.isWebMobileAndroid) {
-      return 'Open by OneKey Android';
-    }
-
-    if (platformEnv.isWebMobileIOS) {
-      return 'Open by OneKey iOS';
-    }
-  }, []);
 
   const handlePress = useCallback(async () => {
     const text: string = await buildFullUrl();
@@ -97,7 +84,9 @@ export function OpenInAppButton({
               })}
             </SizableText>
             <Button
+              testID="open-in-app-button-btn"
               size="small"
+              iconAfter="ArrowTopRightOutline"
               onPress={() => {
                 openUrlExternal(DOWNLOAD_MOBILE_APP_URL);
               }}
@@ -112,7 +101,7 @@ export function OpenInAppButton({
   }, [buildFullUrl, intl]);
 
   return (
-    <Button size="small" onPress={handlePress}>
+    <Button size="small" onPress={handlePress} testID="open-in-app-button-btn">
       {intl.formatMessage({ id: ETranslations.open_in_mobile_app })}
     </Button>
   );

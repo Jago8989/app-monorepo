@@ -6,12 +6,12 @@ import {
   backgroundClass,
   providerApiMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
-import { NotImplemented } from '@onekeyhq/shared/src/errors';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import {
   EDAppConnectionModal,
   EModalRoutes,
-  EModalSendRoutes,
+  EModalSignatureConfirmRoutes,
 } from '@onekeyhq/shared/src/routes';
 import type { ILNURLDetails } from '@onekeyhq/shared/types/lightning';
 import type {
@@ -82,7 +82,7 @@ class ProviderApiWebln extends ProviderApiBase {
         return { enabled: true };
       }
       throw web3Errors.provider.unauthorized();
-    } catch (e) {
+    } catch (_e) {
       await this.backgroundApi.serviceDApp.openConnectionModal(request);
       const accountsInfo = await this._getAccountsInfo(request);
       return { enabled: accountsInfo.length > 0 };
@@ -151,7 +151,10 @@ class ProviderApiWebln extends ProviderApiBase {
         ?.params as string;
       const txid = (await this.backgroundApi.serviceDApp.openModal({
         request,
-        screens: [EModalRoutes.SendModal, EModalSendRoutes.WeblnSendPayment],
+        screens: [
+          EModalRoutes.SignatureConfirmModal,
+          EModalSignatureConfirmRoutes.WeblnSendPayment,
+        ],
         params: {
           paymentRequest,
           networkId,
@@ -194,7 +197,9 @@ class ProviderApiWebln extends ProviderApiBase {
           accountId: accountId ?? '',
           networkId: networkId ?? '',
         });
-      console.log('webln.signMessage: ', message, signature);
+      if (process.env.NODE_ENV !== 'production') {
+        console.log('webln.signMessage: ', message, signature);
+      }
 
       return JSON.parse(signature as any) as ISignMessageResponse;
     } catch (e) {
@@ -223,7 +228,7 @@ class ProviderApiWebln extends ProviderApiBase {
       });
       console.log('webln.verifyMessage: ', message, signature);
       if (!result.isValid) {
-        throw new Error('Invalid signature');
+        throw new OneKeyLocalError('Invalid signature');
       }
       return result.isValid;
     } catch (e) {
@@ -267,7 +272,10 @@ class ProviderApiWebln extends ProviderApiBase {
       case 'login': {
         return this.backgroundApi.serviceDApp.openModal({
           request,
-          screens: [EModalRoutes.SendModal, EModalSendRoutes.LnurlAuth],
+          screens: [
+            EModalRoutes.SignatureConfirmModal,
+            EModalSignatureConfirmRoutes.LnurlAuth,
+          ],
           params: {
             networkId,
             accountId,
@@ -278,7 +286,10 @@ class ProviderApiWebln extends ProviderApiBase {
       case 'payRequest': {
         return this.backgroundApi.serviceDApp.openModal({
           request,
-          screens: [EModalRoutes.SendModal, EModalSendRoutes.LnurlPayRequest],
+          screens: [
+            EModalRoutes.SignatureConfirmModal,
+            EModalSignatureConfirmRoutes.LnurlPayRequest,
+          ],
           params: {
             networkId,
             accountId,
@@ -296,7 +307,10 @@ class ProviderApiWebln extends ProviderApiBase {
       case 'withdrawRequest': {
         return this.backgroundApi.serviceDApp.openModal({
           request,
-          screens: [EModalRoutes.SendModal, EModalSendRoutes.LnurlWithdraw],
+          screens: [
+            EModalRoutes.SignatureConfirmModal,
+            EModalSignatureConfirmRoutes.LnurlWithdraw,
+          ],
           params: {
             networkId,
             accountId,

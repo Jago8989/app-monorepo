@@ -3,29 +3,44 @@ import { isEmpty } from 'lodash';
 
 import type { IKaspaUnspentOutputInfo } from '@onekeyhq/core/src/chains/kaspa/sdkKaspa';
 import {
+  BASE_KAS_TO_P2SH_ADDRESS,
   CONFIRMATION_COUNT,
   DEFAULT_FEE_RATE,
   DUST_AMOUNT,
+  KRC20_REVEAL_FEE_RATE_BUFFER,
   MAX_BLOCK_SIZE,
   MAX_ORPHAN_TX_MASS,
+  MAX_UTXO_SIZE,
+  UnspentOutput,
   isValidAddress,
   privateKeyFromWIF,
   selectUTXOs,
   toTransaction,
 } from '@onekeyhq/core/src/chains/kaspa/sdkKaspa';
+import { RestAPIClient } from '@onekeyhq/core/src/chains/kaspa/sdkKaspa/clientRestApi';
+import sdk from '@onekeyhq/core/src/chains/kaspa/sdkKaspa/sdk';
+import type { IKaspaBlockTransaction } from '@onekeyhq/core/src/chains/kaspa/sdkKaspa/types';
 import type { IEncodedTxKaspa } from '@onekeyhq/core/src/chains/kaspa/types';
+import { MAX_UINT64_VALUE } from '@onekeyhq/core/src/consts';
 import {
-  decodeSensitiveText,
-  encodeSensitiveText,
+  decodeSensitiveTextAsync,
+  encodeSensitiveTextAsync,
 } from '@onekeyhq/core/src/secret';
-import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
 import {
+  EAddressEncodings,
+  type ISignedTxPro,
+  type IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
+import {
+  LowerTransactionAmountError,
   NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import type {
   IAddressValidation,
@@ -35,6 +50,13 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
+import { EOnChainHistoryTxStatus } from '@onekeyhq/shared/types/history';
+import type { IAfterSendTxActionParams } from '@onekeyhq/shared/types/signatureConfirm';
+import type { IToken } from '@onekeyhq/shared/types/token';
 import {
   EDecodedTxActionType,
   EDecodedTxStatus,
@@ -48,10 +70,13 @@ import { KeyringHardware } from './KeyringHardware';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { buildKaspaRefTx } from './refTxUtils';
+import { ClientKaspa } from './sdkKaspa/ClientKaspa';
 
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -62,6 +87,23 @@ import type {
   IUpdateUnsignedTxParams,
   IValidateGeneralInputParams,
 } from '../../types';
+import type { KaspaSignTransactionParams } from '@onekeyfe/hd-core';
+
+// hd-core defines this internally but doesn't export it; derive from the params.
+export type IKaspaRefTransaction = NonNullable<
+  KaspaSignTransactionParams['refTxs']
+>[number];
+
+// Minimum spendable KAS required to fund a KRC20 commit transaction, surfaced to
+// the user via Toast when their balance is too low (instead of the generic
+// "insufficient balance / no UTXO" errors that don't tell the user to top up KAS).
+//
+// The hard minimum is ~1.5 KAS = 1.3 (BASE_KAS_TO_P2SH_ADDRESS, the fixed P2SH
+// commit output) + 0.2 (DUST_AMOUNT, the change floor coin selection requires);
+// the network fee is negligible (~0.001 KAS) and absorbed by the 0.2 dust
+// buffer. We advise 2 KAS to leave comfortable headroom above that minimum.
+// Most of the 1.3 KAS is returned once the reveal tx confirms.
+const KRC20_MIN_KAS_TO_SEND = '2';
 
 export default class Vault extends VaultBase {
   override keyringMap: Record<IDBWalletType, typeof KeyringBase | undefined> = {
@@ -102,42 +144,148 @@ export default class Vault extends VaultBase {
     }
     const transferInfo = transfersInfo[0];
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
-    const dbAccount = await this.getAccount();
-    const confirmUtxos = await this._collectUTXOsInfoByApi({
-      address: dbAccount.address,
-    });
 
-    let encodedTx = await this.prepareAndBuildTx({
-      confirmUtxos,
-      transferInfo,
-      specifiedFeeRate,
-    });
+    let encodedTx: IEncodedTxKaspa;
+
+    const isKRC20 = transferInfo.tokenInfo && !transferInfo.tokenInfo.isNative;
+
+    const dbAccount = await this.getAccount();
+    let confirmUtxos: IKaspaUnspentOutputInfo[];
+    try {
+      confirmUtxos = await this._collectUTXOsInfoByApi({
+        address: dbAccount.address,
+      });
+    } catch (e) {
+      // A KRC20 commit must be funded with KAS. When the account has no spendable
+      // KAS UTXOs, surface a clear "top up KAS" hint instead of the generic
+      // "no available UTXO" error.
+      if (isKRC20) {
+        throw this._createInsufficientKasForKRC20Error(
+          transferInfo.tokenInfo?.symbol,
+        );
+      }
+      throw e;
+    }
+
+    // KRC20
+    if (isKRC20) {
+      encodedTx = await this._createKRC20CommitTransaction({
+        tokenInfo: transferInfo.tokenInfo as IToken,
+        amount: transferInfo.amount,
+        to: transferInfo.to,
+        confirmUtxos,
+        specifiedFeeRate,
+      });
+    } else {
+      encodedTx = await this.prepareAndBuildTx({
+        confirmUtxos,
+        transferInfo,
+        specifiedFeeRate,
+      });
+    }
 
     // validate tx size
     let txn = toTransaction(encodedTx);
     const { mass, txSize } = txn.getMassAndSize();
-    encodedTx.feeInfo.limit = mass.toString();
+    if (encodedTx.feeInfo) {
+      encodedTx.feeInfo.limit = mass.toString();
+    }
     encodedTx.mass = mass;
 
     if (mass > MAX_ORPHAN_TX_MASS || txSize > MAX_BLOCK_SIZE) {
-      encodedTx = await this.prepareAndBuildTx({
-        confirmUtxos,
-        transferInfo,
-        priority: { satoshis: true },
-        specifiedFeeRate,
-      });
+      encodedTx = isKRC20
+        ? await this._createKRC20CommitTransaction({
+            tokenInfo: transferInfo.tokenInfo as IToken,
+            amount: transferInfo.amount,
+            to: transferInfo.to,
+            confirmUtxos,
+            priority: { satoshis: true },
+            specifiedFeeRate,
+          })
+        : await this.prepareAndBuildTx({
+            confirmUtxos,
+            transferInfo,
+            priority: { satoshis: true },
+            specifiedFeeRate,
+          });
       txn = toTransaction(encodedTx);
-      const massAndSize = txn.getMassAndSize();
-      if (
-        massAndSize.mass > MAX_ORPHAN_TX_MASS ||
-        massAndSize.txSize > MAX_BLOCK_SIZE
-      ) {
-        throw new OneKeyInternalError('Transaction size is too large');
+      if (encodedTx.inputs.length > MAX_UTXO_SIZE) {
+        const totalAmount = encodedTx.inputs
+          .toSorted((a, b) =>
+            new BigNumber(b.satoshis).minus(a.satoshis).toNumber(),
+          )
+          .slice(0, MAX_UTXO_SIZE)
+          .reduce((acc, input) => acc.plus(input.satoshis), new BigNumber(0));
+        const tokenInfo = transferInfo.tokenInfo ?? (await this.getNetwork());
+
+        const totalAmountStr = totalAmount
+          .shiftedBy(-tokenInfo.decimals)
+          .toFixed(0, BigNumber.ROUND_DOWN);
+        throw new OneKeyInternalError(
+          appLocale.intl.formatMessage(
+            {
+              id: ETranslations.feedback_kaspa_utxo_limit_exceeded_text,
+            },
+            {
+              amount: totalAmountStr,
+              symbol: tokenInfo?.symbol ?? 'KAS',
+            },
+          ),
+        );
       }
-      encodedTx.feeInfo.limit = massAndSize.mass.toString();
+      const massAndSize = txn.getMassAndSize();
+      if (encodedTx.feeInfo) {
+        encodedTx.feeInfo.limit = massAndSize.mass.toString();
+      }
       encodedTx.mass = massAndSize.mass;
+    }
+
+    // KRC20 commit storage-mass guard.
+    // The commit pays a fixed 1.3 KAS into the P2SH output and returns the rest
+    // as change. A small change output makes the KIP-0009 storage mass explode
+    // (storage_mass ≈ STORAGE_MASS_PARAMETER / change_value), so the node
+    // rejects the commit as non-standard ("storage mass ... is larger than max
+    // allowed"). Under KRC20 load the elevated fee rate shrinks the change into
+    // this danger zone. Since the commit only needs to fund the P2SH output,
+    // fold a sub-dust change into the fee so the tx carries a single output and
+    // its storage mass collapses to ~0.
+    if (isKRC20) {
+      // Price the guard on the transaction's ACTUAL fee. toTransaction() bases
+      // the fee on the COMPUTE mass (capped via Math.min), never on the inflated
+      // KIP-0009 storage mass that encodedTx.mass carries. Multiplying price by
+      // encodedTx.mass would overestimate the fee, drive changeValue negative and
+      // stop the guard from ever firing at elevated fee rates — the exact case
+      // this guard exists to catch. txn already holds the built transaction.
+      const feeValue = new BigNumber(txn.getFee());
+      const sumInputs = encodedTx.inputs.reduce(
+        (acc, input) => acc.plus(input.satoshis),
+        new BigNumber(0),
+      );
+      const sendValue = new BigNumber(encodedTx.outputs[0]?.value ?? 0);
+      const changeValue = sumInputs.minus(sendValue).minus(feeValue);
+
+      if (changeValue.isGreaterThan(0) && changeValue.isLessThan(DUST_AMOUNT)) {
+        encodedTx.dropChangeToFee = true;
+        const foldedTxn = toTransaction(encodedTx);
+        const massAndSize = foldedTxn.getMassAndSize();
+        if (encodedTx.feeInfo) {
+          encodedTx.feeInfo.limit = massAndSize.mass.toString();
+        }
+        encodedTx.mass = massAndSize.mass;
+      }
+
+      // Defense in depth: if the storage mass is still over the limit (driven by
+      // the inputs, which folding the change cannot fix), fail loudly instead of
+      // broadcasting a commit the node will reject.
+      if (encodedTx.mass > MAX_ORPHAN_TX_MASS) {
+        throw new OneKeyLocalError(
+          'Kaspa KRC20 commit transaction exceeds the maximum storage mass. Please consolidate your KAS UTXOs and try again.',
+        );
+      }
     }
 
     return encodedTx;
@@ -146,7 +294,7 @@ export default class Vault extends VaultBase {
   override async buildDecodedTx(
     params: IBuildDecodedTxParams,
   ): Promise<IDecodedTx> {
-    const { unsignedTx } = params;
+    const { unsignedTx, transferPayload } = params;
     const encodedTx = unsignedTx.encodedTx as IEncodedTxKaspa;
     const { outputs, feeInfo } = encodedTx;
     const { swapInfo } = unsignedTx;
@@ -179,8 +327,31 @@ export default class Vault extends VaultBase {
         to: utxoTo[0].address,
       },
     };
-
-    if (swapInfo) {
+    if (
+      transferPayload &&
+      transferPayload.tokenInfo &&
+      transferPayload.amountToSend &&
+      transferPayload.originalRecipient
+    ) {
+      const { tokenInfo } = transferPayload;
+      if (tokenInfo) {
+        action = await this.buildTxTransferAssetAction({
+          from: account.address,
+          to: transferPayload.originalRecipient,
+          transfers: [
+            {
+              from: account.address,
+              to: transferPayload.originalRecipient,
+              amount: transferPayload.amountToSend,
+              tokenIdOnNetwork: tokenInfo.address,
+              icon: tokenInfo.logoURI ?? '',
+              name: tokenInfo.name ?? '',
+              symbol: tokenInfo.symbol,
+            },
+          ],
+        });
+      }
+    } else if (swapInfo) {
       const swapSendToken = swapInfo.sender.token;
       const swapReceiveToken = swapInfo.receiver.token;
       const providerInfo = swapInfo.swapBuildResData.result.info;
@@ -202,6 +373,7 @@ export default class Vault extends VaultBase {
             amount: swapInfo.sender.amount,
             isNFT: false,
             isNative: swapSendToken.isNative,
+            networkId: swapInfo.sender.accountInfo.networkId,
           },
           {
             from: '',
@@ -213,6 +385,7 @@ export default class Vault extends VaultBase {
             amount: swapInfo.receiver.amount,
             isNFT: false,
             isNative: swapReceiveToken.isNative,
+            networkId: swapInfo.receiver.accountInfo.networkId,
           },
         ],
         isInternalSwap: true,
@@ -248,6 +421,31 @@ export default class Vault extends VaultBase {
       });
     }
 
+    // When dropChangeToFee folds a sub-dust change into the fee, the tx carries
+    // no change output, so the real on-chain fee is the full input/output
+    // surplus (sum(inputs) - sum(outputs)). The compute-mass relay fee that
+    // feeInfo.limit × price reflects would under-report it by up to DUST_AMOUNT,
+    // showing a misleadingly small fee on the confirmation screen.
+    let totalFeeInNative: string;
+    if (encodedTx.dropChangeToFee) {
+      const sumInputs = encodedTx.inputs.reduce(
+        (acc, input) => acc.plus(input.satoshis),
+        new BigNumber(0),
+      );
+      const sumOutputs = encodedTx.outputs.reduce(
+        (acc, output) => acc.plus(output.value),
+        new BigNumber(0),
+      );
+      totalFeeInNative = sumInputs
+        .minus(sumOutputs)
+        .shiftedBy(-network.decimals)
+        .toFixed();
+    } else {
+      totalFeeInNative = new BigNumber(encodedTx.feeInfo?.limit ?? '0')
+        .multipliedBy(feeInfo?.price ?? '0.00000001')
+        .toFixed();
+    }
+
     return {
       txid: '',
       owner: account.address,
@@ -259,9 +457,7 @@ export default class Vault extends VaultBase {
       accountId: this.accountId,
       extraInfo: null,
       encodedTx,
-      totalFeeInNative: new BigNumber(encodedTx.feeInfo?.limit ?? '0')
-        .multipliedBy(feeInfo?.price ?? '0.00000001')
-        .toFixed(),
+      totalFeeInNative,
       nativeAmount: sendNativeTokenAmountBN.toFixed(),
       nativeAmountValue: sendNativeTokenAmountValueBN.toFixed(),
     };
@@ -287,7 +483,7 @@ export default class Vault extends VaultBase {
     const encodedTx = unsignedTx.encodedTx as IEncodedTxKaspa;
     const { gasLimit, gasPrice } = feeInfo?.gas ?? {};
     if (typeof gasLimit !== 'string' || typeof gasPrice !== 'string') {
-      throw new Error('gasLimit or gasPrice is not a string.');
+      throw new OneKeyLocalError('gasLimit or gasPrice is not a string.');
     }
 
     try {
@@ -295,10 +491,12 @@ export default class Vault extends VaultBase {
       const bigNumberGasPrice = new BigNumber(gasPrice);
 
       if (bigNumberGasLimit.isNaN() || bigNumberGasPrice.isNaN()) {
-        throw new Error('Fee is not a valid number.');
+        throw new OneKeyLocalError('Fee is not a valid number.');
       }
     } catch (error) {
-      throw new Error(`Invalid fee value: ${(error as Error).message}`);
+      throw new OneKeyLocalError(
+        `Invalid fee value: ${(error as Error).message}`,
+      );
     }
     const mass = new BigNumber(gasLimit).toNumber();
     const newFeeInfo = { price: gasPrice, limit: mass.toString() };
@@ -347,13 +545,15 @@ export default class Vault extends VaultBase {
     throw new NotImplemented();
   }
 
-  override getPrivateKeyFromImported(
+  override async getPrivateKeyFromImported(
     params: IGetPrivateKeyFromImportedParams,
   ): Promise<IGetPrivateKeyFromImportedResult> {
-    const input = decodeSensitiveText({ encodedText: params.input });
+    const input = await decodeSensitiveTextAsync({
+      encodedText: params.input,
+    });
     if (this.isHexPrivateKey(input)) {
       let privateKey = input.startsWith('0x') ? input.slice(2) : input;
-      privateKey = encodeSensitiveText({ text: privateKey });
+      privateKey = await encodeSensitiveTextAsync({ text: privateKey });
       return Promise.resolve({
         privateKey,
       });
@@ -361,7 +561,7 @@ export default class Vault extends VaultBase {
 
     if (this.isWIFPrivateKey(input)) {
       const privateKeyBuffer = privateKeyFromWIF(input);
-      const wifPrivateKey = encodeSensitiveText({
+      const wifPrivateKey = await encodeSensitiveTextAsync({
         text: privateKeyBuffer.toString(),
       });
       return Promise.resolve({
@@ -369,7 +569,7 @@ export default class Vault extends VaultBase {
       });
     }
 
-    throw new Error('Invalid private key');
+    throw new OneKeyLocalError('Invalid private key');
   }
 
   override validateXprvt(): Promise<IXprvtValidation> {
@@ -390,6 +590,15 @@ export default class Vault extends VaultBase {
     };
   }
 
+  // ------------------- Utils -----------------------------------------
+
+  override async getAddressEncoding(): Promise<EAddressEncodings | undefined> {
+    const account = await this.getAccount();
+    return account.id.endsWith(EAddressEncodings.KASPA_ORG)
+      ? EAddressEncodings.KASPA_ORG
+      : undefined;
+  }
+
   isHexPrivateKey(input: string) {
     return /^(0x)?[0-9a-zA-Z]{64}$/.test(input);
   }
@@ -402,11 +611,15 @@ export default class Vault extends VaultBase {
     params: IValidateGeneralInputParams,
   ): Promise<IGeneralInputValidation> {
     const { result } = await this.baseValidateGeneralInput(params);
+    const settings = await this.getVaultSettings();
+    result.deriveInfoItems = Object.values(settings.accountDeriveInfo);
     return result;
   }
 
   _collectUTXOsInfoByApi = memoizee(
-    async (params: { address: string }): Promise<IKaspaUnspentOutputInfo[]> => {
+    async (_params: {
+      address: string;
+    }): Promise<IKaspaUnspentOutputInfo[]> => {
       try {
         const { utxoList: utxos } =
           await this.backgroundApi.serviceAccountProfile.fetchAccountDetails({
@@ -455,7 +668,7 @@ export default class Vault extends VaultBase {
           satoshis: utxo.value,
           blockDaaScore: new BigNumber(utxo.confirmations).toNumber(),
         }));
-      } catch (e) {
+      } catch (_e) {
         throw new OneKeyInternalError(
           appLocale.intl.formatMessage({
             id: ETranslations.feedback_failed_to_get_utxos,
@@ -487,7 +700,7 @@ export default class Vault extends VaultBase {
       priority,
     );
 
-    const limit = new BigNumber(mass).toString();
+    const limit = new BigNumber(mass).toFixed();
 
     let hasMaxSend = false;
     if (utxos.length === confirmUtxos.length) {
@@ -566,5 +779,319 @@ export default class Vault extends VaultBase {
       hasMaxSend,
       mass: new BigNumber(limit).toNumber(),
     };
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new RestAPIClient(params.rpcUrl);
+    const start = performance.now();
+    const { virtualDaaScore: blockNumber } = await client.getNetworkInfo();
+    const bestBlockNumber = parseInt(blockNumber, 10);
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const client = new RestAPIClient(rpcUrl);
+    const txId = await client.sendRawTransaction(signedTx.rawTx);
+    console.log('broadcastTransaction END:', {
+      txid: txId,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: txId,
+    };
+  }
+
+  buildPrevTx(tx: IKaspaBlockTransaction): IKaspaRefTransaction {
+    return buildKaspaRefTx({ tx, networkId: this.networkId });
+  }
+
+  // Fetch previous transactions as refTxs for on-device input verification.
+  async collectRefTxsByApi(txids: string[]): Promise<IKaspaRefTransaction[]> {
+    const client = new ClientKaspa({
+      networkId: this.networkId,
+      backgroundApi: this.backgroundApi,
+    });
+    const prevTxs = await client.getRefTransactions(txids);
+    const refTxs = Array.from(prevTxs.values()).map((tx) =>
+      this.buildPrevTx(tx),
+    );
+    // The refTx stream only carries the fields a v0 txid is computed from.
+    if (refTxs.some((tx) => tx.version !== 0)) {
+      throw new OneKeyLocalError('kaspa refTx: unsupported non-v0 prev tx');
+    }
+    return refTxs;
+  }
+
+  // -------------------KRC20-----------------------------------------
+
+  override async afterSendTxAction(params: IAfterSendTxActionParams) {
+    const { result } = params;
+    const signedTx = result[0].signedTx;
+    const { txid } = signedTx;
+
+    const commitTx = signedTx.encodedTx as IEncodedTxKaspa;
+
+    if (!commitTx || !commitTx.commitScriptHex) {
+      return;
+    }
+
+    // wait unit commit tx is confirmed
+    await this._waitForCommitTxConfirmation(txid);
+
+    // Re-price the reveal at the CURRENT network fee rate. The reveal is only
+    // broadcast after the commit confirms (seconds–minutes later); under KRC20
+    // load the node's minimum relay fee rate can rise during that wait, so
+    // reusing the commit-time rate underpays the reveal and the node rejects it
+    // as non-standard ("... under the required amount ..."). The reveal MUST land
+    // or the commit's KAS stays locked in the P2SH output.
+    const revealFeeInfo = await this._getKRC20RevealFeeInfo({ commitTx });
+
+    const revealTx = await this._createKRC20RevealTransaction({
+      submittedTxId: txid,
+      commitTx,
+      feeInfo: revealFeeInfo,
+    });
+
+    await this.backgroundApi.serviceSend.signAndSendTransaction({
+      unsignedTx: {
+        encodedTx: revealTx,
+        isKRC20RevealTx: true,
+      },
+      networkId: this.networkId,
+      accountId: this.accountId,
+      signOnly: false,
+      rawTxType: 'json',
+    });
+  }
+
+  async _waitForCommitTxConfirmation(txid: string) {
+    // Throw after 2 minutes. The timeout must be raised from within this async
+    // function so the rejection propagates to the caller; a `throw` inside a
+    // setTimeout callback would only surface as an unhandled exception while
+    // this method resolves normally, letting the reveal proceed on an
+    // unconfirmed commit.
+    const timeoutAt = Date.now() + 2 * 60 * 1000;
+
+    for (;;) {
+      const tx = await this.backgroundApi.serviceHistory.fetchTxDetails({
+        networkId: this.networkId,
+        accountId: this.accountId,
+        txid,
+      });
+
+      if (tx?.data.status === EOnChainHistoryTxStatus.Success) {
+        return;
+      }
+
+      if (Date.now() > timeoutAt) {
+        throw new OneKeyLocalError('Commit transaction timeout');
+      }
+
+      // wait and check every 500ms
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  _createInsufficientKasForKRC20Error(tokenSymbol?: string) {
+    return new OneKeyLocalError(
+      appLocale.intl.formatMessage(
+        {
+          id: ETranslations.send_insufficient_native_token_for_token_send__msg,
+        },
+        {
+          symbol: 'KAS',
+          amount: KRC20_MIN_KAS_TO_SEND,
+          token: tokenSymbol || 'KRC20',
+        },
+      ),
+    );
+  }
+
+  _createKRC20TransferData({
+    tokenInfo,
+    amount,
+    to,
+  }: {
+    tokenInfo: IToken;
+    amount: string;
+    to: string;
+  }) {
+    return {
+      'p': 'krc-20',
+      'op': 'transfer',
+      'tick': tokenInfo.address,
+      'amt': chainValueUtils.convertTokenAmountToChainValue({
+        value: amount,
+        token: tokenInfo,
+      }),
+      'to': to,
+    };
+  }
+
+  async _createKRC20CommitTransaction({
+    tokenInfo,
+    amount,
+    to,
+    confirmUtxos,
+    specifiedFeeRate,
+    priority,
+  }: {
+    tokenInfo: IToken;
+    amount: string;
+    to: string;
+    confirmUtxos: IKaspaUnspentOutputInfo[];
+    specifiedFeeRate?: string;
+    priority?: { satoshis: boolean };
+  }) {
+    const api = await sdk.getKaspaApi();
+
+    const network = await this.getNetwork();
+    const account = await this.getAccount();
+
+    const transferData = this._createKRC20TransferData({
+      tokenInfo,
+      amount,
+      to,
+    });
+
+    const { commitScriptPubKey, commitAddress, commitScriptHex } =
+      await api.buildCommitTxInfo({
+        accountAddress: account.address,
+        transferDataString: JSON.stringify(transferData, null, 0),
+        isTestnet: network.isTestnet,
+      });
+
+    if (!commitAddress) {
+      throw new OneKeyLocalError('Invalid P2SH commitAddress address');
+    }
+
+    let encodedTx: IEncodedTxKaspa;
+    try {
+      encodedTx = await this.prepareAndBuildTx({
+        confirmUtxos,
+        transferInfo: {
+          from: '',
+          amount: BASE_KAS_TO_P2SH_ADDRESS,
+          to: commitAddress,
+        },
+        priority,
+        specifiedFeeRate,
+      });
+    } catch (e) {
+      // The commit needs ~BASE_KAS_TO_P2SH_ADDRESS KAS plus a network fee. When
+      // UTXO selection can't cover it, translate the generic insufficient-balance
+      // error into a clear "top up KAS" hint.
+      if (e instanceof LowerTransactionAmountError) {
+        throw this._createInsufficientKasForKRC20Error(tokenInfo.symbol);
+      }
+      throw e;
+    }
+
+    encodedTx.commitScriptPubKey = commitScriptPubKey;
+    encodedTx.commitAddress = commitAddress;
+    encodedTx.commitScriptHex = commitScriptHex;
+    encodedTx.changeAddress = account.address;
+
+    return encodedTx;
+  }
+
+  async _getKRC20RevealFeeInfo({
+    commitTx,
+  }: {
+    commitTx: IEncodedTxKaspa;
+  }): Promise<IEncodedTxKaspa['feeInfo']> {
+    const commitRate = new BigNumber(
+      commitTx.feeInfo?.price ?? DEFAULT_FEE_RATE,
+    );
+
+    let freshRate = new BigNumber(0);
+    try {
+      const network = await this.getNetwork();
+      const accountAddress = await this.getAccountAddress();
+      const feeResp = await this.backgroundApi.serviceGas.estimateFee({
+        networkId: this.networkId,
+        accountId: this.accountId,
+        accountAddress,
+        encodedTx: commitTx,
+      });
+      // Kaspa returns legacy gas buckets (slow/normal/fast). Use the fastest one
+      // to maximize the chance the reveal lands. gasPrice is in native units per
+      // gram (KAS/gram); convert to sompi/gram the same way updateUnsignedTx does.
+      const gasList = feeResp.gas ?? [];
+      const fastestGasPrice = gasList[gasList.length - 1]?.gasPrice;
+      if (fastestGasPrice) {
+        freshRate = new BigNumber(fastestGasPrice).shiftedBy(
+          network.feeMeta.decimals,
+        );
+      }
+    } catch {
+      // best-effort: if re-estimation fails, fall back to the commit-time rate
+    }
+
+    const price = BigNumber.max(freshRate, commitRate)
+      .multipliedBy(KRC20_REVEAL_FEE_RATE_BUFFER)
+      .integerValue(BigNumber.ROUND_CEIL)
+      .toFixed();
+
+    return {
+      price,
+      limit: commitTx.feeInfo?.limit ?? '0',
+    };
+  }
+
+  async _createKRC20RevealTransaction({
+    submittedTxId,
+    commitTx,
+    feeInfo,
+  }: {
+    submittedTxId: string;
+    commitTx: IEncodedTxKaspa;
+    feeInfo?: IEncodedTxKaspa['feeInfo'];
+  }) {
+    if (!commitTx.commitAddress || !commitTx.commitScriptPubKey) {
+      throw new OneKeyLocalError(
+        'Commit address and scriptPubKey are required',
+      );
+    }
+
+    const revealEntry: IKaspaUnspentOutputInfo = {
+      txid: submittedTxId,
+      address: commitTx.commitAddress,
+      vout: 0,
+      scriptPubKey: commitTx.commitScriptPubKey,
+      satoshis: commitTx.outputs[0].value,
+      blockDaaScore: MAX_UINT64_VALUE.toNumber(),
+      scriptPublicKeyVersion: 0,
+    };
+
+    const utxo = new UnspentOutput(revealEntry);
+
+    const revealTx: IEncodedTxKaspa = {
+      utxoIds: [utxo.id],
+      inputs: [revealEntry],
+      outputs: [],
+      hasMaxSend: false,
+      mass: utxo.mass,
+      changeAddress: await this.getAccountAddress(),
+    };
+
+    revealTx.feeInfo = feeInfo ?? commitTx.feeInfo;
+    revealTx.mass = commitTx.mass;
+    revealTx.commitScriptHex = commitTx.commitScriptHex;
+
+    return revealTx;
   }
 }

@@ -1,20 +1,25 @@
-/* eslint-disable @typescript-eslint/no-restricted-imports */
 import { flatten, uniqBy } from 'lodash';
 
 import { decryptVerifyString } from '@onekeyhq/core/src/secret';
+import appGlobals from '@onekeyhq/shared/src/appGlobals';
 import {
   backgroundClass,
   backgroundMethod,
+  backgroundMethodForDev,
   toastIfError,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import { DEFAULT_VERIFY_STRING } from '@onekeyhq/shared/src/consts/dbConsts';
+import { v4CoinTypeToNetworkId } from '@onekeyhq/shared/src/consts/v4CoinTypeToNetworkId';
 import {
   COINTYPE_CFX,
   COINTYPE_COSMOS,
   COINTYPE_DOT,
   COINTYPE_NEXA,
 } from '@onekeyhq/shared/src/engine/engineConsts';
-import { IncorrectPassword } from '@onekeyhq/shared/src/errors';
+import {
+  IncorrectPassword,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
@@ -23,23 +28,39 @@ import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import { EReasonForNeedPassword } from '@onekeyhq/shared/types/setting';
+import type {
+  IV4MigrationBackupSectionData,
+  IV4MigrationBackupSectionDataItem,
+} from '@onekeyhq/shared/types/v4Migration';
 
+import localDb from '../../dbs/local/localDb';
 import simpleDb from '../../dbs/simple/simpleDb';
-import { v4CoinTypeToNetworkId } from '../../migrations/v4ToV5Migration/v4CoinTypeToNetworkId';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { v4PresetNetworkIds } from '../../migrations/v4ToV5Migration/v4data/networkIds';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import v4dbHubs from '../../migrations/v4ToV5Migration/v4dbHubs';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import {
   V4_INDEXED_DB_NAME,
   V4_REALM_DB_NAME,
 } from '../../migrations/v4ToV5Migration/v4local/v4localDBConsts';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import v4localDbExists from '../../migrations/v4ToV5Migration/v4local/v4localDbExists';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { EV4LocalDBStoreNames } from '../../migrations/v4ToV5Migration/v4local/v4localDBStoreNames';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForAccount } from '../../migrations/v4ToV5Migration/V4MigrationForAccount';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForAddressBook } from '../../migrations/v4ToV5Migration/V4MigrationForAddressBook';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForCustomTokens } from '../../migrations/v4ToV5Migration/V4MigrationForCustomTokens';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForDiscover } from '../../migrations/v4ToV5Migration/V4MigrationForDiscover';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForHistory } from '../../migrations/v4ToV5Migration/V4MigrationForHistory';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForSecurePassword } from '../../migrations/v4ToV5Migration/V4MigrationForSecurePassword';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { V4MigrationForSettings } from '../../migrations/v4ToV5Migration/V4MigrationForSettings';
 import {
   v4migrationAtom,
@@ -49,20 +70,25 @@ import { vaultFactory } from '../../vaults/factory';
 import ServiceBase from '../ServiceBase';
 
 import type { IDBIndexedAccount } from '../../dbs/local/types';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import type {
-  IV4MigrationBackupSectionData,
-  IV4MigrationBackupSectionDataItem,
   IV4MigrationPayload,
   IV4OnAccountMigrated,
   IV4OnWalletMigrated,
 } from '../../migrations/v4ToV5Migration/types';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import type {
   IV4DBNetwork,
   IV4DBVariantAccount,
 } from '../../migrations/v4ToV5Migration/v4local/v4localDBTypesSchema';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import type { V4LocalDbRealm } from '../../migrations/v4ToV5Migration/v4local/v4realm/V4LocalDbRealm';
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import type { IV4Token } from '../../migrations/v4ToV5Migration/v4types';
-import type { IV4MigrationAtom } from '../../states/jotai/atoms/v4migration';
+import type {
+  IV4MigrationAtom,
+  IV4MigrationPersistAtom,
+} from '../../states/jotai/atoms/v4migration';
 import type { VaultBase } from '../../vaults/base/VaultBase';
 
 @backgroundClass()
@@ -104,7 +130,7 @@ class ServiceV4Migration extends ServiceBase {
   async getMigrationPasswordV5() {
     const pwd = this.migrationPayload?.v5password || '';
     if (!pwd) {
-      throw new Error('Migration v5 password not set');
+      throw new OneKeyLocalError('Migration v5 password not set');
     }
     return pwd;
   }
@@ -115,7 +141,7 @@ class ServiceV4Migration extends ServiceBase {
       this.migrationPayload?.v5password ||
       '';
     if (!pwd) {
-      throw new Error('Migration v4 password not set');
+      throw new OneKeyLocalError('Migration v4 password not set');
     }
     return pwd;
   }
@@ -124,8 +150,8 @@ class ServiceV4Migration extends ServiceBase {
     return this.migrationPayload;
   }
 
-  @backgroundMethod()
-  async testShowData() {
+  @backgroundMethodForDev()
+  async demoShowDataOfV4Migration() {
     const data = await v4dbHubs.v4reduxDb.reduxData;
     const simpleDbAccountHistory =
       await v4dbHubs.v4simpleDb.history.getAccountHistory({
@@ -157,11 +183,12 @@ class ServiceV4Migration extends ServiceBase {
       JSON.stringify(dbWallets.records, null, 2),
     );
     if (platformEnv.isNative) {
+      const diagnostics = await (
+        appGlobals.$$localDbV4 as V4LocalDbRealm
+      ).getDbDiagnostics();
       console.log({
-        dbVersion: (await (global.$$localDbV4 as V4LocalDbRealm).readyDb)?.realm
-          ?.schemaVersion,
-        dbName: (await (global.$$localDbV4 as V4LocalDbRealm).readyDb)?.realm
-          ?.path,
+        dbVersion: diagnostics?.schemaVersion,
+        dbName: diagnostics?.path,
       });
     }
     return result;
@@ -189,6 +216,85 @@ class ServiceV4Migration extends ServiceBase {
     );
   }
 
+  async checkV5HasUserData(): Promise<boolean> {
+    return v4dbHubs.logger.runAsyncWithCatch(
+      async () => {
+        // Check if V5 password is set (similar to V4 password check)
+        // If password is set, consider migration as completed
+        const isV5PasswordSet = await localDb.isPasswordSet();
+        if (isV5PasswordSet) {
+          return true;
+        }
+
+        // Check if V5 has user-created wallets (HD, HW, Imported, Watching)
+        // Exclude system default wallets (imported, watching, external)
+        const { wallets } = await localDb.getAllWallets();
+        await this.backgroundApi.serviceKeylessCloudSync.syncPersistedCurrentCloudSyncKeylessWalletIdWithWallets(
+          wallets,
+        );
+        const userWallets = wallets.filter((wallet) => {
+          // Exclude system default singleton wallets
+          if (accountUtils.isOthersWallet({ walletId: wallet.id })) {
+            return false;
+          }
+          // Include user-created wallets: HD, HW, Imported, Watching
+          return (
+            accountUtils.isHdWallet({ walletId: wallet.id }) ||
+            accountUtils.isHwWallet({ walletId: wallet.id }) ||
+            accountUtils.isQrWallet({ walletId: wallet.id }) ||
+            accountUtils.isImportedWallet({ walletId: wallet.id }) ||
+            accountUtils.isWatchingWallet({ walletId: wallet.id })
+          );
+        });
+
+        if (userWallets.length > 0) {
+          return true;
+        }
+
+        // Check if V5 has any accounts
+        const { accounts } = await localDb.getAllAccounts();
+        if (accounts.length > 0) {
+          return true;
+        }
+
+        return false;
+      },
+      {
+        name: 'check v5 has user data',
+        errorResultFn: () => false,
+      },
+    );
+  }
+
+  async checkMigrationCompleted(): Promise<boolean> {
+    const result = await v4dbHubs.logger.runAsyncWithCatch(
+      async () => {
+        const migrationResult = await simpleDb.v4MigrationResult.getRawData();
+        if (!migrationResult?.migrated) {
+          return false;
+        }
+
+        const { v4 } = migrationResult.migrated;
+        if (!v4) {
+          return false;
+        }
+
+        // Check if there are any migrated wallets or accounts
+        const hasMigratedWallets =
+          Boolean(v4.wallets) && Object.keys(v4.wallets || {}).length > 0;
+        const hasMigratedAccounts =
+          Boolean(v4.accounts) && Object.keys(v4.accounts || {}).length > 0;
+
+        return hasMigratedWallets || hasMigratedAccounts;
+      },
+      {
+        name: 'check migration completed',
+        errorResultFn: () => false,
+      },
+    );
+    return result ?? false;
+  }
+
   @backgroundMethod()
   async canRenameFromV4AccountName({
     indexedAccount,
@@ -212,7 +318,7 @@ class ServiceV4Migration extends ServiceBase {
   async checkIfV4DbExist() {
     try {
       return await v4localDbExists();
-    } catch (error) {
+    } catch (_error) {
       return false;
     }
   }
@@ -253,7 +359,11 @@ class ServiceV4Migration extends ServiceBase {
 
   @backgroundMethod()
   @toastIfError()
-  async checkShouldMigrateV4OnMount() {
+  async checkShouldMigrateV4OnMountFn() {
+    if (platformEnv.isWeb) {
+      return false;
+    }
+
     const v4migrationPersistData = await v4migrationPersistAtom.get();
     if (v4migrationPersistData?.v4migrationAutoStartDisabled) {
       return false;
@@ -337,6 +447,38 @@ class ServiceV4Migration extends ServiceBase {
 
   @backgroundMethod()
   @toastIfError()
+  async checkShouldMigrateV4OnMount() {
+    const result = await this.checkShouldMigrateV4OnMountFn();
+    if (result) {
+      // Check if V5 already has user data or migration is completed
+      // If so, no need to migrate even if V4 data exists
+      const v5HasUserData = await this.checkV5HasUserData();
+      if (v5HasUserData) {
+        await v4migrationPersistAtom.set(
+          (v: IV4MigrationPersistAtom): IV4MigrationPersistAtom => ({
+            ...v,
+            v4migrationAutoStartDisabled: true,
+          }),
+        );
+        return false;
+      }
+
+      const migrationCompleted = await this.checkMigrationCompleted();
+      if (migrationCompleted) {
+        await v4migrationPersistAtom.set(
+          (v: IV4MigrationPersistAtom): IV4MigrationPersistAtom => ({
+            ...v,
+            v4migrationAutoStartDisabled: true,
+          }),
+        );
+        return false;
+      }
+    }
+    return result;
+  }
+
+  @backgroundMethod()
+  @toastIfError()
   async migrateBaseSettings() {
     try {
       const storageKey = '$$$_OneKey_V4Migration_BaseSettings_Migrated_$$$';
@@ -347,7 +489,7 @@ class ServiceV4Migration extends ServiceBase {
       }
       await appStorage.setItem(storageKey, 'true');
       await this.migrationSettings.migrateBaseSettings();
-    } catch (error) {
+    } catch (_error) {
       //
     }
   }
@@ -363,14 +505,14 @@ class ServiceV4Migration extends ServiceBase {
     }
     try {
       if (v4DbContext?.verifyString) {
-        const result = decryptVerifyString({
+        const result = await decryptVerifyString({
           password: v5password,
           verifyString: v4DbContext?.verifyString,
         });
         return result === DEFAULT_VERIFY_STRING;
       }
       return false;
-    } catch (error) {
+    } catch (_error) {
       return false;
     }
   }
@@ -466,7 +608,7 @@ class ServiceV4Migration extends ServiceBase {
             });
 
           if (!passwordRes?.password) {
-            throw new Error('password not set');
+            throw new OneKeyLocalError('password not set');
           }
           return passwordRes?.password || '';
         },
@@ -684,7 +826,7 @@ class ServiceV4Migration extends ServiceBase {
                         }
                       }
                     }
-                  } catch (error) {
+                  } catch (_error) {
                     //
                   }
 
@@ -841,7 +983,7 @@ class ServiceV4Migration extends ServiceBase {
                   v4walletId: v4walletInfo?.wallet?.id,
                   v5walletId: v5wallet?.id || '',
                 });
-              } catch (error) {
+              } catch (_error) {
                 //
               }
             };
@@ -863,7 +1005,7 @@ class ServiceV4Migration extends ServiceBase {
                   v4Account: v4account,
                   v5Account: v5account,
                 });
-              } catch (error) {
+              } catch (_error) {
                 //
               }
             };
@@ -1087,14 +1229,21 @@ class ServiceV4Migration extends ServiceBase {
 
   @backgroundMethod()
   async getV4CustomRpcUrls() {
+    const isV4DbExists = await this.checkIfV4DbExist();
+    if (!isV4DbExists) {
+      return;
+    }
     const reduxData = await v4dbHubs.v4reduxDb.reduxData;
     const customNetworkRpcMap = reduxData?.settings?.customNetworkRpcMap;
     if (customNetworkRpcMap) {
       const v4networks = await this.getV4AllNetworks();
-      const networkNameMap = v4networks.reduce((result, item) => {
-        result[item.id] = item.name;
-        return result;
-      }, {} as Record<string, string>);
+      const networkNameMap = v4networks.reduce(
+        (result, item) => {
+          result[item.id] = item.name;
+          return result;
+        },
+        {} as Record<string, string>,
+      );
       return Object.entries(customNetworkRpcMap).map(([key, value]) => ({
         networkId: key,
         networkName: networkNameMap[key] ?? key,
@@ -1125,15 +1274,22 @@ class ServiceV4Migration extends ServiceBase {
             o.address?.toLowerCase(),
           ).filter((o) => Boolean(o.address)),
         }))
-        .reduce((result, item) => {
-          result[item.networkId] = item.tokens;
-          return result;
-        }, {} as Record<string, IV4Token[]>);
+        .reduce(
+          (result, item) => {
+            result[item.networkId] = item.tokens;
+            return result;
+          },
+          {} as Record<string, IV4Token[]>,
+        );
     }
   }
 
   @backgroundMethod()
   async getV4CustomNetworkIncludeTokens() {
+    const isV4DbExists = await this.checkIfV4DbExist();
+    if (!isV4DbExists) {
+      return;
+    }
     const v4EvmNetworks = await this.getV4CustomEvmNetworks();
     const v4CustomTokenList = await this.getV4CustomTokenList();
     return v4EvmNetworks.map((network) => {

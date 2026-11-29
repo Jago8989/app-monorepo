@@ -1,19 +1,13 @@
-import {
-  Ed25519PublicKey,
-  IntentScope,
-  bcs,
-  messageWithIntent,
-  toB64,
-  toSerializedSignature,
-} from '@mysten/sui.js';
-import { blake2b } from '@noble/hashes/blake2b';
+import { messageWithIntent } from '@mysten/sui/cryptography';
+import { Ed25519Keypair, Ed25519PublicKey } from '@mysten/sui/keypairs/ed25519';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
 
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
-import { decrypt } from '../../secret';
+import { decryptAsync } from '../../secret';
 import {
   ECoreApiExportedSecretKeyType,
   type ICoreApiGetAddressItem,
@@ -32,12 +26,10 @@ import {
 
 const curve: ICurveName = 'ed25519';
 
-export function handleSignData(txnBytes: Uint8Array, isHardware = false) {
-  const serializeTxn = messageWithIntent(IntentScope.TransactionData, txnBytes);
-  if (isHardware) {
-    return serializeTxn;
-  }
-  return blake2b(serializeTxn, { dkLen: 32 });
+export function handleSignData(txnBytes: Uint8Array) {
+  const serializeTxn = messageWithIntent('TransactionData', txnBytes);
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-return
+  return serializeTxn;
 }
 
 export default class CoreChainSoftware extends CoreChainApiBase {
@@ -60,12 +52,19 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
     if (keyType === ECoreApiExportedSecretKeyType.privateKey) {
-      return `0x${decrypt(password, privateKeyRaw).toString('hex')}`;
+      return `0x${(
+        await decryptAsync({
+          password,
+          data: privateKeyRaw,
+          kdfBackend: query.kdfBackend,
+          enablePbkdf2Cache: query.enablePbkdf2Cache,
+        })
+      ).toString('hex')}`;
     }
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 
   override async getPrivateKeys(
@@ -81,7 +80,6 @@ export default class CoreChainSoftware extends CoreChainApiBase {
   override async signTransaction(
     payload: ICoreApiSignTxPayload,
   ): Promise<ISignedTxPro> {
-    // throw new NotImplemented();;
     const {
       unsignedTx,
       account: { pub },
@@ -91,51 +89,35 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       curve,
     });
     if (!unsignedTx.rawTxUnsigned) {
-      throw new Error('unsignedTx.rawTxUnsigned is undefined');
+      throw new OneKeyLocalError('unsignedTx.rawTxUnsigned is undefined');
     }
-    const txnBytes = bufferUtils.toBuffer(unsignedTx.rawTxUnsigned);
-    const txBytes = bufferUtils.toBuffer(handleSignData(txnBytes));
-    const [signature] = await signer.sign(txBytes);
 
-    const serializeSignature = toSerializedSignature({
-      signatureScheme: 'ED25519',
-      signature,
-      pubKey: new Ed25519PublicKey(bufferUtils.hexToBytes(checkIsDefined(pub))),
-    });
+    const prvKey = await signer.getPrvkey();
+    const keypair = Ed25519Keypair.fromSecretKey(prvKey);
+    const txBytes = bufferUtils.toBuffer(unsignedTx.rawTxUnsigned);
+    const signResult = await keypair.signTransaction(txBytes);
 
     return {
       txid: '',
-      rawTx: toB64(txnBytes),
+      rawTx: signResult.bytes,
       signatureScheme: 'ed25519',
-      signature: serializeSignature,
+      signature: signResult.signature,
       publicKey: hexUtils.addHexPrefix(checkIsDefined(pub)),
       encodedTx: unsignedTx.encodedTx,
     };
   }
 
   override async signMessage(payload: ICoreApiSignMsgPayload): Promise<string> {
-    // throw new NotImplemented();;
-    // eslint-disable-next-line prefer-destructuring
     const unsignedMsg = payload.unsignedMsg;
     const signer = await this.baseGetSingleSigner({
       payload,
       curve,
     });
-    const messageScope = messageWithIntent(
-      IntentScope.PersonalMessage,
-      bcs
-        .ser(['vector', 'u8'], bufferUtils.hexToBytes(unsignedMsg.message))
-        .toBytes(),
-    );
-    const digest = blake2b(messageScope, { dkLen: 32 });
-    const [signature] = await signer.sign(Buffer.from(digest));
-    return toSerializedSignature({
-      signatureScheme: 'ED25519',
-      signature,
-      pubKey: new Ed25519PublicKey(
-        bufferUtils.hexToBytes(checkIsDefined(payload.account.pub)),
-      ),
-    });
+    const prvKey = await signer.getPrvkey();
+    const keypair = Ed25519Keypair.fromSecretKey(prvKey);
+    const messageBytes = bufferUtils.toBuffer(unsignedMsg.message);
+    const signature = await keypair.signPersonalMessage(messageBytes);
+    return signature.signature;
   }
 
   override async getAddressFromPrivate(
@@ -148,13 +130,13 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     if (hexUtils.isHexString(privateKeyRaw)) {
       privateKey = bufferUtils.toBuffer(privateKeyRaw, 'hex');
     } else {
-      // eslint-disable-next-line spellcheck/spell-checker
+      // oxlint-disable-next-line @cspell/spellchecker
       // suiprivkey1qq*****
       // privateKey = bufferUtils.toBuffer(privateKeyRaw, 'utf-8'); // not correct buffer convert for sui
     }
 
     if (!privateKey) {
-      throw new Error('Invalid private key');
+      throw new OneKeyLocalError('Invalid private key');
     }
 
     const pub = this.baseGetCurve(curve).publicFromPrivate(privateKey);
@@ -173,6 +155,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     return Promise.resolve({
       address,
       publicKey,
+      __hwExtraInfo__: undefined,
     });
   }
 

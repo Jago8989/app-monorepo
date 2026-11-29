@@ -1,6 +1,4 @@
-import { privateKeyFromBuffer } from '@onekeyhq/core/src/chains/kaspa/sdkKaspa';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
-import { decrypt } from '@onekeyhq/core/src/secret';
 import type { ISignedMessagePro, ISignedTxPro } from '@onekeyhq/core/src/types';
 
 import { KeyringImportedBase } from '../../base/KeyringImportedBase';
@@ -40,13 +38,15 @@ export class KeyringImported extends KeyringImportedBase {
   override async signTransaction(
     params: ISignTransactionParams,
   ): Promise<ISignedTxPro> {
-    return this.baseSignTransaction(params);
+    const addressEncoding = await this.vault.getAddressEncoding();
+    return this.baseSignTransaction({ ...params, addressEncoding });
   }
 
   override async signMessage(
     params: ISignMessageParams,
   ): Promise<ISignedMessagePro> {
     // throw new NotImplemented();
-    return this.baseSignMessage(params);
+    const addressEncoding = await this.vault.getAddressEncoding();
+    return this.baseSignMessage({ ...params, addressEncoding });
   }
 }

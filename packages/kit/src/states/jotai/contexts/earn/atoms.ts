@@ -2,10 +2,16 @@ import memoizee from 'memoizee';
 
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import {
+  // eslint-disable-next-line @typescript-eslint/no-restricted-imports
   atom,
   createJotaiContext,
 } from '@onekeyhq/kit/src/states/jotai/utils/createJotaiContext';
-import type { IEarnAtomData } from '@onekeyhq/shared/types/staking';
+import type { IEarnPermitCache } from '@onekeyhq/shared/types/earn';
+import type { IEarnPortfolioPositionsResponse } from '@onekeyhq/shared/types/earn/portfolioPositions';
+import type {
+  IEarnAtomData,
+  IEarnPortfolioInvestment,
+} from '@onekeyhq/shared/types/staking';
 
 const {
   Provider: ProviderJotaiContextEarn,
@@ -15,7 +21,12 @@ const {
 export { ProviderJotaiContextEarn, contextAtomMethod };
 
 export const { atom: basicEarnAtom, useContextAtom } =
-  contextAtom<IEarnAtomData>({ earnAccount: {}, availableAssets: [] });
+  contextAtom<IEarnAtomData>({
+    earnAccount: {},
+    availableAssetsByType: {},
+    recommendedTokens: [],
+    refreshTrigger: 0,
+  });
 
 export const { atom: earnStorageReadyAtom, use: useEarnStorageReadyAtom } =
   contextAtom<boolean>(false);
@@ -27,12 +38,15 @@ export const earnAtom = memoizee(() =>
       ...get(basicEarnAtom()),
       isMounted: get(earnStorageReadyAtom()),
     }),
-    (get, set, arg: any) => {
+    (get, set, arg: typeof INIT | IEarnAtomData) => {
       if (arg === INIT) {
         void backgroundApiProxy.simpleDb.earn.getEarnData().then((data) => {
           set(basicEarnAtom(), {
             ...data,
-            earnAccount: {},
+            earnAccount: data.earnAccount || {},
+            availableAssetsByType: data.availableAssetsByType || {},
+            recommendedTokens: data.recommendedTokens || [],
+            refreshTrigger: data.refreshTrigger || 0,
           });
           set(earnStorageReadyAtom(), true);
         });
@@ -46,5 +60,29 @@ export const earnAtom = memoizee(() =>
 earnAtom().onMount = (setAtom) => {
   setAtom(INIT);
 };
+
+export const { atom: earnPermitCacheAtom, use: useEarnPermitCacheAtom } =
+  contextAtom<Record<string, IEarnPermitCache>>({});
+
+export const { atom: earnLoadingStatesAtom, use: useEarnLoadingStatesAtom } =
+  contextAtom<Record<string, boolean>>({});
+
+export const {
+  atom: earnPortfolioInvestmentsAtom,
+  use: useEarnPortfolioInvestmentsAtom,
+} = contextAtom<Record<string, IEarnPortfolioInvestment[]>>({});
+
+/**
+ * Phone positions page (OK-61377): the last response of every
+ * (account, network, provider) scope, keyed by scope under the earn account
+ * key, so the page renders what it showed last time the moment it opens and
+ * each scope is replaced in place as its refresh lands.
+ */
+export const {
+  atom: earnPortfolioPositionsAtom,
+  use: useEarnPortfolioPositionsAtom,
+} = contextAtom<
+  Record<string, Record<string, IEarnPortfolioPositionsResponse>>
+>({});
 
 export const useEarnAtom = () => useContextAtom(earnAtom());

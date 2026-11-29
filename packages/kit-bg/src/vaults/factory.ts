@@ -7,11 +7,13 @@ import {
 } from '@onekeyhq/shared/src/consts/dbConsts';
 import {
   IMPL_ADA,
+  IMPL_AGGREGATE,
   IMPL_ALGO,
   IMPL_ALLNETWORKS,
   IMPL_ALPH,
   IMPL_APTOS,
   IMPL_BCH,
+  IMPL_BFC,
   IMPL_BTC,
   IMPL_CFX,
   IMPL_CKB,
@@ -26,25 +28,33 @@ import {
   IMPL_LIGHTNING_TESTNET,
   IMPL_LTC,
   IMPL_NEAR,
+  IMPL_NEO,
   IMPL_NEURAI,
   IMPL_NEXA,
   IMPL_NOSTR,
   IMPL_SCDO,
   IMPL_SOL,
+  IMPL_STARKNET,
+  IMPL_STELLAR,
   IMPL_SUI,
   IMPL_TBTC,
   IMPL_TON,
   IMPL_TRON,
+  IMPL_XMR,
   IMPL_XRP,
+  IMPL_ZCASH,
 } from '@onekeyhq/shared/src/engine/engineConsts';
 import {
   OneKeyInternalError,
+  OneKeyLocalError,
   VaultKeyringNotDefinedError,
 } from '@onekeyhq/shared/src/errors';
 import type { IOneKeyError } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import { ensureRunOnBackground } from '@onekeyhq/shared/src/utils/assertUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import { EHardwareVendor } from '@onekeyhq/shared/types/device';
 
+import { ThirdPartyUnsupportedKeyringStub } from './base/ThirdPartyUnsupportedKeyringStub';
 import { VaultFactory } from './base/VaultFactory';
 
 import type { KeyringBase, KeyringBaseMock } from './base/KeyringBase';
@@ -55,7 +65,10 @@ export async function createKeyringInstance(vault: VaultBase) {
   const { walletId } = vault;
 
   let keyring: KeyringBase | null = null;
-  const keyringMap = vault.keyringMap as Record<string, typeof KeyringBaseMock>;
+  const keyringMap = vault.keyringMap as unknown as Record<
+    string,
+    typeof KeyringBaseMock
+  >;
 
   const checkKeyringClassExists = (
     keyringClass: typeof KeyringBaseMock,
@@ -80,8 +93,61 @@ export async function createKeyringInstance(vault: VaultBase) {
     keyring = new keyringMap.qr(vault);
   }
   if (walletId.startsWith('hw-')) {
-    checkKeyringClassExists(keyringMap.hw);
-    keyring = new keyringMap.hw(vault);
+    // Exhaustive switch: adding a new EHardwareVendor without handling it
+    // here will fail to compile (the `never` assertion in `default`).
+    const vendor = vault.options.hardwareVendor;
+    const resolveChainName = async (): Promise<string | undefined> => {
+      try {
+        const network = await vault.getNetwork();
+        return network?.name;
+      } catch {
+        return undefined;
+      }
+    };
+    switch (vendor) {
+      case EHardwareVendor.ledger:
+        if (!keyringMap.hwLedger) {
+          // Defer unsupported-chain errors until a keyring method is invoked.
+          keyring = new ThirdPartyUnsupportedKeyringStub(vault, {
+            vendor: 'Ledger',
+            chain: await resolveChainName(),
+          });
+        } else {
+          keyring = new keyringMap.hwLedger(vault);
+        }
+        break;
+      case EHardwareVendor.trezor:
+        if (!keyringMap.hwTrezor) {
+          keyring = new ThirdPartyUnsupportedKeyringStub(vault, {
+            vendor: 'Trezor',
+            chain: await resolveChainName(),
+          });
+        } else {
+          keyring = new keyringMap.hwTrezor(vault);
+        }
+        break;
+      case EHardwareVendor.keystone:
+        if (!keyringMap.hwKeystone) {
+          keyring = new ThirdPartyUnsupportedKeyringStub(vault, {
+            vendor: 'Keystone',
+            chain: await resolveChainName(),
+          });
+        } else {
+          keyring = new keyringMap.hwKeystone(vault);
+        }
+        break;
+      case EHardwareVendor.onekey:
+      case undefined:
+        checkKeyringClassExists(keyringMap.hw);
+        keyring = new keyringMap.hw(vault);
+        break;
+      default: {
+        const _exhaustive: never = vendor;
+        throw new OneKeyInternalError(
+          `Unknown hardware vendor: ${String(_exhaustive)}`,
+        );
+      }
+    }
   }
   if (walletId === WALLET_TYPE_WATCHING) {
     checkKeyringClassExists(keyringMap.watching);
@@ -109,7 +175,9 @@ export async function createKeyringInstance(vault: VaultBase) {
 export async function createVaultInstance(options: IVaultOptions) {
   ensureRunOnBackground();
   if (!options.networkId) {
-    throw new Error('createVaultInstance ERROR: networkId is required');
+    throw new OneKeyLocalError(
+      'createVaultInstance ERROR: networkId is required',
+    );
   }
   const impl = networkUtils.getNetworkImpl({
     networkId: options.networkId,
@@ -127,6 +195,8 @@ export async function createVaultInstance(options: IVaultOptions) {
     [IMPL_TBTC]: () => import('./impls/tbtc/Vault') as any,
     [IMPL_DOGE]: () => import('./impls/doge/Vault') as any,
     [IMPL_BCH]: () => import('./impls/bch/Vault') as any,
+    [IMPL_ZCASH]: () => import('./impls/zcash/Vault') as any,
+    [IMPL_XMR]: () => import('./impls/xmr/Vault') as any,
     [IMPL_LTC]: () => import('./impls/ltc/Vault') as any,
     [IMPL_NEURAI]: () => import('./impls/neurai/Vault') as any,
     [IMPL_SOL]: () => import('./impls/sol/Vault') as any,
@@ -152,10 +222,15 @@ export async function createVaultInstance(options: IVaultOptions) {
     [IMPL_ALLNETWORKS]: () => import('./impls/all/Vault') as any,
     [IMPL_SCDO]: () => import('./impls/scdo/Vault') as any,
     [IMPL_ALPH]: () => import('./impls/alph/Vault') as any,
+    [IMPL_BFC]: () => import('./impls/bfc/Vault') as any,
+    [IMPL_NEO]: () => import('./impls/neo/Vault') as any,
+    [IMPL_AGGREGATE]: () => import('./impls/aggregate/Vault') as any,
+    [IMPL_STELLAR]: () => import('./impls/stellar/Vault') as any,
+    [IMPL_STARKNET]: () => import('./impls/starknet/Vault') as any,
   };
   const loader = vaultsLoader[impl];
   if (!loader) {
-    throw new Error(`no vault found: impl=${impl}`);
+    throw new OneKeyLocalError(`no vault found: impl=${impl}`);
   }
   const VaultClass = (await loader()).default;
 

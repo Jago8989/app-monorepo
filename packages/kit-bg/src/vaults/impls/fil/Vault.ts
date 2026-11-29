@@ -8,19 +8,26 @@ import {
   validateAddressString,
 } from '@glif/filecoin-address';
 import { Message } from '@glif/filecoin-message';
+import LotusRpcEngine from '@glif/filecoin-rpc-client';
 import BigNumber from 'bignumber.js';
 import { ethers } from 'ethers';
 import { isEmpty, isNil, isObject } from 'lodash';
 
-import type { IEncodedTxFil } from '@onekeyhq/core/src/chains/fil/types';
+import type {
+  IEncodedTxFil,
+  IFilCID,
+} from '@onekeyhq/core/src/chains/fil/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
 import {
-  decodeSensitiveText,
-  encodeSensitiveText,
+  decodeSensitiveTextAsync,
+  encodeSensitiveTextAsync,
   uncompressPublicKey,
 } from '@onekeyhq/core/src/secret';
-import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
+import type { ISignedTxPro, IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import type {
@@ -31,6 +38,10 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
 import type { IFeeInfoUnit } from '@onekeyhq/shared/types/fee';
 import type { IResolveNameResp } from '@onekeyhq/shared/types/name';
 import {
@@ -59,6 +70,7 @@ import type {
 } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -137,11 +149,13 @@ export default class Vault extends VaultBase {
     const { tokenInfo } = transferInfo;
 
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
 
     if (!tokenInfo) {
-      throw new Error(
+      throw new OneKeyLocalError(
         'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
       );
     }
@@ -300,15 +314,17 @@ export default class Vault extends VaultBase {
 
     const encodedTxWithFee = { ...encodedTx };
 
-    if (feeInfo.gasFil) {
+    if (feeInfo.gasEIP1559) {
       encodedTxWithFee.GasLimit = new BigNumber(
-        feeInfo.gasFil.gasLimit ?? 0,
+        feeInfo.gasEIP1559.gasLimit ?? 0,
       ).toNumber();
-      encodedTxWithFee.GasFeeCap = new BigNumber(feeInfo.gasFil.gasFeeCap ?? 0)
+      encodedTxWithFee.GasFeeCap = new BigNumber(
+        feeInfo.gasEIP1559.maxFeePerGas ?? 0,
+      )
         .shiftedBy(feeDecimals)
         .toFixed();
       encodedTxWithFee.GasPremium = new BigNumber(
-        feeInfo.gasFil.gasPremium ?? 0,
+        feeInfo.gasEIP1559.maxPriorityFeePerGas ?? 0,
       )
         .shiftedBy(feeDecimals)
         .toFixed();
@@ -395,10 +411,12 @@ export default class Vault extends VaultBase {
     });
   }
 
-  override getPrivateKeyFromImported(
+  override async getPrivateKeyFromImported(
     params: IGetPrivateKeyFromImportedParams,
   ): Promise<IGetPrivateKeyFromImportedResult> {
-    let credential = decodeSensitiveText({ encodedText: params.input });
+    let credential = await decodeSensitiveTextAsync({
+      encodedText: params.input,
+    });
     let privateKey;
     if (credential.startsWith('0x')) {
       credential = credential.slice(2);
@@ -419,7 +437,7 @@ export default class Vault extends VaultBase {
       privateKey = Buffer.from(credential, 'hex');
     }
 
-    privateKey = encodeSensitiveText({
+    privateKey = await encodeSensitiveTextAsync({
       text: privateKey?.toString('hex') ?? '',
     });
 
@@ -484,6 +502,52 @@ export default class Vault extends VaultBase {
         },
       ],
       showSymbol: 'ETH',
+    };
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new LotusRpcEngine({
+      apiAddress: params.rpcUrl,
+      namespace: 'Filecoin',
+    });
+    const start = performance.now();
+    const { Height } = await client.request<{ Height: number }>('ChainHead');
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: Height,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const client = new LotusRpcEngine({
+      apiAddress: rpcUrl,
+      namespace: 'Filecoin',
+    });
+    let result: IFilCID;
+    try {
+      result = await client.request('MpoolPush', JSON.parse(signedTx.rawTx));
+    } catch (err) {
+      console.error('broadcastTransaction ERROR:', err);
+      throw err;
+    }
+
+    const txId = isObject(result) ? result['/'] : result;
+    console.log('broadcastTransaction END:', {
+      txid: txId,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: txId,
     };
   }
 }

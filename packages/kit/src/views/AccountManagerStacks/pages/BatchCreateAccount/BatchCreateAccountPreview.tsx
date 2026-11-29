@@ -11,6 +11,7 @@ import type {
   ISizableTextProps,
 } from '@onekeyhq/components';
 import {
+  Button,
   ButtonGroup,
   Checkbox,
   Divider,
@@ -21,7 +22,7 @@ import {
   Popover,
   Select,
   SizableText,
-  Spinner,
+  Skeleton,
   Stack,
   Table,
   Toast,
@@ -48,6 +49,8 @@ import type {
   IAccountDeriveTypes,
 } from '@onekeyhq/kit-bg/src/vaults/types';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import type { IOneKeyError } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
@@ -95,6 +98,32 @@ function DeriveTypeTrigger({ onPress }: ISelectRenderTriggerProps) {
   );
 }
 
+// Index column sizing: the "No." column only receives a 20% flex share of the
+// row, so a 10-digit account index (e.g. 2147483641) wraps onto two lines.
+// Give the column a digit-aware floor instead. The checkbox label renders at
+// Brand sans $bodyLgMedium (16px), whose tabular figures advance ~10.1px; round
+// up to stay safe on fallback fonts.
+const INDEX_DIGIT_WIDTH = 11;
+// Checkbox box (~20px) plus the 8px label gap in `Checkbox`.
+const INDEX_CHECKBOX_WIDTH = 28;
+// Native rows use a 32px column gap. Once the index floor reaches 8 digits it
+// no longer fits a 375pt phone together with that gap, so wide-index pages
+// fall back to the 16px web gap to keep the address and balance columns
+// readable.
+const INDEX_COMPACT_GAP_DIGITS = 8;
+// A shortened address is about 130pt wide at $bodyMd, and a long index leaves
+// its column less than that (103pt next to a 10-digit index on a 375pt
+// phone). Native shrinks the text to keep it on one line with both ends
+// readable; web cannot shrink a font to fit and keeps wrapping.
+const ADDRESS_FIT_PROPS:
+  | Pick<
+      ISizableTextProps,
+      'numberOfLines' | 'adjustsFontSizeToFit' | 'minimumFontScale'
+    >
+  | undefined = platformEnv.isNative
+  ? { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.7 }
+  : undefined;
+
 const MemoDeriveTypeTrigger = memo(DeriveTypeTrigger);
 
 function BatchCreateAccountPreviewPage({
@@ -110,6 +139,7 @@ function BatchCreateAccountPreviewPage({
   defaultCount: string;
   defaultIsAdvancedMode?: boolean;
 }) {
+  const [previewError, setPreviewError] = useState('');
   const [, setEditMode] = useAccountSelectorEditModeAtom();
   const { result: networkIdsCompatibleAccount } = usePromiseResult(
     async () => {
@@ -149,10 +179,25 @@ function BatchCreateAccountPreviewPage({
   const [normalSelectedIndexes, setNormalSelectedIndexes] = useState<{
     [pathIndex: number]: boolean;
   }>({});
+  const [deselectedExistingIndexes, setDeselectedExistingIndexes] = useState<{
+    [pathIndex: number]: true;
+  }>({});
+  const deselectedExistingAccountsRef = useRef<{
+    [pathIndex: number]: IBatchCreateAccount;
+  }>({});
+  const deselectedExistingIndexesRef = useRef<{
+    [pathIndex: number]: true;
+  }>({});
   const selectedIndexesCount = useMemo(
     () => Object.values(normalSelectedIndexes).filter(Boolean).length,
     [normalSelectedIndexes],
   );
+  const deselectedExistingCount = useMemo(
+    () => Object.values(deselectedExistingIndexes).filter(Boolean).length,
+    [deselectedExistingIndexes],
+  );
+  // Keep ref in sync with state to avoid stale closures
+  deselectedExistingIndexesRef.current = deselectedExistingIndexes;
 
   const pageSize = 10;
   const minPage = 1;
@@ -208,6 +253,9 @@ function BatchCreateAccountPreviewPage({
       setPage(minPage);
       setAdvancedExcludedIndexes({});
       setNormalSelectedIndexes({});
+      setDeselectedExistingIndexes({});
+      deselectedExistingIndexesRef.current = {};
+      deselectedExistingAccountsRef.current = {};
       setFrom(values.from);
       setCount(values.count);
       setDeriveType(values.deriveType);
@@ -218,6 +266,23 @@ function BatchCreateAccountPreviewPage({
 
   const beginIndex = fromInt - 1;
   const endIndex = beginIndex + countInt - 1;
+
+  // Widest index label on the current page; derived from page arithmetic (not
+  // the loaded rows) so the header and skeleton rows already use the final
+  // width and nothing shifts once data arrives.
+  const indexColumnDigits = useMemo(() => {
+    const lastLabelOnPage = Math.min(
+      fromInt + page * pageSize - 1,
+      endIndex + 1,
+    );
+    return String(Math.max(lastLabelOnPage, 1)).length;
+  }, [endIndex, fromInt, page]);
+  const indexColumnMinWidth =
+    INDEX_CHECKBOX_WIDTH + indexColumnDigits * INDEX_DIGIT_WIDTH;
+  const rowGap =
+    platformEnv.isNative && indexColumnDigits < INDEX_COMPACT_GAP_DIGITS
+      ? '$8'
+      : '$4';
 
   const previewTimes = useRef(0);
 
@@ -234,13 +299,17 @@ function BatchCreateAccountPreviewPage({
   const balanceMapRef = useRef(balanceMap);
   balanceMapRef.current = balanceMap;
 
+  const runCancelAtFirst = useRef(false);
+
   const {
     result: accounts = [],
     isLoading,
     setResult,
+    run,
   } = usePromiseResult(
     async () => {
       try {
+        setPreviewError('');
         defaultLogger.account.accountCreatePerf.createAddressRunStart();
         if (!deriveType) {
           return [];
@@ -260,14 +329,29 @@ function BatchCreateAccountPreviewPage({
               toIndex: toIndexInPage,
             },
           );
+
+        if (
+          accountUtils.isHwWallet({ walletId }) &&
+          !runCancelAtFirst.current
+        ) {
+          runCancelAtFirst.current = true;
+          // not working for ERROR:
+          //    Bridge device disconnected during action
+          //    Request failed with status code 400
+
+          // await backgroundApiProxy.serviceHardware.cancel({
+          //   walletId,
+          // });
+        }
+
         const { accountsForCreate } =
-          await backgroundApiProxy.serviceBatchCreateAccount.batchBuildAccounts(
+          await backgroundApiProxy.serviceBatchCreateAccount.previewBatchBuildAccounts(
             {
               walletId,
               networkId,
               deriveType,
               indexes,
-              saveToDb: false,
+              saveToCache: true,
             },
           );
         return accountsForCreate;
@@ -277,6 +361,7 @@ function BatchCreateAccountPreviewPage({
           // If an error occurs and exits, the user cannot switch to other networks for addition, such as an error under DNX, and cannot switch to ETH
           // navigation.pop();
         }
+        setPreviewError((error as IOneKeyError)?.message || 'Error');
         throw error;
       } finally {
         defaultLogger.account.accountCreatePerf.createAddressRunFinished();
@@ -291,11 +376,18 @@ function BatchCreateAccountPreviewPage({
 
   useEffect(() => {
     if (networkId) {
-      // reset deriveType after network changed
+      // Both normalSelectedIndexes and deselectedExistingIndexes are kept
+      // global across network/deriveType changes (OK-51089). The user's
+      // intent — add at index 6, remove at index 3 — is wallet-level: add
+      // creates indexedAccounts, remove drops indexedAccounts which
+      // cascades to all networks under the wallet. So when the user
+      // switches networks the same checked pattern is what they expect to
+      // see, not a fresh canvas.
       setDeriveType(undefined);
       setResult([]);
       // DeriveTypeSelectorFormInput shouldResetDeriveTypeWhenNetworkChanged will handle this internally
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [networkId, setResult]);
 
   const buildBalanceMapKey = useCallback(
@@ -332,7 +424,7 @@ function BatchCreateAccountPreviewPage({
             // Process the balances here
             balancesToUpdate[buildBalanceMapKey({ account })] =
               balances.balanceParsed;
-          } catch (error) {
+          } catch (_error) {
             //
           }
         }),
@@ -361,15 +453,51 @@ function BatchCreateAccountPreviewPage({
       val: ICheckedState;
       accountsToSelect: IBatchCreateAccount[];
     }) => {
+      // Handle existing accounts deselection (for removal)
+      setDeselectedExistingIndexes((v) => {
+        const keysToRemove = new Set<number>();
+        const keysToAdd: Array<{
+          pathIndex: number;
+          account: IBatchCreateAccount;
+        }> = [];
+        for (const a of accountsToSelect) {
+          if (a.existsInDb) {
+            const pathIndex = a.pathIndex ?? -1;
+            if (val) {
+              keysToRemove.add(pathIndex);
+            } else {
+              keysToAdd.push({ pathIndex, account: a });
+            }
+          }
+        }
+        const newValue = Object.fromEntries(
+          Object.entries(v).filter(([k]) => !keysToRemove.has(Number(k))),
+        ) as typeof v;
+        const newRef = Object.fromEntries(
+          Object.entries(deselectedExistingAccountsRef.current).filter(
+            ([k]) => !keysToRemove.has(Number(k)),
+          ),
+        ) as typeof deselectedExistingAccountsRef.current;
+        for (const { pathIndex, account } of keysToAdd) {
+          newValue[pathIndex] = true;
+          newRef[pathIndex] = account;
+        }
+        deselectedExistingAccountsRef.current = newRef;
+        return newValue;
+      });
+
+      // Handle new accounts selection (for creation)
       if (isAdvancedMode) {
         if (val === true) {
           setAdvancedExcludedIndexes((v) => {
-            for (const a of accountsToSelect) {
-              if (!a.existsInDb) {
-                delete v[a.pathIndex ?? -1];
-              }
-            }
-            return { ...v };
+            const keysToRemove = new Set(
+              accountsToSelect
+                .filter((a) => !a.existsInDb)
+                .map((a) => a.pathIndex ?? -1),
+            );
+            return Object.fromEntries(
+              Object.entries(v).filter(([k]) => !keysToRemove.has(Number(k))),
+            ) as typeof v;
           });
         }
         if (val === false) {
@@ -497,12 +625,20 @@ function BatchCreateAccountPreviewPage({
 
   const totalCount = useMemo<number>(() => {
     if (!isAdvancedMode) {
-      return selectedIndexesCount;
+      return selectedIndexesCount + deselectedExistingCount;
     }
     return (
-      countInt - Object.values(advanceExcludedIndexes).filter(Boolean).length
+      countInt -
+      Object.values(advanceExcludedIndexes).filter(Boolean).length -
+      deselectedExistingCount
     );
-  }, [advanceExcludedIndexes, countInt, isAdvancedMode, selectedIndexesCount]);
+  }, [
+    advanceExcludedIndexes,
+    countInt,
+    deselectedExistingCount,
+    isAdvancedMode,
+    selectedIndexesCount,
+  ]);
 
   const totalCountEstimate = useMemo(() => {
     if (totalCount > 0) {
@@ -527,6 +663,9 @@ function BatchCreateAccountPreviewPage({
   const getAccountCheckedState = useCallback(
     (account: IBatchCreateAccount) => {
       const pathIndex = account.pathIndex ?? -1;
+      if (account.existsInDb) {
+        return deselectedExistingIndexes[pathIndex] !== true;
+      }
       let checkedState: ICheckedState = false;
       if (isAdvancedMode) {
         checkedState = true;
@@ -536,12 +675,14 @@ function BatchCreateAccountPreviewPage({
       } else {
         checkedState = normalSelectedIndexes[pathIndex] ?? false;
       }
-      if (account.existsInDb) {
-        checkedState = 'indeterminate';
-      }
       return checkedState;
     },
-    [advanceExcludedIndexes, isAdvancedMode, normalSelectedIndexes],
+    [
+      advanceExcludedIndexes,
+      deselectedExistingIndexes,
+      isAdvancedMode,
+      normalSelectedIndexes,
+    ],
   );
 
   const columns = useMemo(
@@ -554,10 +695,14 @@ function BatchCreateAccountPreviewPage({
           size: '$bodyMd',
           color: '$textDisabled',
         },
-        columnProps: {
-          flexGrow: 2,
-          flexBasis: 0,
-        },
+        // Yoga sizes a growing column as its min-clamped basis plus its share
+        // of what is left, so a floor under the 20% share (the web layout)
+        // comes on top of the share on native: the column ends up wider than
+        // either one and the address next to it wraps. Native gives it
+        // exactly the width it needs instead.
+        columnProps: platformEnv.isNative
+          ? { flexGrow: 0, flexBasis: indexColumnMinWidth }
+          : { flexGrow: 2, flexBasis: 0, minWidth: indexColumnMinWidth },
         dataIndex: 'checkBox',
         columnWidth: 22,
         render: (_: any, account: IBatchCreateAccount) => {
@@ -569,25 +714,19 @@ function BatchCreateAccountPreviewPage({
               }`}
               containerProps={{
                 flex: 1,
+                pointerEvents: 'none',
               }}
-              disabled={account.existsInDb}
               value={checkedState}
-              onChange={(val) => {
-                selectCheckBox({
-                  val,
-                  accountsToSelect: [account],
-                });
-              }}
               label={String((account.pathIndex ?? 0) + 1)}
-              labelProps={
-                {
-                  size: '$bodyMd',
-                  numberOfLines: 10,
-                } as ISizableTextProps
-              }
+              labelProps={{
+                numberOfLines: 10,
+              }}
             />
           );
         },
+        renderSkeleton: () => (
+          <Skeleton width={22} height={22} borderRadius="$full" />
+        ),
       },
       {
         title: intl.formatMessage({
@@ -600,14 +739,18 @@ function BatchCreateAccountPreviewPage({
         align: 'left',
         dataIndex: 'address',
         columnProps: {
-          flexGrow: 6,
+          flexGrow: 5,
           flexBasis: 0,
         },
         render: (_: any, account: IBatchCreateAccount) => (
           <YStack py="$1">
-            <SizableText size="$bodyMd">
+            <SizableText size="$bodyMd" {...ADDRESS_FIT_PROPS}>
               {accountUtils.shortenAddress({
-                address: account.displayAddress || account.address,
+                address: networkUtils.isBTCNetwork(networkId)
+                  ? account.addressDetail.masterAddress ||
+                    account.displayAddress ||
+                    account.address
+                  : account.displayAddress || account.address,
               })}
             </SizableText>
             <SizableText size="$bodyMd" color="$textSubdued">
@@ -616,11 +759,17 @@ function BatchCreateAccountPreviewPage({
             </SizableText>
           </YStack>
         ),
+        renderSkeleton: () => (
+          <YStack width="100%">
+            <Skeleton.BodyMd width="30%" />
+            <Skeleton.BodyMd width="50%" />
+          </YStack>
+        ),
       },
       {
-        title: intl.formatMessage({
+        title: `${intl.formatMessage({
           id: ETranslations.global_generate_amount_balance,
-        }),
+        })}${network?.symbol ? ` (${network.symbol})` : ''}`,
         titleProps: {
           size: '$bodyMd',
           color: '$textDisabled',
@@ -628,7 +777,7 @@ function BatchCreateAccountPreviewPage({
         align: 'right',
         dataIndex: 'balance',
         columnProps: {
-          flexGrow: 2,
+          flexGrow: 3,
           flexBasis: 0,
         },
         render: (_: any, account: IBatchCreateAccount) => (
@@ -639,10 +788,15 @@ function BatchCreateAccountPreviewPage({
               textAlign: 'right',
               wordBreak: 'break-all',
             }}
-            formatterOptions={{ tokenSymbol: network?.symbol }}
+            formatterOptions={{ tokenSymbol: undefined }}
           >
             {balanceMap[buildBalanceMapKey({ account })] ?? '-'}
           </NumberSizeableText>
+        ),
+        renderSkeleton: () => (
+          <YStack width="100%">
+            <Skeleton.BodyMd width="100%" />
+          </YStack>
         ),
       },
     ],
@@ -651,9 +805,10 @@ function BatchCreateAccountPreviewPage({
       buildBalanceMapKey,
       buildRelPathSuffix,
       getAccountCheckedState,
+      indexColumnMinWidth,
       intl,
       network?.symbol,
-      selectCheckBox,
+      networkId,
     ],
   );
 
@@ -661,57 +816,100 @@ function BatchCreateAccountPreviewPage({
     (account: IBatchCreateAccount) => ({
       onPress: () => {
         const checkedState: ICheckedState = getAccountCheckedState(account);
-        if (checkedState !== 'indeterminate') {
-          selectCheckBox({
-            val: !checkedState,
-            accountsToSelect: [account],
-          });
-        }
+        selectCheckBox({
+          val: !checkedState,
+          accountsToSelect: [account],
+        });
       },
     }),
     [getAccountCheckedState, selectCheckBox],
   );
 
   const extraData = useMemo(
-    () => [selectedIndexesCount, balanceMap],
-    [selectedIndexesCount, balanceMap],
+    () => [totalCount, balanceMap],
+    [totalCount, balanceMap],
   );
+
+  const shouldShowError = useMemo(() => {
+    if (previewError && !isLoading) {
+      return true;
+    }
+    return false;
+  }, [previewError, isLoading]);
+
+  const tableView = useMemo(() => {
+    // return null;
+    return (
+      <Table
+        onRow={onRow}
+        rowProps={{
+          gap: rowGap,
+          px: '$3',
+          mx: '$2',
+          minHeight: '$12',
+        }}
+        estimatedItemSize="$12"
+        headerRowProps={{ py: '$2', minHeight: 36 }}
+        showSkeleton={isLoading}
+        // showSkeleton
+        skeletonCount={3}
+        dataSource={accounts}
+        columns={columns as any}
+        extraData={extraData}
+        keyExtractor={(item) => item.id}
+      />
+    );
+  }, [accounts, columns, extraData, isLoading, onRow, rowGap]);
 
   return (
     <Page scrollEnabled safeAreaEnabled>
       <Page.Header
         title={intl.formatMessage({
-          id: ETranslations.send_preview_button,
+          id: ETranslations.global_manage_accounts,
         })}
         dismissOnOverlayPress={false}
         headerRight={headerRight}
       />
       <Page.Body>
-        <Table
-          onRow={onRow}
-          rowProps={{
-            gap: platformEnv.isNative ? '$8' : '$4',
-            px: '$3',
-            mx: '$2',
-            minHeight: '$12',
-          }}
-          estimatedItemSize="$12"
-          headerRowProps={{ py: '$2', minHeight: 36 }}
-          dataSource={isLoading ? [] : accounts}
-          columns={columns as any}
-          TableEmptyComponent={
-            <Stack
-              testID="batch-create-account-preview-loading-icon"
-              py="$20"
-              flexDirection="column"
-              justifyContent="center"
-              alignItems="center"
-            >
-              <Spinner size="large" />
+        {shouldShowError ? (
+          <Stack
+            testID="batch-create-account-preview-loading-icon"
+            height={500}
+            flexDirection="column"
+            justifyContent="center"
+            alignItems="center"
+          >
+            <Stack maxWidth="$64">
+              <SizableText size="$headingXl" mb="$2" textAlign="center">
+                {intl.formatMessage({
+                  id: ETranslations.global_an_error_occurred,
+                })}
+              </SizableText>
+              <SizableText
+                textAlign="center"
+                size="$bodyLg"
+                mb="$6"
+                color="$textSubdued"
+              >
+                {previewError}
+              </SizableText>
+              <XStack justifyContent="center">
+                <Button
+                  testID="account-manager-btn"
+                  width="auto"
+                  variant="primary"
+                  onPress={() => {
+                    void run();
+                  }}
+                >
+                  {intl.formatMessage({ id: ETranslations.global_retry })}
+                </Button>
+              </XStack>
             </Stack>
-          }
-          extraData={extraData}
-        />
+          </Stack>
+        ) : (
+          tableView
+        )}
       </Page.Body>
       <Page.Footer>
         <Page.FooterActions
@@ -733,62 +931,107 @@ function BatchCreateAccountPreviewPage({
             if (!deriveType) {
               return;
             }
+            setPreviewError('');
 
-            let advancedParams:
-              | IBatchBuildAccountsAdvancedFlowParams
-              | undefined;
-            let normalParams: IBatchBuildAccountsNormalFlowParams | undefined;
-            if (isAdvancedMode) {
-              advancedParams = {
-                walletId,
-                networkId,
-                deriveType,
-                fromIndex: beginIndex,
-                toIndex: endIndex,
-                excludedIndexes: advanceExcludedIndexes,
-                saveToDb: true,
-                hideCheckingDeviceLoading: true,
-                showUIProgress: true,
-              };
+            const accountsToRemove = Object.values(
+              deselectedExistingAccountsRef.current,
+            );
+
+            const hasNewAccounts =
+              isAdvancedMode ||
+              Object.values(normalSelectedIndexes).some(Boolean);
+
+            if (!hasNewAccounts && accountsToRemove.length === 0) {
+              return;
+            }
+
+            // Remove deselected existing accounts by their indexedAccount
+            if (accountsToRemove.length > 0) {
+              for (const account of accountsToRemove) {
+                if (account.indexedAccountId) {
+                  const indexedAccount =
+                    await backgroundApiProxy.serviceAccount.getIndexedAccount({
+                      id: account.indexedAccountId,
+                    });
+                  await backgroundApiProxy.serviceAccount.removeAccount({
+                    indexedAccount,
+                  });
+                }
+              }
+            }
+
+            // Create new accounts if any selected
+            if (hasNewAccounts) {
+              let advancedParams:
+                | IBatchBuildAccountsAdvancedFlowParams
+                | undefined;
+              let normalParams: IBatchBuildAccountsNormalFlowParams | undefined;
+              if (isAdvancedMode) {
+                advancedParams = {
+                  walletId,
+                  networkId,
+                  deriveType,
+                  fromIndex: beginIndex,
+                  toIndex: endIndex,
+                  excludedIndexes: {
+                    ...advanceExcludedIndexes,
+                    ...deselectedExistingIndexes,
+                  },
+                  saveToDb: true,
+                  hideCheckingDeviceLoading: true,
+                  showUIProgress: true,
+                };
+              } else {
+                normalParams = {
+                  walletId,
+                  networkId,
+                  deriveType,
+                  indexes: Object.entries(normalSelectedIndexes)
+                    .filter(([, v]) => v)
+                    .map(([k]) => parseInt(k, 10)),
+                  saveToDb: true,
+                  hideCheckingDeviceLoading: true,
+                  showUIProgress: true,
+                };
+              }
+              if (!normalParams && !advancedParams) {
+                throw new OneKeyLocalError(
+                  'startBatchCreateAccountsFlow params is undefined',
+                );
+              }
+
+              showBatchCreateAccountProcessingDialog({
+                navigation,
+              });
+              await timerUtils.wait(600);
+
+              try {
+                const result =
+                  await backgroundApiProxy.serviceBatchCreateAccount.startBatchCreateAccountsFlowForUserCreation(
+                    isAdvancedMode
+                      ? {
+                          mode: 'advanced',
+                          saveToCache: true,
+                          params: checkIsDefined(advancedParams),
+                        }
+                      : {
+                          mode: 'normal',
+                          saveToCache: true,
+                          params: checkIsDefined(normalParams),
+                        },
+                  );
+
+                if (result?.accountsForCreate) {
+                  setEditMode(false);
+                }
+              } catch (error) {
+                console.log(error);
+                throw error;
+              }
             } else {
-              normalParams = {
-                walletId,
-                networkId,
-                deriveType,
-                indexes: Object.entries(normalSelectedIndexes)
-                  .filter(([, v]) => v)
-                  .map(([k]) => parseInt(k, 10)),
-                saveToDb: true,
-                hideCheckingDeviceLoading: true,
-                showUIProgress: true,
-              };
-            }
-            if (!normalParams && !advancedParams) {
-              throw new Error(
-                'startBatchCreateAccountsFlow params is undefined',
-              );
-            }
-
-            showBatchCreateAccountProcessingDialog({
-              navigation,
-            });
-            await timerUtils.wait(600);
-
-            const result =
-              await backgroundApiProxy.serviceBatchCreateAccount.startBatchCreateAccountsFlow(
-                isAdvancedMode
-                  ? {
-                      mode: 'advanced',
-                      params: checkIsDefined(advancedParams),
-                    }
-                  : {
-                      mode: 'normal',
-                      params: checkIsDefined(normalParams),
-                    },
-              );
-
-            if (result?.accountsForCreate) {
+              // Only removals, navigate back
               setEditMode(false);
+              navigation.pop();
             }
           }}
         >
@@ -803,8 +1046,13 @@ function BatchCreateAccountPreviewPage({
             flexDirection="row"
             alignItems="center"
           >
-            <Stack>
+            {/* Let the select-all block yield to a wide pager on narrow
+                screens instead of pushing the settings and pager controls
+                past the footer edge; the label wraps rather than clipping. */}
+            <Stack flexShrink={1} minWidth={0}>
               <Checkbox
+                testID="account-manager-checkbox"
+                labelContainerProps={{ flexShrink: 1 }}
                 onChange={(val) => {
                   selectCheckBox({
                     val,
@@ -816,47 +1064,30 @@ function BatchCreateAccountPreviewPage({
                   id: ETranslations.global_generate_amount_select,
                 })}
                 value={(() => {
-                  const notExistAccounts = accounts.filter(
-                    (account) => !account.existsInDb,
-                  );
+                  let allChecked = true;
+                  let allUnchecked = true;
 
-                  if (notExistAccounts.length === 0) {
-                    return 'indeterminate';
+                  for (const account of accounts) {
+                    const state = getAccountCheckedState(account);
+                    if (state) {
+                      allUnchecked = false;
+                    } else {
+                      allChecked = false;
+                    }
                   }
 
-                  // advanced mode
-                  if (isAdvancedMode) {
-                    const excludedAccounts = notExistAccounts.filter(
-                      (account) =>
-                        advanceExcludedIndexes?.[account.pathIndex ?? -1] ===
-                        true,
-                    );
-                    if (excludedAccounts.length === 0) {
-                      return true;
-                    }
-                    if (excludedAccounts.length === notExistAccounts.length) {
-                      return false;
-                    }
-                    return 'indeterminate';
-                  }
-
-                  // normal mode
-                  const selectedAccounts = notExistAccounts.filter(
-                    (account) =>
-                      normalSelectedIndexes[account.pathIndex ?? -1] === true,
-                  );
-                  if (selectedAccounts.length === 0) {
+                  if (accounts.length === 0) {
                     return false;
                   }
-                  if (selectedAccounts.length === notExistAccounts.length) {
-                    return true;
-                  }
+                  if (allChecked) return true;
+                  if (allUnchecked) return false;
                   return 'indeterminate';
                 })()}
               />
             </Stack>
             <Stack flex={1} />
             <IconButton
+              testID="account-manager-state-icon-btn"
               icon="SliderThreeOutline"
               mr="$3"
               borderRadius="$2"
@@ -899,6 +1130,7 @@ function BatchCreateAccountPreviewPage({
               <ButtonGroup.Item
                 testID="batch-create-account-preview-page-number"
                 opacity={1}
+                px="$3"
                 onPress={() => {
                   showBatchCreateAccountPreviewPageNumberDialog({
                     page,

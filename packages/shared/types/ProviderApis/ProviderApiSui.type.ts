@@ -1,8 +1,13 @@
 import type {
   ExecuteTransactionRequestType,
-  SignedTransaction,
+  SuiTransactionBlockResponse,
   SuiTransactionBlockResponseOptions,
-} from '@mysten/sui.js';
+} from '@mysten/sui/jsonRpc';
+import type {
+  SignedTransaction,
+  SuiSignAndExecuteTransactionInput,
+  SuiSignTransactionInput,
+} from '@mysten/wallet-standard';
 
 type IIdentifierString = `${string}:${string}`;
 type IIdentifierArray = readonly IIdentifierString[];
@@ -36,8 +41,8 @@ export type ISignTransactionBlockInput = {
   account: IWalletAccount;
   chain: IIdentifierString;
 };
-
-export type ISignTransactionBlockOutput = SignedTransaction;
+// TODO: ISignTransactionBlockOutput type
+export type ISignTransactionBlockOutput = any;
 
 export type ISignMessageInput = {
   messageSerialize: string;
@@ -48,20 +53,6 @@ export type ISignMessageInput = {
 export type IPushTxParams = {
   rawTx: string;
 };
-export type ISignPsbtParams = {
-  psbtHex: string;
-  options: { autoFinalized: boolean; isBtcWalletProvider: boolean };
-};
-
-export type ISignPsbtsParams = {
-  psbtHexs: string[];
-  options: { autoFinalized: boolean; isBtcWalletProvider: boolean };
-};
-
-export type IPushPsbtParams = {
-  psbtHex: string;
-};
-
 export type ITxInscription = {
   inscriptionId: string;
   inscriptionNumber: number;
@@ -99,3 +90,29 @@ export type IDecodedPsbt = {
   hasScammerAddress: boolean;
   warning: string;
 };
+
+export interface ISuiSignMessageOutput {
+  messageBytes: string;
+  signature: string;
+}
+
+export type IOneKeySuiSignTransactionInput = Omit<
+  SuiSignTransactionInput,
+  'transaction' | 'signal'
+> & {
+  transaction: string;
+};
+
+export type IOneKeySuiSignTransactionOutput = SignedTransaction;
+
+export type IOneKeySuiSignAndExecuteTransactionInput = Omit<
+  SuiSignAndExecuteTransactionInput,
+  'transaction' | 'signal'
+> & {
+  transaction: string;
+};
+
+// wallet-standard's SuiSignAndExecuteTransactionBlockOutput is typed against
+// its own nested sui sdk 1.x; alias to our 2.x response type (same runtime shape)
+export type IOneKeySuiSignAndExecuteTransactionOutput =
+  SuiTransactionBlockResponse;

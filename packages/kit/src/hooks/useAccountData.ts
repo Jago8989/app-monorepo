@@ -1,3 +1,6 @@
+import { useMemo } from 'react';
+
+import { noop } from 'lodash';
 import { useIntl } from 'react-intl';
 
 import type { IDBWallet } from '@onekeyhq/kit-bg/src/dbs/local/types';
@@ -6,6 +9,8 @@ import type {
   IAccountDeriveTypes,
   IVaultSettings,
 } from '@onekeyhq/kit-bg/src/vaults/types';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 import type { INetworkAccount } from '@onekeyhq/shared/types/account';
 
@@ -25,7 +30,7 @@ type IUseAccountDataResult = {
   addressType: string | undefined;
 };
 
-export function useAccountData<T extends IUseAccountDataResult>({
+export function useAccountData({
   accountId,
   networkId,
   walletId,
@@ -34,23 +39,69 @@ export function useAccountData<T extends IUseAccountDataResult>({
   accountId?: string;
   networkId?: string;
   walletId?: string;
-  options?: IPromiseResultOptions<T>;
+  options?: IPromiseResultOptions<IUseAccountDataResult>;
 }) {
   const intl = useIntl();
   const { serviceAccount, serviceNetwork } = backgroundApiProxy;
+
+  if (accountId && networkId) {
+    const info = { accountId, networkId, walletId };
+    noop(info);
+  }
+
+  const fallbackResult = useMemo<IUseAccountDataResult>(
+    () => ({
+      account: undefined,
+      network: undefined,
+      wallet: undefined,
+      vaultSettings: undefined,
+      deriveType: undefined,
+      deriveInfo: undefined,
+      addressType: undefined,
+    }),
+    [],
+  );
+
   const { result, isLoading, run } = usePromiseResult<IUseAccountDataResult>(
     async () => {
       let deriveType: IAccountDeriveTypes | undefined;
       let deriveInfo: IAccountDeriveInfo | undefined;
       let addressType: string | undefined;
 
+      const getAccount = async () => {
+        if (!accountId || !networkId) {
+          return undefined;
+        }
+        try {
+          return await serviceAccount.getAccount({
+            accountId,
+            networkId,
+          });
+        } catch (error) {
+          if (accountUtils.isAllNetworkMockAccount({ accountId })) {
+            throw error;
+          }
+          const dbAccount = await serviceAccount.getDBAccountSafe({
+            accountId,
+          });
+          const indexedAccount = dbAccount?.indexedAccountId
+            ? await serviceAccount.getIndexedAccountSafe({
+                id: dbAccount.indexedAccountId,
+              })
+            : undefined;
+          if (!dbAccount || (dbAccount.indexedAccountId && !indexedAccount)) {
+            defaultLogger.accountSelector.perf.trace('consumerReadSkipped', {
+              consumer: 'useAccountData',
+              reason: dbAccount ? 'indexed-account-removed' : 'account-removed',
+            });
+            return undefined;
+          }
+          throw error;
+        }
+      };
+
       const [account, network, wallet, vaultSettings] = await Promise.all([
-        accountId && networkId
-          ? serviceAccount.getAccount({
-              accountId,
-              networkId,
-            })
-          : undefined,
+        getAccount(),
         networkId
           ? serviceNetwork.getNetwork({
               networkId,
@@ -65,24 +116,53 @@ export function useAccountData<T extends IUseAccountDataResult>({
       ]);
 
       if (account && networkId) {
-        const [addressTypeResp, deriveResp] = await Promise.all([
-          serviceAccount.getAccountAddressType({
-            accountId: account.id,
-            networkId,
-            address: account.address,
-          }),
-          serviceNetwork.getDeriveTypeByTemplate({
-            networkId,
-            template: account.template,
-          }),
-        ]);
+        const accountAddress =
+          account.address || account.addressDetail?.address;
 
-        addressType = addressTypeResp.typeKey
-          ? intl.formatMessage({ id: addressTypeResp.typeKey })
-          : addressTypeResp.type ?? '';
+        if (account.template) {
+          const [addressTypeResp, deriveResp] = await Promise.all([
+            serviceAccount.getAccountAddressType({
+              accountId: account.id,
+              networkId,
+              address: account.address,
+            }),
+            serviceNetwork.getDeriveTypeByTemplate({
+              networkId,
+              template: account.template,
+              accountId: account.id,
+            }),
+          ]);
+          addressType = addressTypeResp.typeKey
+            ? intl.formatMessage({ id: addressTypeResp.typeKey })
+            : (addressTypeResp.type ?? '');
 
-        deriveType = deriveResp.deriveType;
-        deriveInfo = deriveResp.deriveInfo;
+          deriveType = deriveResp.deriveType;
+          deriveInfo = deriveResp.deriveInfo;
+        } else {
+          const [addressTypeResp, deriveTypeResp, deriveInfoResp] =
+            await Promise.all([
+              serviceAccount.getAccountAddressType({
+                accountId: account.id,
+                networkId,
+                address: accountAddress,
+              }),
+              serviceNetwork.getDeriveTypeByAddress({
+                networkId,
+                address: accountAddress,
+              }),
+              serviceNetwork.getDeriveInfoByAddress({
+                networkId,
+                address: accountAddress,
+              }),
+            ]);
+
+          addressType = addressTypeResp.typeKey
+            ? intl.formatMessage({ id: addressTypeResp.typeKey })
+            : (addressTypeResp.type ?? '');
+
+          deriveType = deriveTypeResp;
+          deriveInfo = deriveInfoResp?.item;
+        }
       }
 
       const obj: IUseAccountDataResult = {
@@ -98,18 +178,12 @@ export function useAccountData<T extends IUseAccountDataResult>({
     },
     [accountId, intl, networkId, serviceAccount, serviceNetwork, walletId],
     {
-      initResult: {
-        account: undefined,
-        network: undefined,
-        wallet: undefined,
-        vaultSettings: undefined,
-        deriveType: undefined,
-        deriveInfo: undefined,
-        addressType: undefined,
-      },
+      initResult: fallbackResult,
       ...options,
     },
   );
+
+  const resolvedResult = result ?? fallbackResult;
 
   const {
     account,
@@ -119,7 +193,7 @@ export function useAccountData<T extends IUseAccountDataResult>({
     deriveType,
     deriveInfo,
     addressType,
-  } = result;
+  } = resolvedResult;
   return {
     account,
     wallet,

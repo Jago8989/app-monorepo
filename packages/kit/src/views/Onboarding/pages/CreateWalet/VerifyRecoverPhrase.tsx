@@ -11,15 +11,16 @@ import {
   XStack,
   YStack,
 } from '@onekeyhq/components';
-import { ensureSensitiveTextEncoded } from '@onekeyhq/core/src/secret';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
+import { useUserWalletProfile } from '@onekeyhq/kit/src/hooks/useUserWalletProfile';
 import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import type { IOnboardingParamList } from '@onekeyhq/shared/src/routes';
 import { EOnboardingPages } from '@onekeyhq/shared/src/routes';
+import { ensureSensitiveTextEncoded } from '@onekeyhq/shared/src/utils/sensitiveTextUtils';
 
 function WordButton({
   children,
@@ -34,6 +35,7 @@ function WordButton({
   }, [children, onPress]);
   return (
     <Button
+      testID="onboarding-handle-press-btn"
       borderWidth={2}
       focusVisibleStyle={{
         bg: '$bgActive',
@@ -102,8 +104,8 @@ export function VerifyRecoveryPhrase({
   }, [mnemonic, servicePassword]);
 
   const [selectedWords, setSelectedWords] = useState<string[]>([]);
-
-  const handleConfirm = useCallback(() => {
+  const { isSoftwareWalletOnlyUser } = useUserWalletProfile();
+  const handleConfirm = useCallback(async () => {
     if (verifyRecoveryPhrases && phrases) {
       const isValid = selectedWords.every((word, index) => {
         const [wordIndex] = verifyRecoveryPhrases[index];
@@ -111,11 +113,34 @@ export function VerifyRecoveryPhrase({
       });
 
       if (isValid) {
+        if (route.params?.isBackup) {
+          if (route.params?.walletId) {
+            await backgroundApiProxy.serviceAccount.updateWalletBackupStatus({
+              walletId: route.params?.walletId,
+              isBackedUp: true,
+            });
+          }
+          Toast.success({
+            title: intl.formatMessage({
+              id: ETranslations.backup_recovery_phrase_backed_up,
+            }),
+          });
+          navigation.popStack();
+          return;
+        }
+
         navigation.push(EOnboardingPages.FinalizeWalletSetup, {
           mnemonic,
+          isWalletBackedUp: true,
         });
-        defaultLogger.account.wallet.createWallet({
-          isBiometricVerificationSet: settings.isBiologyAuthSwitchOn,
+        defaultLogger.account.wallet.walletAdded({
+          status: 'success',
+          addMethod: 'CreateWallet',
+          details: {
+            isBiometricSet: settings.isBiologyAuthSwitchOn,
+            unbackedUp: false,
+          },
+          isSoftwareWalletOnlyUser,
         });
       } else {
         Toast.error({
@@ -129,13 +154,16 @@ export function VerifyRecoveryPhrase({
       }
     }
   }, [
-    intl,
-    mnemonic,
-    navigation,
+    verifyRecoveryPhrases,
     phrases,
     selectedWords,
+    route.params?.isBackup,
+    route.params?.walletId,
+    navigation,
+    mnemonic,
     settings.isBiologyAuthSwitchOn,
-    verifyRecoveryPhrases,
+    isSoftwareWalletOnlyUser,
+    intl,
   ]);
 
   return (

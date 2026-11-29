@@ -4,6 +4,7 @@ import {
   backgroundClass,
   backgroundMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import type { IOneKeyError } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
@@ -40,7 +41,7 @@ class ServicePromise extends ServiceBase {
     this._rejectExpiredCallbacks();
   }
 
-  private callbacks: Array<IPromiseContainerCallback> = [];
+  private callbacks: Record<number, IPromiseContainerCallback | undefined> = {};
 
   // TODO increase timeout as hardware sign transaction may take a long time
   //    can set timeout for each callback
@@ -54,16 +55,16 @@ class ServicePromise extends ServiceBase {
     resolve,
     reject,
     data,
-  }: IPromiseContainerCallbackCreate) {
+  }: IPromiseContainerCallbackCreate): number {
     latestId += 1;
     if (latestId <= 0) {
-      throw new Error(
+      throw new OneKeyLocalError(
         `PromiseContainer ERROR: callback id can NOT negative, id=${latestId}`,
       );
     }
     if (this.callbacks[latestId]) {
       // TODO custom error
-      throw new Error(
+      throw new OneKeyLocalError(
         `PromiseContainer ERROR: callback exists, id=${latestId}`,
       );
     }
@@ -78,6 +79,11 @@ class ServicePromise extends ServiceBase {
     return latestId;
   }
 
+  hasCallback(id: number | string) {
+    const callbackId = Number(id);
+    return this.callbacks[callbackId]?.id === callbackId;
+  }
+
   @backgroundMethod()
   async rejectCallback({ id, error }: IPromiseContainerReject) {
     this._processCallback({
@@ -89,7 +95,11 @@ class ServicePromise extends ServiceBase {
 
   @backgroundMethod()
   async resolveCallback({ id, data }: IPromiseContainerResolve) {
-    this._processCallback({
+    this.resolveCallbackSync({ id, data });
+  }
+
+  resolveCallbackSync({ id, data }: IPromiseContainerResolve) {
+    return this._processCallback({
       method: 'resolve',
       id,
       data,
@@ -115,8 +125,9 @@ class ServicePromise extends ServiceBase {
     if (!id) {
       console.error('ServicePromise processCallback ERROR: id not exists');
     }
-    const callbackInfo = this.callbacks[id as number];
-    if (callbackInfo) {
+    const callbackId = Number(id);
+    const callbackInfo = this.callbacks[callbackId];
+    if (callbackInfo?.id === callbackId) {
       if (method === 'reject') {
         if (callbackInfo.reject) {
           callbackInfo.reject(error);
@@ -129,11 +140,13 @@ class ServicePromise extends ServiceBase {
         }
       }
       this.removeCallback(id);
+      return true;
     }
+    return false;
   }
 
   removeCallback(id: number | string) {
-    delete this.callbacks[id as number];
+    delete this.callbacks[Number(id)];
   }
 
   _rejectExpiredCallbacks() {
@@ -154,7 +167,7 @@ class ServicePromise extends ServiceBase {
       }
     }
     if (isCallbacksEmpty) {
-      this.callbacks = [];
+      this.callbacks = {};
     }
     setTimeout(() => {
       this._rejectExpiredCallbacks();

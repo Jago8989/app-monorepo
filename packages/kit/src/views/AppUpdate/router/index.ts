@@ -11,6 +11,19 @@ const WhatsNew = LazyLoadPage(
   () => import('@onekeyhq/kit/src/views/AppUpdate/pages/WhatsNew'),
 );
 
+const DownloadVerify = LazyLoadPage(
+  () => import('@onekeyhq/kit/src/views/AppUpdate/pages/DownloadVerify'),
+);
+
+const ManualInstall = LazyLoadPage(
+  () => import('@onekeyhq/kit/src/views/AppUpdate/pages/ManualInstall'),
+);
+
+const FeaturedChangelogPreview = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/AppUpdate/pages/FeaturedChangelogPreview'),
+);
+
 export const AppUpdateRouter: IModalFlowNavigatorConfig<
   EAppUpdateRoutes,
   IAppUpdatePagesParamList
@@ -18,9 +31,23 @@ export const AppUpdateRouter: IModalFlowNavigatorConfig<
   {
     name: EAppUpdateRoutes.UpdatePreview,
     component: UpdatePreview,
+    rewrite: '/preview',
   },
   {
     name: EAppUpdateRoutes.WhatsNew,
     component: WhatsNew,
+  },
+  {
+    name: EAppUpdateRoutes.DownloadVerify,
+    component: DownloadVerify,
+  },
+  {
+    name: EAppUpdateRoutes.ManualInstall,
+    component: ManualInstall,
+  },
+  {
+    name: EAppUpdateRoutes.FeaturedChangelogPreview,
+    component: FeaturedChangelogPreview,
+    rewrite: '/changelog-preview',
   },
 ];

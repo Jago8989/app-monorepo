@@ -7,8 +7,15 @@ import { pubkeyToCfxAddress } from '@onekeyhq/core/src/chains/cfx/sdkCfx';
 import type { IEncodedTxCfx } from '@onekeyhq/core/src/chains/cfx/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
 import { uncompressPublicKey } from '@onekeyhq/core/src/secret';
-import type { IEncodedTx, IUnsignedTxPro } from '@onekeyhq/core/src/types';
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
@@ -25,6 +32,10 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
 import type { IFeeInfoUnit } from '@onekeyhq/shared/types/fee';
 import type { IToken } from '@onekeyhq/shared/types/token';
 import type {
@@ -57,6 +68,7 @@ import type {
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
   IApproveInfo,
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -178,11 +190,13 @@ export default class Vault extends VaultBase {
     const { tokenInfo } = transferInfo;
 
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
 
     if (!tokenInfo) {
-      throw new Error(
+      throw new OneKeyLocalError(
         'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
       );
     }
@@ -228,7 +242,7 @@ export default class Vault extends VaultBase {
       approveInfo as IApproveInfo;
 
     if (!tokenInfo) {
-      throw new Error(
+      throw new OneKeyLocalError(
         'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
       );
     }
@@ -314,9 +328,18 @@ export default class Vault extends VaultBase {
       }
     }
 
-    const finalActions = mergeAssetTransferActions(
-      [action, extraNativeTransferAction].filter(Boolean),
-    );
+    let finalActions: IDecodedTxAction[] = [];
+
+    if (
+      action?.type === EDecodedTxActionType.UNKNOWN &&
+      extraNativeTransferAction
+    ) {
+      finalActions = [extraNativeTransferAction];
+    } else {
+      finalActions = mergeAssetTransferActions(
+        [action, extraNativeTransferAction].filter(Boolean),
+      );
+    }
 
     const decodedTx: IDecodedTx = {
       txid: encodedTx.hash || '',
@@ -481,6 +504,25 @@ export default class Vault extends VaultBase {
       return this._buildUnsignedTxFromEncodedTx(encodedTx as IEncodedTxCfx);
     }
     throw new OneKeyInternalError();
+  }
+
+  override async buildParseTransactionParams({
+    encodedTx,
+  }: {
+    encodedTx: IEncodedTxCfx | undefined;
+  }) {
+    if (!encodedTx) {
+      return { encodedTx };
+    }
+    const { to, data, value } = encodedTx;
+
+    return Promise.resolve({
+      encodedTx: {
+        to,
+        data,
+        value,
+      },
+    });
   }
 
   async _buildUnsignedTxFromEncodedTx(
@@ -751,5 +793,45 @@ export default class Vault extends VaultBase {
         storageLimit,
       },
     });
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const chainId = await this.getNetworkChainId();
+    const client = new sdkCfx.Conflux({
+      url: params.rpcUrl,
+      networkId: Number(chainId),
+    });
+    const start = performance.now();
+    const bestBlockNumber = await client.getEpochNumber();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const chainId = await this.getNetworkChainId();
+    const client = new sdkCfx.Conflux({
+      url: rpcUrl,
+      networkId: Number(chainId),
+    });
+    const txId = await client.sendRawTransaction(signedTx.rawTx);
+    console.log('broadcastTransaction END:', {
+      txid: txId,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: txId,
+    };
   }
 }

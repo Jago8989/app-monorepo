@@ -1,26 +1,14 @@
-import { useCallback } from 'react';
-
 import { useIntl } from 'react-intl';
 
-import { Toast } from '@onekeyhq/components';
+import { useAppUpdatePersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { getAppUpdateProgressScope } from '@onekeyhq/shared/src/appUpdate';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { useDownloadProgress } from '@onekeyhq/shared/src/modules3rdParty/auto-update';
 
-import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
-
 export function DownloadProgress() {
   const intl = useIntl();
-  const onSuccess = useCallback(() => {}, []);
-  const onFailed = useCallback(
-    (e: { message: string }) => {
-      Toast.error({
-        title: intl.formatMessage({ id: ETranslations.global_update_failed }),
-      });
-      void backgroundApiProxy.serviceAppUpdate.notifyFailed(e);
-    },
-    [intl],
-  );
-  const percent = useDownloadProgress(onSuccess, onFailed);
+  const [info] = useAppUpdatePersistAtom();
+  const percent = useDownloadProgress(getAppUpdateProgressScope(info));
   return intl.formatMessage(
     { id: ETranslations.update_downloading_package },
     { progress: percent },

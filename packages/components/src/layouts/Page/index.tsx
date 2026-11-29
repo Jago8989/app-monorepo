@@ -1,12 +1,12 @@
 import { useMemo, useRef } from 'react';
 
-import { withStaticProperties } from 'tamagui';
+import { withStaticProperties } from '@onekeyhq/components/src/shared/tamagui';
 
 import { PageBody } from './PageBody';
-import { PageClose } from './PageClose';
+import { PageBackButton, PageClose, PageCloseButton } from './PageClose';
 import { PageContainer } from './PageContainer';
+import { PageContentContainer } from './PageContentContainer';
 import { PageContext } from './PageContext';
-import { Every, PageEvery } from './PageEvery';
 import { PageFooter } from './PageFooter';
 import {
   FooterActions,
@@ -15,29 +15,46 @@ import {
 } from './PageFooterActions';
 import { PageHeader } from './PageHeader';
 import { PageLifeCycle } from './PageLifeCycle';
+import { PageOverlayOwner } from './PageOverlayOwner';
 
 import type { IPageFooterRef } from './PageContext';
 import type { IPageProps } from './type';
-import type { IScrollViewRef } from '../ScrollView';
-import type { NativeScrollPoint } from 'react-native';
 
-export type { IPageProps, IPageFooterProps, IPageLifeCycle } from './type';
+export type {
+  IPageProps,
+  IPageFooterProps,
+  IPageFooterSafeAreaBottomMode,
+  IPageLifeCycle,
+  IPageContentContainerProps,
+  IPageContentContainerLayout,
+} from './type';
+
+const DEFAULT_SCROLL_PROPS = { showsVerticalScrollIndicator: false };
 
 function PageProvider({
   children,
-  skipLoading = false,
   scrollEnabled = false,
-  scrollProps = { showsVerticalScrollIndicator: false },
+  scrollProps = DEFAULT_SCROLL_PROPS,
   safeAreaEnabled = true,
   fullPage,
+  testID,
+  backgroundColor,
+  directFooter,
   onMounted,
   onUnmounted,
   onClose,
   onCancel,
   onConfirm,
+  shouldRedirect,
+  onRedirected,
 }: IPageProps) {
   const footerRef = useRef<IPageFooterRef>({});
   const closeExtraRef = useRef<{ flag?: string }>({});
+
+  const redirect = useMemo(() => !!shouldRedirect?.(), [shouldRedirect]);
+  const pagePortalId = useMemo(() => {
+    return Math.random().toString();
+  }, []);
   const value = useMemo(
     () => ({
       scrollEnabled,
@@ -45,21 +62,34 @@ function PageProvider({
       safeAreaEnabled,
       footerRef,
       closeExtraRef,
+      pagePortalId,
     }),
-    [safeAreaEnabled, scrollEnabled, scrollProps],
+    [pagePortalId, safeAreaEnabled, scrollEnabled, scrollProps],
   );
 
-  const isEnablePageLifeCycle = onMounted || onUnmounted || onClose || onCancel;
+  const isEnablePageLifeCycle =
+    onMounted || onUnmounted || onClose || onCancel || onRedirected;
 
   return (
     <>
-      <PageContext.Provider value={value}>
-        <PageContainer skipLoading={skipLoading} fullPage={fullPage}>
-          {children}
-        </PageContainer>
-      </PageContext.Provider>
+      {redirect ? null : (
+        <PageContext.Provider value={value}>
+          <PageOverlayOwner>
+            <PageContainer
+              fullPage={fullPage}
+              testID={testID}
+              backgroundColor={backgroundColor}
+              directFooter={directFooter}
+            >
+              {children}
+            </PageContainer>
+          </PageOverlayOwner>
+        </PageContext.Provider>
+      )}
       {isEnablePageLifeCycle ? (
         <PageLifeCycle
+          shouldRedirect={shouldRedirect}
+          onRedirected={onRedirected}
           onMounted={onMounted}
           onUnmounted={onUnmounted}
           onCancel={onCancel}
@@ -68,7 +98,6 @@ function PageProvider({
           closeExtraRef={closeExtraRef}
         />
       ) : null}
-      <PageEvery />
     </>
   );
 }
@@ -77,11 +106,15 @@ export const Page = withStaticProperties(PageProvider, {
   Header: PageHeader,
   Body: PageBody,
   Footer: PageFooter,
+  Container: PageContentContainer,
   FooterActions,
   CancelButton: FooterCancelButton,
   ConfirmButton: FooterConfirmButton,
   Close: PageClose,
-  Every,
+  CloseButton: PageCloseButton,
+  BackButton: PageBackButton,
 });
 
 export * from './hooks';
+
+export * from './iPadModalPageContext';

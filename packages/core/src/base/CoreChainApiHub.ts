@@ -4,6 +4,7 @@ import CoreAllNetwork from '../chains/all';
 import CoreChainAlph from '../chains/alph';
 import CoreChainAptos from '../chains/aptos';
 import CoreChainBch from '../chains/bch';
+import CoreChainBfc from '../chains/bfc';
 import CoreChainBtc from '../chains/btc';
 import CoreChainCfx from '../chains/cfx';
 import CoreChainCkb from '../chains/ckb';
@@ -17,16 +18,20 @@ import CoreChainKaspa from '../chains/kaspa';
 import CoreChainLightning from '../chains/lightning';
 import CoreChainLtc from '../chains/ltc';
 import CoreChainNear from '../chains/near';
+import CoreChainNeo from '../chains/neo';
 import CoreChainNeurai from '../chains/neurai';
 import CoreChainNexa from '../chains/nexa';
 import CoreChainNostr from '../chains/nostr';
 import CoreChainSol from '../chains/sol';
 // import CoreChainStc from '../chains/stc';
+import CoreChainStarknet from '../chains/starknet';
+import CoreChainStellar from '../chains/stellar';
 import CoreChainSui from '../chains/sui';
 import CoreChainTon from '../chains/ton';
 import CoreChainTron from '../chains/tron';
-// import CoreChainXmr from '../chains/xmr';
+import CoreChainXmr from '../chains/xmr';
 import CoreChainXrp from '../chains/xrp';
+import CoreChainZcash from '../chains/zcash';
 
 export class CoreChainApiHub {
   onekeyall = new CoreAllNetwork();
@@ -73,7 +78,7 @@ export class CoreChainApiHub {
 
   fil = new CoreChainFil();
 
-  // xmr = new CoreChainXmr();
+  xmr = new CoreChainXmr();
 
   nexa = new CoreChainNexa();
 
@@ -86,4 +91,13 @@ export class CoreChainApiHub {
   ckb = new CoreChainCkb();
 
   alph = new CoreChainAlph();
+
+  bfc = new CoreChainBfc();
+
+  neo = new CoreChainNeo();
+
+  stellar = new CoreChainStellar();
+
+  zec = new CoreChainZcash();
+  starknet = new CoreChainStarknet();
 }

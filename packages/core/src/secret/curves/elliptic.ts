@@ -1,23 +1,66 @@
-// eslint-disable-next-line max-classes-per-file
+/* eslint-disable max-classes-per-file */
 import BigNumber from 'bignumber.js';
 import elliptic from 'elliptic';
+
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import RN_QUICK_CRYPTO from '@onekeyhq/shared/src/modules3rdParty/react-native-quick-crypto';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import { parse256 } from '../bip32';
 
 import type { IBaseCurve, ICurveForKD } from './base';
 
 type IEllipticBasePoint = elliptic.curve.base.BasePoint;
+type IQuickCryptoCurveName = 'secp256k1' | 'prime256v1';
+type IQuickCryptoSetPrivateKeyInput = Parameters<
+  ReturnType<typeof RN_QUICK_CRYPTO.createECDH>['setPrivateKey']
+>[0];
 
 function checkBufferIsNotEmpty(buff: Buffer) {
   if (buff?.length === 0) {
-    throw new Error('Curve call ERROR: Buffer is empty');
+    throw new OneKeyLocalError('Curve call ERROR: Buffer is empty');
   }
+}
+
+function canUseQuickCryptoEC(): boolean {
+  return Boolean(platformEnv.isNative) && !platformEnv.isJest;
+}
+
+function compressPublicKey(publicKey: Buffer): Buffer {
+  if (publicKey.length === 33 && (publicKey[0] === 2 || publicKey[0] === 3)) {
+    return publicKey;
+  }
+  if (publicKey.length !== 65 || publicKey[0] !== 4) {
+    throw new OneKeyLocalError('Invalid public key.');
+  }
+
+  const compressedPublicKey = Buffer.alloc(33);
+  compressedPublicKey[0] = publicKey[64] & 1 ? 3 : 2;
+  publicKey.copy(compressedPublicKey, 1, 1, 33);
+  return compressedPublicKey;
+}
+
+function publicFromPrivateByQuickCrypto({
+  curveName,
+  privateKey,
+}: {
+  curveName: IQuickCryptoCurveName;
+  privateKey: Buffer;
+}): Buffer {
+  const ecdh = RN_QUICK_CRYPTO.createECDH(curveName);
+  ecdh.setPrivateKey(privateKey as unknown as IQuickCryptoSetPrivateKeyInput);
+  return compressPublicKey(
+    Buffer.from(ecdh.getPublicKey() as unknown as Uint8Array),
+  );
 }
 
 class EllipticECWrapper implements ICurveForKD {
   groupOrder: BigNumber;
 
-  constructor(private curve: elliptic.ec) {
+  constructor(
+    private curve: elliptic.ec,
+    private quickCryptoCurveName?: IQuickCryptoCurveName,
+  ) {
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     this.groupOrder = new BigNumber(curve.n!.toString());
   }
@@ -33,7 +76,7 @@ class EllipticECWrapper implements ICurveForKD {
     } else if (publicKey.length == 65 && publicKey[0] === 4) {
       toCompressed = true;
     } else {
-      throw new Error('Invalid public key.');
+      throw new OneKeyLocalError('Invalid public key.');
     }
 
     return Buffer.from(
@@ -46,6 +89,13 @@ class EllipticECWrapper implements ICurveForKD {
 
   publicFromPrivate(privateKey: Buffer): Buffer {
     checkBufferIsNotEmpty(privateKey);
+
+    if (this.quickCryptoCurveName && canUseQuickCryptoEC()) {
+      return publicFromPrivateByQuickCrypto({
+        curveName: this.quickCryptoCurveName,
+        privateKey,
+      });
+    }
 
     return Buffer.from(
       this.curve.keyFromPrivate(privateKey).getPublic().encodeCompressed(),
@@ -83,6 +133,7 @@ class EllipticECWrapper implements ICurveForKD {
     ]);
   }
 
+  // https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki#public-parent-key--public-child-key
   getChildPublicKey(IL: Buffer, parentPublicKey: Buffer): Buffer | null {
     checkBufferIsNotEmpty(IL);
     checkBufferIsNotEmpty(parentPublicKey);
@@ -143,9 +194,14 @@ class EllipticEDDSAWrapper implements IBaseCurve {
 const secp256k1: ICurveForKD = new EllipticECWrapper(
   // eslint-disable-next-line new-cap
   new elliptic.ec('secp256k1'),
+  'secp256k1',
 );
 // eslint-disable-next-line new-cap
-const nistp256: ICurveForKD = new EllipticECWrapper(new elliptic.ec('p256'));
+const nistp256: ICurveForKD = new EllipticECWrapper(
+  // eslint-disable-next-line new-cap
+  new elliptic.ec('p256'),
+  'prime256v1',
+);
 const ed25519: IBaseCurve = new EllipticEDDSAWrapper(
   // eslint-disable-next-line new-cap
   new elliptic.eddsa('ed25519'),

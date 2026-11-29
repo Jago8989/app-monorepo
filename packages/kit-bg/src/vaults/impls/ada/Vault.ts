@@ -16,18 +16,23 @@ import type {
   IEncodedTxAda,
 } from '@onekeyhq/core/src/chains/ada/types';
 import {
-  decodeSensitiveText,
-  encodeSensitiveText,
+  decodeSensitiveTextAsync,
+  encodeSensitiveTextAsync,
 } from '@onekeyhq/core/src/secret';
-import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
 import {
-  InsufficientBalance,
   InvalidAddress,
   LowerTransactionAmountError,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
@@ -41,7 +46,15 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
-import { EOnChainHistoryTxType } from '@onekeyhq/shared/types/history';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
+import {
+  EEarnLabels,
+  EInternalStakingAction,
+  type IInternalDappTxParams,
+} from '@onekeyhq/shared/types/staking';
 import {
   EDecodedTxActionType,
   EDecodedTxStatus,
@@ -58,10 +71,12 @@ import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
 import sdk from './sdkAda';
 import { getChangeAddress } from './sdkAda/adaUtils';
+import { ClientAda } from './sdkAda/ClientAda';
 
 import type { IDBUtxoAccount, IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -111,19 +126,28 @@ export default class Vault extends VaultBase {
     }
     const transferInfo = transfersInfo[0];
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
     const { to, amount, tokenInfo } = transferInfo;
     const dbAccount = (await this.getAccount()) as IDBUtxoAccount;
     const { path, addresses, xpub } = dbAccount;
     const network = await this.getNetwork();
     const { decimals, feeMeta } = network;
-    const utxos = await this._collectUTXOsInfoByApi({
-      address: dbAccount.address,
-      path,
-      addresses,
-      xpub,
-    });
+    const utxos = (
+      await this._collectUTXOsInfoByApi({
+        address: dbAccount.address,
+        path,
+        addresses,
+        xpub,
+      })
+    )
+      // Native transfer filter datumHash is null
+      .filter(
+        (utxo) => utxo.datum_hash === null || utxo.datum_hash === undefined,
+      );
+
     const amountBN = new BigNumber(amount);
 
     let output;
@@ -230,20 +254,93 @@ export default class Vault extends VaultBase {
         isMine: output.address === account.address,
       }));
 
+    // For staking transactions, outputs may be empty (e.g., stake delegation)
+    // Only use transferInfo.to as fallback when it's a staking transaction
+    const isStakingTx = encodedTx.staking?.isStakingTx === true;
+    const toAddress =
+      utxoTo[0]?.address ??
+      (isStakingTx ? encodedTx.transferInfo?.to : undefined);
+
     let actions: IDecodedTxAction[] = [
       {
         type: EDecodedTxActionType.UNKNOWN,
         unknownAction: {
           from: account.address,
-          to: utxoTo[0].address,
+          to: toAddress,
         },
       },
     ];
 
     const nativeAmountMap = this._getOutputAmount(outputs, network.decimals);
 
+    // If stakingInfo is provided (internal staking page),
+    // use buildInternalStakingAction for proper UI rendering
+    if (unsignedTx.stakingInfo) {
+      const accountAddress = await this.getAccountAddress();
+      const isDelegate = unsignedTx.stakingInfo.label === EEarnLabels.Stake;
+
+      // Build stakingInfo with calculated send amount (only for delegate)
+      let stakingInfo = unsignedTx.stakingInfo;
+      let sendAmountAda = '0';
+      let sendAmountLovelace = '0';
+
+      if (isDelegate && nativeToken) {
+        // Calculate deposit: inputs - outputs - fee (fee is shown separately)
+        const inputsTotal = inputs.reduce((sum, input) => {
+          const lovelace = input.amount.find((a) => a.unit === 'lovelace');
+          return sum.plus(lovelace?.quantity ?? 0);
+        }, new BigNumber(0));
+        const outputsTotal = outputs.reduce(
+          (sum, output) => sum.plus(output.amount),
+          new BigNumber(0),
+        );
+        const depositLovelace = inputsTotal
+          .minus(outputsTotal)
+          .minus(encodedTx.fee);
+        const depositAda = depositLovelace.shiftedBy(-network.decimals);
+
+        if (depositLovelace.gt(0)) {
+          sendAmountAda = depositAda.toFixed();
+          sendAmountLovelace = depositLovelace.toFixed();
+          stakingInfo = {
+            ...unsignedTx.stakingInfo,
+            send: {
+              token: nativeToken,
+              amount: sendAmountAda,
+            },
+          };
+        }
+      }
+
+      const action = await this.buildInternalStakingAction({
+        stakingInfo,
+        accountAddress,
+        stakingToAddress: toAddress,
+      });
+
+      return {
+        txid: '',
+        owner: account.address,
+        signer: account.address,
+        nonce: 0,
+        actions: [action],
+        to: toAddress,
+        status: EDecodedTxStatus.Pending,
+        networkId: this.networkId,
+        accountId: this.accountId,
+        xpub: (account as IDBUtxoAccount).xpub,
+        extraInfo: null,
+        encodedTx,
+        totalFeeInNative: encodedTx.totalFeeInNative,
+        nativeAmount: sendAmountAda,
+        nativeAmountValue: sendAmountLovelace,
+      };
+    }
+
+    // Build sends array for normal transfers (non-staking transactions)
     if (nativeToken) {
       const sends = [];
+
       for (const output of outputs.filter((o) => !o.isChange)) {
         for (const asset of output.assets) {
           const token = await this.backgroundApi.serviceToken.getToken({
@@ -259,9 +356,10 @@ export default class Vault extends VaultBase {
               tokenIdOnNetwork: asset.unit,
               name: token.name,
               icon: token.logoURI ?? '',
-              amount: new BigNumber(asset.quantity)
-                .shiftedBy(-network.decimals)
-                .toFixed(),
+              amount: chainValueUtils.convertTokenChainValueToAmount({
+                value: asset.quantity,
+                token,
+              }),
               amountValue: asset.quantity,
               symbol: token.symbol,
             });
@@ -274,14 +372,16 @@ export default class Vault extends VaultBase {
           tokenIdOnNetwork: '',
           name: nativeToken.name,
           icon: nativeToken.logoURI ?? '',
-          amount: new BigNumber(output.amount)
-            .shiftedBy(-network.decimals)
-            .toFixed(),
+          amount: chainValueUtils.convertChainValueToAmount({
+            value: output.amount,
+            network,
+          }),
           amountValue: output.amount,
           symbol: network.symbol,
         });
       }
-      // put native token first
+
+      // Sort: put native token first
       sends.sort((a, b) => {
         if (a.isNative && !b.isNative) {
           return -1;
@@ -291,12 +391,13 @@ export default class Vault extends VaultBase {
         }
         return 0;
       });
+
       actions = [
         {
           type: EDecodedTxActionType.ASSET_TRANSFER,
           assetTransfer: {
             from: account.address,
-            to: utxoTo[0].address,
+            to: toAddress,
             sends,
             receives: [],
             utxoFrom,
@@ -312,7 +413,7 @@ export default class Vault extends VaultBase {
       signer: account.address,
       nonce: 0,
       actions,
-      to: utxoTo[0].address,
+      to: toAddress,
       status: EDecodedTxStatus.Pending,
       networkId: this.networkId,
       accountId: this.accountId,
@@ -376,17 +477,19 @@ export default class Vault extends VaultBase {
     });
   }
 
-  override getPrivateKeyFromImported(
+  override async getPrivateKeyFromImported(
     params: IGetPrivateKeyFromImportedParams,
   ): Promise<IGetPrivateKeyFromImportedResult> {
-    const input = decodeSensitiveText({ encodedText: params.input });
+    const input = await decodeSensitiveTextAsync({
+      encodedText: params.input,
+    });
     let privateKey = bufferUtils.bytesToHex(decodePrivateKeyByXprv(input));
-    privateKey = encodeSensitiveText({ text: privateKey });
+    privateKey = await encodeSensitiveTextAsync({ text: privateKey });
     return Promise.resolve({ privateKey });
   }
 
   override validateXprvt(xprvt: string): Promise<IXprvtValidation> {
-    const isValid = /^xprv/.test(xprvt) && xprvt.length >= 165;
+    const isValid = xprvt.startsWith('xprv') && xprvt.length >= 165;
     return Promise.resolve({ isValid });
   }
 
@@ -591,18 +694,36 @@ export default class Vault extends VaultBase {
 
   async getAccountAddressForDapp() {
     const dbAccount = (await this.getAccount()) as IDBUtxoAccount;
-    const CardanoApi = await sdk.getCardanoApi();
-    return CardanoApi.dAppGetAddresses([dbAccount.address]);
+    try {
+      const CardanoApi = await sdk.getCardanoApi();
+      return await CardanoApi.dAppGetAddresses([dbAccount.address]);
+    } catch (e) {
+      console.error('getAccountAddressForDapp ERROR:', e);
+      return [];
+    }
   }
 
   async getStakeAddressForDapp() {
     const dbAccount = (await this.getAccount()) as IDBUtxoAccount;
-    const stakeAddress = await this._getStakeAddress(dbAccount.address);
-    const CardanoApi = await sdk.getCardanoApi();
-    return CardanoApi.dAppGetAddresses([stakeAddress]);
+    try {
+      const stakeAddress = await this._getStakeAddress(dbAccount.address);
+      const CardanoApi = await sdk.getCardanoApi();
+      return await CardanoApi.dAppGetAddresses([stakeAddress]);
+    } catch (e) {
+      console.error('getStakeAddressForDapp ERROR:', e);
+      return [];
+    }
   }
 
-  async buildTxCborToEncodeTx(txHex: string): Promise<IEncodedTxAda> {
+  async buildTxCborToEncodeTx({
+    txHex,
+    isSignOnly,
+    partialSign,
+  }: {
+    txHex: string;
+    isSignOnly: boolean;
+    partialSign?: boolean;
+  }): Promise<IEncodedTxAda> {
     const dbAccount = (await this.getAccount()) as IDBUtxoAccount;
     const changeAddress = getChangeAddress(dbAccount);
     const stakeAddress = await this._getStakeAddress(dbAccount.address);
@@ -631,15 +752,72 @@ export default class Vault extends VaultBase {
     });
     const CardanoApi = await sdk.getCardanoApi();
     const addresses = associatedAddresses.map((i) => i.address);
-    const encodeTx = await CardanoApi.dAppConvertCborTxToEncodeTx(
+    const encodeTx = await CardanoApi.dAppConvertCborTxToEncodeTx({
       txHex,
       utxos,
       addresses,
       changeAddress,
+      isSignOnly,
+    });
+
+    defaultLogger.transaction.coinSelect.adaEncodedTx(
+      encodeTx as unknown as IEncodedTxAda,
     );
     return {
       ...encodeTx,
       changeAddress,
+      partialSign,
     };
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const start = performance.now();
+    const client = new ClientAda({ url: params.rpcUrl });
+    const result = await client.latestBlock();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: result.height,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const client = new ClientAda({ url: rpcUrl });
+    try {
+      await client.submitTx({ data: signedTx.rawTx });
+    } catch (err) {
+      console.error('broadcastTransaction ERROR:', err);
+      throw err;
+    }
+
+    console.log('broadcastTransaction END:', {
+      txid: signedTx.txid,
+      rawTx: signedTx.rawTx,
+    });
+
+    return {
+      ...params.signedTx,
+      txid: signedTx.txid,
+    };
+  }
+
+  override async buildInternalDappEncodedTx(
+    params: IInternalDappTxParams,
+  ): Promise<IEncodedTxAda> {
+    const { stakingAction } = params;
+    const encodedTx = await this.buildTxCborToEncodeTx({
+      txHex: params.internalDappTx as string,
+      isSignOnly: params.stakingAction !== EInternalStakingAction.Claim,
+    });
+
+    return encodedTx;
   }
 }

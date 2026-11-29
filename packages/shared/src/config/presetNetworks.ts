@@ -1,10 +1,34 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
-/* eslint-disable spellcheck/spell-checker */
+/* oxlint-disable @cspell/spellchecker */
+
+import { AGGREGATE_TOKEN_MOCK_NETWORK_ID } from '@onekeyhq/shared/src/consts/networkConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { memoFn } from '@onekeyhq/shared/src/utils/cacheUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 import { ENetworkStatus } from '@onekeyhq/shared/types';
 
 import platformEnv from '../platformEnv';
+
+export const dangerAggregateTokenNetworkRepresent: IServerNetwork = {
+  'chainId': '0',
+  'code': 'aggregate',
+  'decimals': 0,
+  'id': AGGREGATE_TOKEN_MOCK_NETWORK_ID,
+  'impl': 'aggregate',
+  'isTestnet': false,
+  'isAllNetworks': false,
+  'name': 'Aggregate Token Network',
+  'logoURI': '',
+  'shortcode': 'aggregate',
+  'shortname': 'aggregate',
+  'symbol': 'AGGREGATE',
+  'feeMeta': {
+    'decimals': 0,
+    'symbol': '0',
+  },
+  'defaultEnabled': false,
+  'isAggregateNetwork': true,
+  'status': ENetworkStatus.LISTED,
+};
 
 // dangerNetwork represents a virtual network
 export const dangerAllNetworkRepresent: IServerNetwork = {
@@ -21,7 +45,6 @@ export const dangerAllNetworkRepresent: IServerNetwork = {
   'shortname': 'onekeyall',
   'symbol': 'ALL NETWORKS',
   'feeMeta': {
-    'code': '',
     'decimals': 0,
     'symbol': '0',
   },
@@ -41,7 +64,6 @@ const eth: IServerNetwork = {
   'shortname': 'ETH',
   'decimals': 18,
   'feeMeta': {
-    'code': 'eth',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': true,
@@ -60,7 +82,7 @@ const eth: IServerNetwork = {
 };
 const bsc: IServerNetwork = {
   'impl': 'evm',
-  'chainId': '56',
+  'chainId': '56', // 0x38
   'id': 'evm--56',
   'name': 'BNB Chain',
   'symbol': 'BNB',
@@ -69,7 +91,6 @@ const bsc: IServerNetwork = {
   'shortname': 'BSC',
   'decimals': 18,
   'feeMeta': {
-    'code': 'bsc',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -97,7 +118,6 @@ const polygon: IServerNetwork = {
   'shortname': 'Polygon',
   'decimals': 18,
   'feeMeta': {
-    'code': 'polygon',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': true,
@@ -114,34 +134,6 @@ const polygon: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': true,
 };
-const fantom: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '250',
-  'id': 'evm--250',
-  'name': 'Fantom',
-  'symbol': 'FTM',
-  'code': 'fantom',
-  'shortcode': 'fantom',
-  'shortname': 'FTM',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'fantom',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 6,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/fantom.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const arbitrum: IServerNetwork = {
   'impl': 'evm',
   'chainId': '42161',
@@ -153,7 +145,6 @@ const arbitrum: IServerNetwork = {
   'shortname': 'Arbitrum',
   'decimals': 18,
   'feeMeta': {
-    'code': 'arbitrum',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -181,7 +172,6 @@ const avalanche: IServerNetwork = {
   'shortname': 'Avalanche',
   'decimals': 18,
   'feeMeta': {
-    'code': 'avalanche',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -198,34 +188,6 @@ const avalanche: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': true,
 };
-const okt: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '66',
-  'id': 'evm--66',
-  'name': 'OKX Chain',
-  'symbol': 'OKT',
-  'code': 'okt',
-  'shortcode': 'okt',
-  'shortname': 'OKC',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'okt',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 10,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/okx-chain.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const optimism: IServerNetwork = {
   'impl': 'evm',
   'chainId': '10',
@@ -237,7 +199,6 @@ const optimism: IServerNetwork = {
   'shortname': 'Optimism',
   'decimals': 18,
   'feeMeta': {
-    'code': 'optimism',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -254,62 +215,6 @@ const optimism: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': true,
 };
-const xdai: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '100',
-  'id': 'evm--100',
-  'name': 'Gnosis Chain',
-  'symbol': 'xDAI',
-  'code': 'xdai',
-  'shortcode': 'xdai',
-  'shortname': 'GNO',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'xdai',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 12,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/gno.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const celo: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '42220',
-  'id': 'evm--42220',
-  'name': 'Celo',
-  'symbol': 'CELO',
-  'code': 'celo',
-  'shortcode': 'celo',
-  'shortname': 'CELO',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'celo',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 16,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/celo.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const zksyncera: IServerNetwork = {
   'impl': 'evm',
   'chainId': '324',
@@ -321,7 +226,6 @@ const zksyncera: IServerNetwork = {
   'shortname': 'ZKSYNCERA',
   'decimals': 18,
   'feeMeta': {
-    'code': 'zksyncera',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -338,32 +242,6 @@ const zksyncera: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const zklinknova: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '810180',
-  'id': 'evm--810180',
-  'name': 'zkLink Nova',
-  'symbol': 'ETH',
-  'code': 'zklinknova',
-  'shortcode': 'zklinknova',
-  'shortname': 'zklink-nova',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'eth',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/zklinknova.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const opbnb: IServerNetwork = {
   'impl': 'evm',
   'chainId': '204',
@@ -375,7 +253,6 @@ const opbnb: IServerNetwork = {
   'shortname': 'obnb',
   'decimals': 18,
   'feeMeta': {
-    'code': 'bnb',
     'decimals': 9,
     'symbol': 'Gwei',
     'isWithL1BaseFee': true,
@@ -391,58 +268,6 @@ const opbnb: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const zora: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '7777777',
-  'id': 'evm--7777777',
-  'name': 'Zora',
-  'symbol': 'ETH',
-  'code': 'zora',
-  'shortcode': 'zora',
-  'shortname': 'zora',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'eth',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/zora.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const zetachain: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '7000',
-  'id': 'evm--7000',
-  'name': 'ZetaChain',
-  'symbol': 'ZETA',
-  'code': 'zetachain',
-  'shortcode': 'zetachain',
-  'shortname': 'zetachain-mainnet',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'zeta',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/zetachain.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const okb: IServerNetwork = {
   'impl': 'evm',
   'chainId': '196',
@@ -454,7 +279,6 @@ const okb: IServerNetwork = {
   'shortname': 'okb',
   'decimals': 18,
   'feeMeta': {
-    'code': 'okb',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -469,32 +293,6 @@ const okb: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const wemix: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1111',
-  'id': 'evm--1111',
-  'name': 'WEMIX3.0',
-  'symbol': 'WEMIX',
-  'code': 'wemix',
-  'shortcode': 'wemix',
-  'shortname': 'wemix',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'wemix',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/wemix.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const taiko: IServerNetwork = {
   'impl': 'evm',
   'chainId': '167000',
@@ -506,7 +304,6 @@ const taiko: IServerNetwork = {
   'shortname': 'tko-mainnet',
   'decimals': 18,
   'feeMeta': {
-    'code': 'eth',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -532,7 +329,6 @@ const scr: IServerNetwork = {
   'shortname': 'scr',
   'decimals': 18,
   'feeMeta': {
-    'code': 'eth',
     'decimals': 9,
     'symbol': 'Gwei',
     'isWithL1BaseFee': true,
@@ -559,7 +355,6 @@ const ronin: IServerNetwork = {
   'shortname': 'ronin',
   'decimals': 18,
   'feeMeta': {
-    'code': 'ron',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -585,7 +380,6 @@ const pulse: IServerNetwork = {
   'shortname': 'pls',
   'decimals': 18,
   'feeMeta': {
-    'code': 'pls',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -600,34 +394,6 @@ const pulse: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const polygonzkevm: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1101',
-  'id': 'evm--1101',
-  'name': 'Polygon Zkevm',
-  'symbol': 'ETH',
-  'code': 'polygonzkevm',
-  'shortcode': 'polygonzkevm',
-  'shortname': 'polygonzkevm',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'polygonzkevm',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/polygon-zkevm.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const octa: IServerNetwork = {
   'impl': 'evm',
   'chainId': '800001',
@@ -639,7 +405,6 @@ const octa: IServerNetwork = {
   'shortname': 'octa',
   'decimals': 18,
   'feeMeta': {
-    'code': 'octa',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -656,114 +421,6 @@ const octa: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const moonbeam: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1284',
-  'id': 'evm--1284',
-  'name': 'Moonbeam',
-  'symbol': 'GLMR',
-  'code': 'moonbeam',
-  'shortcode': 'moonbeam',
-  'shortname': 'mbeam',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'glmr',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/moonbeam.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const mode: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '34443',
-  'id': 'evm--34443',
-  'name': 'Mode',
-  'symbol': 'ETH',
-  'code': 'mode',
-  'shortcode': 'mode',
-  'shortname': 'mode',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'eth',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isWithL1BaseFee': true,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/mode.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const mvm: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '73927',
-  'id': 'evm--73927',
-  'name': 'Mixin',
-  'symbol': 'ETH',
-  'code': 'mvm',
-  'shortcode': 'mvm',
-  'shortname': 'MVM',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'mvm',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI':
-    'https://uni.onekey-asset.com/static/chain/mixin-virtual-machine.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const metis: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1088',
-  'id': 'evm--1088',
-  'name': 'Metis',
-  'symbol': 'METIS',
-  'code': 'metis',
-  'shortcode': 'metis',
-  'shortname': 'metis-andromeda',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'metis',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/metis.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const merlinmainnet: IServerNetwork = {
   'impl': 'evm',
   'chainId': '4200',
@@ -775,7 +432,6 @@ const merlinmainnet: IServerNetwork = {
   'shortname': 'Merlin-Mainnet',
   'decimals': 18,
   'feeMeta': {
-    'code': 'btc',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -801,7 +457,6 @@ const mantle: IServerNetwork = {
   'shortname': 'Mantle',
   'decimals': 18,
   'feeMeta': {
-    'code': 'mantle',
     'decimals': 9,
     'symbol': 'Gwei',
     'maxSendFeeUpRatio': 1.2,
@@ -830,7 +485,6 @@ const mantapacific: IServerNetwork = {
   'shortname': 'mantapacific',
   'decimals': 18,
   'feeMeta': {
-    'code': 'eth',
     'decimals': 9,
     'symbol': 'ETH',
     'maxSendFeeUpRatio': 1.2,
@@ -860,7 +514,6 @@ const linea: IServerNetwork = {
   'shortname': 'Linea',
   'decimals': 18,
   'feeMeta': {
-    'code': 'Linea',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -877,32 +530,6 @@ const linea: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const klaytn: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '8217',
-  'id': 'evm--8217',
-  'name': 'Klaytn',
-  'symbol': 'KLAY',
-  'code': 'klaytn',
-  'shortcode': 'klaytn',
-  'shortname': 'Cypress',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'klay',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/klaytn.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const kava: IServerNetwork = {
   'impl': 'evm',
   'chainId': '2222',
@@ -914,7 +541,6 @@ const kava: IServerNetwork = {
   'shortname': 'kava',
   'decimals': 18,
   'feeMeta': {
-    'code': 'kava',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -940,7 +566,6 @@ const iotex: IServerNetwork = {
   'shortname': 'iotex',
   'decimals': 18,
   'feeMeta': {
-    'code': 'iotex',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -957,32 +582,6 @@ const iotex: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const harmony: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1666600000',
-  'id': 'evm--1666600000',
-  'name': 'Harmony',
-  'symbol': 'ONE',
-  'code': 'harmony',
-  'shortcode': 'harmony',
-  'shortname': 'hmy-s0',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'one',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/harmony.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const flare: IServerNetwork = {
   'impl': 'evm',
   'chainId': '14',
@@ -994,7 +593,6 @@ const flare: IServerNetwork = {
   'shortname': 'flr',
   'decimals': 18,
   'feeMeta': {
-    'code': 'flr',
     'decimals': 9,
     'symbol': 'Gwei',
     'maxSendFeeUpRatio': 1.1,
@@ -1021,7 +619,6 @@ const fevm: IServerNetwork = {
   'shortname': 'FEVM',
   'decimals': 18,
   'feeMeta': {
-    'code': 'fevm',
     'decimals': 9,
     'symbol': 'Gwei',
     'maxSendFeeUpRatio': 1.1,
@@ -1050,7 +647,6 @@ const ethw: IServerNetwork = {
   'shortname': 'ETHW',
   'decimals': 18,
   'feeMeta': {
-    'code': 'ethw',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1078,7 +674,6 @@ const sepolia: IServerNetwork = {
   'shortname': 'Sepolia',
   'decimals': 18,
   'feeMeta': {
-    'code': 'sepolia',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1106,7 +701,6 @@ const etc: IServerNetwork = {
   'shortname': 'ETC',
   'decimals': 18,
   'feeMeta': {
-    'code': 'etc',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1134,7 +728,6 @@ const ace: IServerNetwork = {
   'shortname': 'ace',
   'decimals': 18,
   'feeMeta': {
-    'code': 'ace',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -1149,60 +742,6 @@ const ace: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const dymension: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1100',
-  'id': 'evm--1100',
-  'name': 'Dymension',
-  'symbol': 'DYM',
-  'code': 'dymension',
-  'shortcode': 'dymension',
-  'shortname': 'dymension',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'dym',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/dymension.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const dis: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '513100',
-  'id': 'evm--513100',
-  'name': 'DIS CHAIN',
-  'symbol': 'DIS',
-  'code': 'dis',
-  'shortcode': 'dis',
-  'shortname': 'DIS',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'dis',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/dis.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const cyeth: IServerNetwork = {
   'impl': 'evm',
   'chainId': '7560',
@@ -1214,7 +753,6 @@ const cyeth: IServerNetwork = {
   'shortname': 'cyeth',
   'decimals': 18,
   'feeMeta': {
-    'code': 'eth',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -1240,7 +778,6 @@ const cronos: IServerNetwork = {
   'shortname': 'CRO',
   'decimals': 18,
   'feeMeta': {
-    'code': 'cronos',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1257,32 +794,6 @@ const cronos: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const core: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '1116',
-  'id': 'evm--1116',
-  'name': 'Core',
-  'symbol': 'CORE',
-  'code': 'core',
-  'shortcode': 'core',
-  'shortname': 'core',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'core',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/core.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const cfxespace: IServerNetwork = {
   'impl': 'evm',
   'chainId': '1030',
@@ -1294,7 +805,6 @@ const cfxespace: IServerNetwork = {
   'shortname': 'CFXESPACE',
   'decimals': 18,
   'feeMeta': {
-    'code': 'cfxespace',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1311,59 +821,6 @@ const cfxespace: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const b2: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '223',
-  'id': 'evm--223',
-  'name': 'B² Mainnet',
-  'symbol': 'BTC',
-  'code': 'b2',
-  'shortcode': 'b2',
-  'shortname': 'b2',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'btc',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'maxSendFeeUpRatio': 1.1,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/b2.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-const bouncebit: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '6001',
-  'id': 'evm--6001',
-  'name': 'BounceBit',
-  'symbol': 'BB',
-  'code': 'bouncebit',
-  'shortcode': 'bouncebit',
-  'shortname': 'bouncebit-mainnet',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'bb',
-    'decimals': 9,
-    'symbol': 'Gwei',
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/bouncebit.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const boba: IServerNetwork = {
   'impl': 'evm',
   'chainId': '288',
@@ -1375,7 +832,6 @@ const boba: IServerNetwork = {
   'shortname': 'Boba',
   'decimals': 18,
   'feeMeta': {
-    'code': 'boba',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1392,35 +848,6 @@ const boba: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const blast: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '81457',
-  'id': 'evm--81457',
-  'name': 'Blast',
-  'symbol': 'BLAST',
-  'code': 'blast',
-  'shortcode': 'blast',
-  'shortname': 'blast',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'eth',
-    'decimals': 9,
-    'symbol': 'ETH',
-    'maxSendFeeUpRatio': 1.2,
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': true,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/logo/blast.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
 const btr: IServerNetwork = {
   'impl': 'evm',
   'chainId': '200901',
@@ -1432,7 +859,6 @@ const btr: IServerNetwork = {
   'shortname': 'btr',
   'decimals': 18,
   'feeMeta': {
-    'code': 'btc',
     'decimals': 9,
     'symbol': 'Gwei',
     'maxSendFeeUpRatio': 1.1,
@@ -1459,7 +885,6 @@ const base: IServerNetwork = {
   'shortname': 'Base',
   'decimals': 18,
   'feeMeta': {
-    'code': 'base',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1487,7 +912,6 @@ const bob: IServerNetwork = {
   'shortname': 'bob',
   'decimals': 18,
   'feeMeta': {
-    'code': 'eth',
     'decimals': 9,
     'symbol': 'Gwei',
   },
@@ -1502,6 +926,37 @@ const bob: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
+const katana: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '747474',
+  'id': 'evm--747474',
+  'name': 'Katana',
+  'symbol': 'ETH',
+  'code': 'katana',
+  'shortcode': 'katana',
+  'shortname': 'Katana',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': false,
+    'isWithL1BaseFee': true,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 9999,
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  // TODO(katana): replace with the official chain asset once ops uploads it
+  // (https://uni.onekey-asset.com/static/chain/katana.png); temporary URL from
+  // the earn stake-protocol list response.
+  'logoURI':
+    'https://uni-test.onekey-asset.com/dashboard/logo/upload_1784281571805.0.8864057938722496.0.webp',
+  'defaultEnabled': true,
+  'backendIndex': false,
+};
 const aurora: IServerNetwork = {
   'impl': 'evm',
   'chainId': '1313161554',
@@ -1513,7 +968,6 @@ const aurora: IServerNetwork = {
   'shortname': 'Aurora',
   'decimals': 18,
   'feeMeta': {
-    'code': 'aurora',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1530,63 +984,6 @@ const aurora: IServerNetwork = {
   'defaultEnabled': true,
   'backendIndex': false,
 };
-const holesky: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '17000',
-  'id': 'evm--17000',
-  'name': 'Ethereum Holesky Testnet',
-  'symbol': 'ETH',
-  'code': 'holesky',
-  'shortcode': 'holesky',
-  'shortname': 'Holesky',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'eth',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': true,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': false,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/holesky.png',
-  'defaultEnabled': false,
-  'backendIndex': false,
-};
-const zircuit: IServerNetwork = {
-  'impl': 'evm',
-  'chainId': '48900',
-  'id': 'evm--48900',
-  'name': 'Zircuit',
-  'symbol': 'ETH',
-  'code': 'zircuit',
-  'shortcode': 'zircuit',
-  'shortname': 'Zircuit',
-  'decimals': 18,
-  'feeMeta': {
-    'code': 'eth',
-    'decimals': 9,
-    'symbol': 'Gwei',
-    'isEIP1559FeeEnabled': false,
-    'isWithL1BaseFee': false,
-  },
-  'status': ENetworkStatus.LISTED,
-  'isTestnet': false,
-  'extensions': {
-    'position': 9999,
-    'isTokenSupported': false,
-    'isNFTEnabled': false,
-  },
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/zircuit.png',
-  'defaultEnabled': true,
-  'backendIndex': false,
-};
-
 const neox: IServerNetwork = {
   'impl': 'evm',
   'chainId': '47763',
@@ -1598,7 +995,6 @@ const neox: IServerNetwork = {
   'shortname': 'neox',
   'decimals': 18,
   'feeMeta': {
-    'code': 'gas',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1612,23 +1008,22 @@ const neox: IServerNetwork = {
     'isNFTEnabled': false,
   },
   'logoURI':
-    'https://uni-test.onekey-asset.com/dashboard/logo/upload_1729061779597.0.9121560531109869.0.png',
+    'https://uni.onekey-asset.com/dashboard/logo/upload_1729561119021.0.635920670130657.0.png',
   'defaultEnabled': true,
   'backendIndex': false,
 };
 
-const azero: IServerNetwork = {
+const dtc: IServerNetwork = {
   'impl': 'evm',
-  'chainId': '41455',
-  'id': 'evm--41455',
-  'name': 'Aleph Zero EVM',
-  'symbol': 'AZERO',
-  'code': 'alephazero',
-  'shortcode': 'alephazero',
-  'shortname': 'azero',
+  'chainId': '9798',
+  'id': 'evm--9798',
+  'name': 'DataTradeChain',
+  'symbol': 'DTT',
+  'code': 'dtc',
+  'shortcode': 'dtc',
+  'shortname': 'DTC',
   'decimals': 18,
   'feeMeta': {
-    'code': 'azero',
     'decimals': 9,
     'symbol': 'Gwei',
     'isEIP1559FeeEnabled': false,
@@ -1641,9 +1036,205 @@ const azero: IServerNetwork = {
     'isTokenSupported': true,
     'isNFTEnabled': false,
   },
-  'logoURI':
-    'https://uni-test.onekey-asset.com/dashboard/logo/upload_1729154636018.0.4269239559207918.0.svg',
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/dtc.png',
   'defaultEnabled': true,
+  'backendIndex': false,
+};
+
+const sonic: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '146',
+  'id': 'evm--146',
+  'name': 'Sonic',
+  'symbol': 'S',
+  'code': 'sonic',
+  'shortcode': 'sonic',
+  'shortname': 'sonic',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': true,
+    'isWithL1BaseFee': false,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 9999,
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/sonic.png',
+  'defaultEnabled': true,
+  'backendIndex': false,
+};
+
+const hsk: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '177',
+  'id': 'evm--177',
+  'name': 'HashKey Chain',
+  'symbol': 'HSK',
+  'code': 'hsk',
+  'shortcode': 'hsk',
+  'shortname': 'hsk',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': false,
+    'isWithL1BaseFee': true,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 9999,
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/hsk.png',
+  'defaultEnabled': false,
+  'backendIndex': false,
+};
+
+const sei: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '1329',
+  'id': 'evm--1329',
+  'name': 'Sei',
+  'symbol': 'SEI',
+  'code': 'sei',
+  'shortcode': 'sei',
+  'shortname': 'sei',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': false,
+    'isWithL1BaseFee': false,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 999,
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/sei.png',
+  'defaultEnabled': false,
+  'backendIndex': false,
+};
+
+const unichain: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '130',
+  'id': 'evm--130',
+  'name': 'Unichain',
+  'symbol': 'ETH',
+  'code': 'unichain',
+  'shortcode': 'unichain',
+  'shortname': 'unichain',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': true,
+    'isWithL1BaseFee': true,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 999,
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/logo/unichain.png',
+  'defaultEnabled': false,
+  'backendIndex': false,
+};
+
+const worldChain: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '480',
+  'id': 'evm--480',
+  'name': 'World Chain',
+  'symbol': 'ETH',
+  'code': 'worldchain',
+  'shortcode': 'worldchain',
+  'shortname': 'worldchain',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': false,
+    'isWithL1BaseFee': true,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 999,
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/world-chain.png',
+  'defaultEnabled': false,
+  'backendIndex': false,
+};
+
+const hyperEvm: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '999',
+  'id': 'evm--999',
+  'name': 'HyperEVM',
+  'symbol': 'HYPE',
+  'code': 'hyperevm',
+  'shortcode': 'hyperevm',
+  'shortname': 'hyperevm',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': false,
+    'isWithL1BaseFee': false,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'extensions': {
+    'position': 999,
+    'isTokenSupported': true,
+    'isNFTEnabled': true,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/hyper-evm.png',
+  'defaultEnabled': false,
+  'backendIndex': true,
+};
+
+const hoodi: IServerNetwork = {
+  'impl': 'evm',
+  'chainId': '560048',
+  'id': 'evm--560048',
+  'name': 'Hoodi Testnet',
+  'symbol': 'ETH',
+  'code': 'hoodi',
+  'shortcode': 'hoodi',
+  'shortname': 'Hoodi',
+  'decimals': 18,
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'Gwei',
+    'isEIP1559FeeEnabled': false,
+    'isWithL1BaseFee': false,
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': true,
+  'extensions': {
+    'position': 9999,
+    'isTokenSupported': false,
+    'isNFTEnabled': false,
+  },
+  'logoURI':
+    'https://uni.onekey-asset.com/dashboard/logo/upload_1756881610802.0.9132280905497288.0.jpeg',
+  'defaultEnabled': false,
   'backendIndex': false,
 };
 
@@ -1663,7 +1254,6 @@ const btc: IServerNetwork = {
   'shortname': 'BTC',
   'symbol': 'BTC',
   'feeMeta': {
-    'code': 'btc',
     'decimals': 8,
     'symbol': 'BTC',
   },
@@ -1685,7 +1275,6 @@ const tbtc: IServerNetwork = {
   'shortname': 'TBTC',
   'symbol': 'TBTC',
   'feeMeta': {
-    'code': 'tbtc',
     'decimals': 8,
     'symbol': 'TBTC',
   },
@@ -1706,7 +1295,6 @@ const sbtc: IServerNetwork = {
   'shortname': 'SBTC',
   'symbol': 'SBTC',
   'feeMeta': {
-    'code': 'sbtc',
     'decimals': 8,
     'symbol': 'SBTC',
   },
@@ -1727,7 +1315,6 @@ const doge: IServerNetwork = {
   'shortname': 'DOGE',
   'symbol': 'DOGE',
   'feeMeta': {
-    'code': 'doge',
     'decimals': 8,
     'symbol': 'DOGE',
   },
@@ -1749,12 +1336,56 @@ const bch: IServerNetwork = {
   'shortname': 'BCH',
   'symbol': 'BCH',
   'feeMeta': {
-    'code': 'bch',
     'decimals': 8,
     'symbol': 'BCH',
   },
   'defaultEnabled': true,
   'backendIndex': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const zec: IServerNetwork = {
+  'chainId': '0',
+  'code': 'zec',
+  'decimals': 8,
+  'id': 'zec--0',
+  'impl': 'zec',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/zec.png',
+  'name': 'Zcash',
+  'shortcode': 'zec',
+  'shortname': 'ZEC',
+  'symbol': 'ZEC',
+  'feeMeta': {
+    'decimals': 8,
+    'symbol': 'ZEC',
+  },
+  'defaultEnabled': true,
+  'backendIndex': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+// Monero is client-scanned: scanning is opt-in per account and costs real
+// bandwidth, so the network ships disabled by default.
+const xmr: IServerNetwork = {
+  'chainId': '0',
+  'code': 'xmr',
+  'decimals': 12,
+  'id': 'xmr--0',
+  'impl': 'xmr',
+  'isTestnet': false,
+  'logoURI': 'https://common.onekey-asset.com/chain/monero.png',
+  'name': 'Monero',
+  'shortcode': 'xmr',
+  'shortname': 'XMR',
+  'symbol': 'XMR',
+  'feeMeta': {
+    'decimals': 12,
+    'symbol': 'XMR',
+  },
+  'defaultEnabled': false,
+  // No backend indexer: the runtime is the only source of balances and history.
+  'backendIndex': false,
   'status': ENetworkStatus.LISTED,
 };
 
@@ -1771,7 +1402,6 @@ const ltc: IServerNetwork = {
   'shortname': 'LTC',
   'symbol': 'LTC',
   'feeMeta': {
-    'code': 'ltc',
     'decimals': 8,
     'symbol': 'LTC',
   },
@@ -1782,7 +1412,7 @@ const ltc: IServerNetwork = {
 
 const neurai: IServerNetwork = {
   'chainId': '0',
-  'code': 'neurai',
+  'code': 'xna',
   'decimals': 8,
   'id': 'neurai--0',
   'impl': 'neurai',
@@ -1793,7 +1423,6 @@ const neurai: IServerNetwork = {
   'shortname': 'XNA',
   'symbol': 'XNA',
   'feeMeta': {
-    'code': 'xna',
     'decimals': 8,
     'symbol': 'XNA',
   },
@@ -1814,7 +1443,6 @@ const tatom: IServerNetwork = {
   'shortname': 'TCosmos',
   'symbol': 'TATOM',
   'feeMeta': {
-    'code': 'tatom',
     'decimals': 6,
     'symbol': 'TATOM',
   },
@@ -1835,7 +1463,6 @@ const cosmoshub: IServerNetwork = {
   'shortname': 'Cosmos',
   'symbol': 'ATOM',
   'feeMeta': {
-    'code': 'cosmoshub',
     'decimals': 6,
     'symbol': 'ATOM',
   },
@@ -1856,7 +1483,6 @@ const osmosis: IServerNetwork = {
   'shortname': 'Osmosis',
   'symbol': 'OSMO',
   'feeMeta': {
-    'code': 'osmosis',
     'decimals': 6,
     'symbol': 'OSMO',
   },
@@ -1877,7 +1503,6 @@ const akash: IServerNetwork = {
   'shortname': 'Akash',
   'symbol': 'AKT',
   'feeMeta': {
-    'code': 'akash',
     'decimals': 6,
     'symbol': 'AKT',
   },
@@ -1885,20 +1510,19 @@ const akash: IServerNetwork = {
   'status': ENetworkStatus.LISTED,
 };
 
-const cryptoorgchain: IServerNetwork = {
+const cronosPosChain: IServerNetwork = {
   'chainId': 'crypto-org-chain-mainnet-1',
-  'code': 'cryptoorgchain',
+  'code': 'cronosposchain',
   'decimals': 8,
   'id': 'cosmos--crypto-org-chain-mainnet-1',
   'impl': 'cosmos',
   'isTestnet': false,
   'logoURI': 'https://uni.onekey-asset.com/static/chain/cryptoorg.png',
-  'name': 'Crypto.org',
-  'shortcode': 'cryptoorgchain',
-  'shortname': 'Crypto.org',
+  'name': 'Cronos POS Chain',
+  'shortcode': 'cronosposchain',
+  'shortname': 'Cronos POS Chain',
   'symbol': 'CRO',
   'feeMeta': {
-    'code': 'cryptoorgchain',
     'decimals': 8,
     'symbol': 'CRO',
   },
@@ -1919,7 +1543,6 @@ const fetchai: IServerNetwork = {
   'shortname': 'Fetch.ai',
   'symbol': 'FET',
   'feeMeta': {
-    'code': 'fetch',
     'decimals': 18,
     'symbol': 'FET',
   },
@@ -1940,7 +1563,6 @@ const juno: IServerNetwork = {
   'shortname': 'Juno',
   'symbol': 'JUNO',
   'feeMeta': {
-    'code': 'juno',
     'decimals': 6,
     'symbol': 'JUNO',
   },
@@ -1961,7 +1583,6 @@ const secret: IServerNetwork = {
   'shortname': 'Secret Network',
   'symbol': 'SCRT',
   'feeMeta': {
-    'code': 'secretnetwork',
     'decimals': 6,
     'symbol': 'SCRT',
   },
@@ -1982,11 +1603,70 @@ const celestia: IServerNetwork = {
   'shortname': 'Celestia',
   'symbol': 'TIA',
   'feeMeta': {
-    'code': 'tia',
     'decimals': 6,
     'symbol': 'TIA',
   },
   'defaultEnabled': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const bbn: IServerNetwork = {
+  'chainId': 'bbn-1',
+  'code': 'bbn',
+  'decimals': 6,
+  'id': 'cosmos--bbn-1',
+  'impl': 'cosmos',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/logo/babylon.png',
+  'name': 'Babylon Genesis',
+  'shortcode': 'bbn',
+  'shortname': 'BBN',
+  'symbol': 'BABY',
+  'feeMeta': {
+    'decimals': 6,
+    'symbol': 'UBBN',
+  },
+  'defaultEnabled': false,
+  'status': ENetworkStatus.LISTED,
+};
+
+const bbnTestnet: IServerNetwork = {
+  'chainId': 'bbn-test-5',
+  'code': 'tbbn',
+  'decimals': 6,
+  'id': 'cosmos--bbn-test-5',
+  'impl': 'cosmos',
+  'isTestnet': true,
+  'logoURI': 'https://uni.onekey-asset.com/static/logo/babylon.png',
+  'name': 'Babylon Testnet',
+  'shortcode': 'tbbn',
+  'shortname': 'TBBN',
+  'symbol': 'TBABY',
+  'feeMeta': {
+    'decimals': 6,
+    'symbol': 'UBBN',
+  },
+  'defaultEnabled': false,
+  'status': ENetworkStatus.LISTED,
+};
+
+const noble: IServerNetwork = {
+  'chainId': 'noble-1',
+  'code': 'noble',
+  'decimals': 6,
+  'id': 'cosmos--noble-1',
+  'impl': 'cosmos',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/noble.png',
+  'name': 'Noble',
+  'shortcode': 'noble',
+  'shortname': 'Noble',
+  'symbol': 'USDC',
+  'feeMeta': {
+    'decimals': 6,
+    'symbol': 'UUSDC',
+  },
+  'defaultEnabled': false,
   'status': ENetworkStatus.LISTED,
 };
 
@@ -2006,7 +1686,6 @@ const lightning: IServerNetwork = {
   'shortname': 'Lightning',
   'symbol': 'sats',
   'feeMeta': {
-    'code': 'lightning',
     'decimals': 0,
     'symbol': 'sats',
   },
@@ -2027,7 +1706,6 @@ const tlightning: IServerNetwork = {
   'shortname': 'LightningTestnet',
   'symbol': 'sats',
   'feeMeta': {
-    'code': 'lightning',
     'decimals': 0,
     'symbol': 'sats',
   },
@@ -2051,7 +1729,6 @@ const algo: IServerNetwork = {
   'shortname': 'ALGO',
   'symbol': 'ALGO',
   'feeMeta': {
-    'code': 'algo',
     'decimals': 6,
     'symbol': 'ALGO',
   },
@@ -2072,7 +1749,6 @@ const cardano: IServerNetwork = {
   'shortname': 'Cardano',
   'symbol': 'ADA',
   'feeMeta': {
-    'code': 'ada',
     'decimals': 6,
     'symbol': 'ada',
   },
@@ -2090,7 +1766,6 @@ const nostr: IServerNetwork = {
   feeMeta: {
     symbol: 'nostr',
     decimals: 0,
-    code: 'nostr',
   },
   decimals: 0,
   'status': ENetworkStatus.LISTED,
@@ -2109,12 +1784,11 @@ const ripple: IServerNetwork = {
   'impl': 'xrp',
   'isTestnet': false,
   'logoURI': 'https://uni.onekey-asset.com/static/chain/xrp.png',
-  'name': 'Ripple',
+  'name': 'XRP Ledger',
   'shortcode': 'xrp',
-  'shortname': 'Ripple',
+  'shortname': 'XRP Ledger',
   'symbol': 'XRP',
   'feeMeta': {
-    'code': 'xrp',
     'decimals': 6,
     'symbol': 'xrp',
   },
@@ -2135,12 +1809,32 @@ const tron: IServerNetwork = {
   'shortname': 'TRX',
   'symbol': 'TRX',
   'feeMeta': {
-    'code': 'trx',
     'decimals': 6,
     'symbol': 'TRX',
   },
   'defaultEnabled': true,
   'backendIndex': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const nile: IServerNetwork = {
+  'chainId': 'tron--0xcd8690dc',
+  'code': 'ttrx',
+  'decimals': 6,
+  'id': 'tron--0xcd8690dc',
+  'impl': 'tron',
+  'isTestnet': true,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/tron.png',
+  'name': 'Tron Nile Testnet',
+  'shortcode': 'ttrx',
+  'shortname': 'TTRX',
+  'symbol': 'TTRX',
+  'feeMeta': {
+    'decimals': 6,
+    'symbol': 'TTRX',
+  },
+  'defaultEnabled': true,
+  'backendIndex': false,
   'status': ENetworkStatus.LISTED,
 };
 
@@ -2157,7 +1851,6 @@ const near: IServerNetwork = {
   'shortname': 'Near',
   'symbol': 'NEAR',
   'feeMeta': {
-    'code': 'near',
     'decimals': 24,
     'symbol': 'NEAR',
   },
@@ -2181,30 +1874,8 @@ const sol: IServerNetwork = {
   'shortname': 'SOL',
   'symbol': 'SOL',
   'feeMeta': {
-    'code': 'sol',
     'decimals': 9,
     'symbol': 'SOL',
-  },
-  'defaultEnabled': true,
-  'status': ENetworkStatus.LISTED,
-};
-
-const polkadot: IServerNetwork = {
-  'chainId': 'polkadot',
-  'code': 'dot',
-  'decimals': 10,
-  'id': 'dot--polkadot',
-  'impl': 'dot',
-  'isTestnet': false,
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/polkadot.png',
-  'name': 'Polkadot',
-  'shortcode': 'dot',
-  'shortname': 'DOT',
-  'symbol': 'DOT',
-  'feeMeta': {
-    'code': 'dot',
-    'decimals': 10,
-    'symbol': 'DOT',
   },
   'defaultEnabled': true,
   'status': ENetworkStatus.LISTED,
@@ -2223,7 +1894,6 @@ const astar: IServerNetwork = {
   'shortname': 'ASTR',
   'symbol': 'ASTR',
   'feeMeta': {
-    'code': 'astar',
     'decimals': 18,
     'symbol': '18',
   },
@@ -2231,30 +1901,9 @@ const astar: IServerNetwork = {
   'status': ENetworkStatus.LISTED,
 };
 
-const kusama: IServerNetwork = {
-  'chainId': 'kusama',
-  'code': 'ksm',
-  'decimals': 12,
-  'id': 'dot--kusama',
-  'impl': 'dot',
-  'isTestnet': false,
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/kusama.png',
-  'name': 'Kusama',
-  'shortcode': 'ksm',
-  'shortname': 'KSM',
-  'symbol': 'KSM',
-  'feeMeta': {
-    'code': 'dot',
-    'decimals': 12,
-    'symbol': 'KSM',
-  },
-  'defaultEnabled': true,
-  'status': ENetworkStatus.LISTED,
-};
-
 const manta: IServerNetwork = {
   'chainId': 'manta',
-  'code': 'dot-manta',
+  'code': 'manta',
   'decimals': 18,
   'id': 'dot--manta',
   'impl': 'dot',
@@ -2265,7 +1914,6 @@ const manta: IServerNetwork = {
   'shortname': 'MANTA',
   'symbol': 'MANTA',
   'feeMeta': {
-    'code': 'manta',
     'decimals': 18,
     'symbol': 'MANTA',
   },
@@ -2273,22 +1921,101 @@ const manta: IServerNetwork = {
   'status': ENetworkStatus.LISTED,
 };
 
-const joystream: IServerNetwork = {
-  'chainId': 'joystream',
-  'code': 'dot-joystream',
-  'decimals': 10,
-  'id': 'dot--joystream',
+const hydradx: IServerNetwork = {
+  'chainId': 'hydration',
+  'code': 'hydration',
+  'decimals': 12,
+  'id': 'dot--hydration',
   'impl': 'dot',
   'isTestnet': false,
-  'logoURI': 'https://uni.onekey-asset.com/static/chain/joystream.png',
-  'name': 'Joystream',
-  'shortcode': 'joy',
-  'shortname': 'JOY',
-  'symbol': 'JOY',
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/hdx.png',
+  'name': 'Hydration',
+  'shortcode': 'hydration',
+  'shortname': 'HDX',
+  'symbol': 'HDX',
   'feeMeta': {
-    'code': 'joy',
+    'decimals': 12,
+    'symbol': 'HDX',
+  },
+  'defaultEnabled': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const assethubPolkadot: IServerNetwork = {
+  'chainId': 'polkadot-asset-hub',
+  'code': 'assetHub',
+  'decimals': 10,
+  'id': 'dot--asset-hub',
+  'impl': 'dot',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/dot-assethub.png',
+  'name': 'Polkadot AssetHub',
+  'shortcode': 'assetHub',
+  'shortname': 'DOT',
+  'symbol': 'DOT',
+  'feeMeta': {
     'decimals': 10,
-    'symbol': 'JOY',
+    'symbol': 'DOT',
+  },
+  'defaultEnabled': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const assethubKusama: IServerNetwork = {
+  'impl': 'dot',
+  'chainId': 'dot--kusama-assethub',
+  'id': 'dot--kusama-assethub',
+  'name': 'Kusama AssetHub',
+  'symbol': 'KSM',
+  'code': 'ksmAssetHub',
+  'shortcode': 'ksmAssetHub',
+  'shortname': 'KsmAssetHub',
+  'decimals': 12,
+  'feeMeta': {
+    'decimals': 12,
+    'symbol': 'KSM',
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/dot-ksm-assethub.png',
+  'defaultEnabled': false,
+};
+
+const bifrost: IServerNetwork = {
+  'chainId': 'bifrost-ksm',
+  'code': 'bifrost',
+  'decimals': 12,
+  'id': 'dot--bifrost-ksm',
+  'impl': 'dot',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/bnc.png',
+  'name': 'Bifrost Kusama',
+  'shortcode': 'bifrost',
+  'shortname': 'BNC',
+  'symbol': 'BNC',
+  'feeMeta': {
+    'decimals': 12,
+    'symbol': 'BNC',
+  },
+  'defaultEnabled': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const bifrostDot: IServerNetwork = {
+  'chainId': 'dot-bifrost',
+  'code': 'dot-bifrost',
+  'decimals': 12,
+  'id': 'dot--bifrost',
+  'impl': 'dot',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/bifrost.png',
+  'name': 'Bifrost Polkadot',
+  'shortcode': 'dot-bifrost',
+  'shortname': 'BNC',
+  'symbol': 'BNC',
+  'feeMeta': {
+    'decimals': 12,
+    'symbol': 'BNC',
   },
   'defaultEnabled': true,
   'status': ENetworkStatus.LISTED,
@@ -2307,7 +2034,6 @@ const kaspa: IServerNetwork = {
   'shortname': 'KAS',
   'symbol': 'KAS',
   'feeMeta': {
-    'code': 'kaspa',
     'decimals': 8,
     'symbol': 'KAS',
   },
@@ -2331,7 +2057,6 @@ const cfx: IServerNetwork = {
   'shortname': 'CFX',
   'symbol': 'CFX',
   'feeMeta': {
-    'code': 'cfx',
     'decimals': 18,
     'symbol': 'CFX',
   },
@@ -2352,7 +2077,6 @@ const nexa: IServerNetwork = {
   'shortname': 'Nexa',
   'symbol': 'NEX',
   'feeMeta': {
-    'code': 'nexa',
     'decimals': 2,
     'symbol': 'NEX',
   },
@@ -2373,7 +2097,6 @@ const dnx: IServerNetwork = {
   'shortname': 'DNX',
   'symbol': 'DNX',
   'feeMeta': {
-    'code': 'dnx',
     'decimals': 9,
     'symbol': 'DNX',
   },
@@ -2394,7 +2117,6 @@ const sui: IServerNetwork = {
   'shortname': 'SUI',
   'symbol': 'SUI',
   'feeMeta': {
-    'code': 'sui',
     'decimals': 9,
     'symbol': 'SUI',
   },
@@ -2415,7 +2137,6 @@ const fil: IServerNetwork = {
   'shortname': 'FIL',
   'symbol': 'FIL',
   'feeMeta': {
-    'code': 'fil',
     'decimals': 18,
     'symbol': 'FIL',
   },
@@ -2436,7 +2157,6 @@ const aptos: IServerNetwork = {
   'shortname': 'APT',
   'symbol': 'APT',
   'feeMeta': {
-    'code': 'apt',
     'decimals': 8,
     'symbol': 'APT',
   },
@@ -2446,7 +2166,7 @@ const aptos: IServerNetwork = {
 
 const ckb: IServerNetwork = {
   'chainId': 'nervos',
-  'code': 'nervos',
+  'code': 'ckb',
   'decimals': 8,
   'id': 'nervos--mainnet',
   'impl': 'nervos',
@@ -2457,7 +2177,6 @@ const ckb: IServerNetwork = {
   'shortname': 'CKB',
   'symbol': 'CKB',
   'feeMeta': {
-    'code': 'ckb',
     'decimals': 8,
     'symbol': 'CKB',
   },
@@ -2476,11 +2195,10 @@ const ton: IServerNetwork = {
   'name': 'TON',
   'shortcode': 'ton',
   'shortname': 'ton',
-  'symbol': 'TON',
+  'symbol': 'GRAM',
   'feeMeta': {
-    'code': 'TON',
     'decimals': 9,
-    'symbol': 'TON',
+    'symbol': 'GRAM',
   },
   'defaultEnabled': true,
   'status': ENetworkStatus.LISTED,
@@ -2499,7 +2217,6 @@ const scdo: IServerNetwork = {
   'shortname': 'SCDO',
   'symbol': 'SCDO',
   'feeMeta': {
-    'code': 'scdo',
     'decimals': 8,
     'symbol': 'SCDO',
   },
@@ -2520,7 +2237,6 @@ const alph: IServerNetwork = {
   'shortname': 'alph',
   'symbol': 'ALPH',
   'feeMeta': {
-    'code': 'ALPH',
     'decimals': 18,
     'symbol': 'ALPH',
   },
@@ -2528,16 +2244,132 @@ const alph: IServerNetwork = {
   'status': ENetworkStatus.LISTED,
 };
 
+const benfen: IServerNetwork = {
+  'chainId': 'mainnet',
+  'code': 'bfc',
+  'decimals': 9,
+  'id': 'bfc--mainnet',
+  'impl': 'bfc',
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/bfc.png',
+  'name': 'BenFen',
+  'shortcode': 'bfc',
+  'shortname': 'BFC',
+  'symbol': 'BFC',
+  'feeMeta': {
+    'decimals': 9,
+    'symbol': 'BFC',
+  },
+  'defaultEnabled': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const neoN3: IServerNetwork = {
+  'impl': 'neo',
+  'chainId': '3',
+  'id': 'neo--3',
+  'name': 'Neo N3',
+  'symbol': 'GAS',
+  'code': 'neon3',
+  'shortcode': 'neon3',
+  'shortname': 'neon3',
+  'decimals': 8,
+  'feeMeta': {
+    'decimals': 8,
+    'symbol': 'GAS',
+  },
+  'isTestnet': false,
+  'extensions': {
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/neon3.png',
+  'defaultEnabled': true,
+  'status': ENetworkStatus.LISTED,
+};
+
+const stellar: IServerNetwork = {
+  'impl': 'stellar',
+  'chainId': 'stellar',
+  'id': 'stellar--mainnet',
+  'code': 'stellar',
+  'decimals': 7,
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/stellar.png',
+  'name': 'Stellar',
+  'shortcode': 'stellar',
+  'shortname': 'XLM',
+  'symbol': 'XLM',
+  'feeMeta': {
+    'decimals': 7,
+    'symbol': 'XLM',
+  },
+  'defaultEnabled': true,
+  'isCustomNetwork': false,
+  'status': ENetworkStatus.LISTED,
+};
+
+const stellarTestnet: IServerNetwork = {
+  'impl': 'stellar',
+  'chainId': 'testnet',
+  'id': 'stellar--testnet',
+  'name': 'Stellar Testnet',
+  'symbol': 'XLM',
+  'code': 'tstellar',
+  'shortcode': 'tstellar',
+  'shortname': 'TXLM',
+  'decimals': 7,
+  'feeMeta': {
+    'decimals': 7,
+    'symbol': 'XLM',
+  },
+  'status': ENetworkStatus.LISTED,
+  'isTestnet': true,
+  'extensions': {
+    'isTokenSupported': true,
+    'isNFTEnabled': false,
+  },
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/stellar.png',
+  'defaultEnabled': true,
+};
+
+const starknet: IServerNetwork = {
+  'impl': 'starknet',
+  // Starknet chain ids are felt-encoded ASCII: 0x534e5f4d41494e === 'SN_MAIN'
+  'chainId': '0x534e5f4d41494e',
+  'id': 'starknet--mainnet',
+  'code': 'starknet',
+  'decimals': 18,
+  'isTestnet': false,
+  'logoURI': 'https://uni.onekey-asset.com/static/chain/starknet.png',
+  'name': 'Starknet',
+  'shortcode': 'starknet',
+  'shortname': 'STRK',
+  'symbol': 'STRK',
+  'feeMeta': {
+    'decimals': 18,
+    'symbol': 'STRK',
+  },
+  'defaultEnabled': true,
+  'isCustomNetwork': false,
+  'status': ENetworkStatus.LISTED,
+};
+
 const chainsOnlyEnabledInDev = [
   tatom, // Cosmos Testnet
 ];
 
+// The Web app (not web-embed) does not support the client-scanned privacy chains.
+const chainsUnsupportedOnWeb = new Set([zec, xmr]);
+
 export const presetNetworksMap = {
+  xmr,
   // btc & btc fork
   btc,
   doge,
   bch,
   ltc,
+  zec,
   neurai,
   tbtc,
   sbtc,
@@ -2546,78 +2378,63 @@ export const presetNetworksMap = {
   eth,
   bsc,
   polygon,
-  fantom,
   arbitrum,
   avalanche,
-  okt,
   optimism,
-  xdai,
-  celo,
   zksyncera,
-  zklinknova,
   opbnb,
-  zora,
-  zetachain,
   okb,
-  wemix,
   taiko,
   scr,
   ronin,
   pulse,
-  polygonzkevm,
   octa,
-  moonbeam,
-  mode,
-  mvm,
-  metis,
   merlinmainnet,
   mantle,
   mantapacific,
   linea,
-  klaytn,
   kava,
   iotex,
-  harmony,
   flare,
   fevm,
   ethw,
   sepolia,
   etc,
   ace,
-  dymension,
-  dis,
   cyeth,
   cronos,
-  core,
   cfxespace,
-  b2,
-  bouncebit,
   boba,
-  blast,
   btr,
   base,
   bob,
   aurora,
-  holesky,
-  zircuit,
   neox,
-  azero,
+  dtc,
+  sonic,
+  hsk,
+  unichain,
+  hoodi,
 
   // cosmos
   celestia,
   secret,
   juno,
   fetchai,
-  cryptoorgchain,
+  cronosPosChain,
   akash,
   osmosis,
   cosmoshub,
+  noble,
+
   // polkadot
-  polkadot,
   astar,
-  kusama,
   manta,
-  joystream,
+  hydradx,
+  bifrost,
+  bifrostDot,
+  assethubPolkadot,
+  assethubKusama,
 
   aptos,
   lightning,
@@ -2640,113 +2457,264 @@ export const presetNetworksMap = {
   alph,
   ton,
   scdo,
+  benfen,
+  neoN3,
+  stellar,
+  stellarTestnet,
+  starknet,
 };
 
-export const getPresetNetworks = memoFn((): IServerNetwork[] => [
-  dangerAllNetworkRepresent,
-  // btc & btc fork
-  btc,
-  doge,
-  bch,
-  ltc,
-  neurai,
-  tbtc,
-  sbtc,
-  // evm
-  eth,
-  bsc,
-  polygon,
-  fantom,
-  arbitrum,
-  avalanche,
-  okt,
-  optimism,
-  xdai,
-  celo,
-  zksyncera,
-  zklinknova,
-  opbnb,
-  zora,
-  zetachain,
-  okb,
-  wemix,
-  taiko,
-  scr,
-  ronin,
-  pulse,
-  polygonzkevm,
-  octa,
-  moonbeam,
-  mode,
-  mvm,
-  metis,
-  merlinmainnet,
-  mantle,
-  mantapacific,
-  linea,
-  klaytn,
-  kava,
-  iotex,
-  harmony,
-  flare,
-  fevm,
-  ethw,
-  sepolia,
-  etc,
-  ace,
-  dymension,
-  dis,
-  cyeth,
-  cronos,
-  core,
-  cfxespace,
-  b2,
-  bouncebit,
-  boba,
-  blast,
-  btr,
-  base,
-  bob,
-  aurora,
-  holesky,
-  zircuit,
-  neox,
-  azero,
-  // cosmos
-  celestia,
-  secret,
-  juno,
-  fetchai,
-  cryptoorgchain,
-  akash,
-  osmosis,
-  cosmoshub,
-  // polkadot
-  polkadot,
-  astar,
-  kusama,
-  manta,
-  joystream,
+export const getDefaultEnabledNetworksInAllNetworks = memoFn(
+  (): IServerNetwork[] => [
+    btc,
+    tron,
+    sol,
+    // top 20 tvl evm networks
+    eth,
+    bsc,
+    base,
+    arbitrum,
+    avalanche,
+    polygon,
+    optimism,
+    mantle,
+    cronos,
+    linea,
+    btr,
+    pulse,
+    scr,
+    bob,
+  ],
+);
 
-  aptos,
-  lightning,
-  tlightning,
-  cardano,
-  ripple,
-  nostr,
-  near,
-  tron,
-  cfx,
-  sol,
-  nexa,
-  kaspa,
-  dnx,
-  fil,
-  algo,
-  sui,
-  ckb,
-  alph,
-  ton,
-  scdo,
-  ...(platformEnv.isDev ? chainsOnlyEnabledInDev : []),
+/**
+ * Validates network codes in development mode
+ * - Checks if code and shortcode match for each network
+ * - Checks for duplicate code values
+ */
+function validateNetworkCodes(networks: IServerNetwork[]): void {
+  // Check if code and shortcode match for each network
+  const mismatchedNetworks = networks.filter(
+    (network) => network.code !== network.shortcode,
+  );
+
+  if (mismatchedNetworks.length > 0) {
+    throw new OneKeyLocalError(
+      `Found networks with mismatched code and shortcode values: ${mismatchedNetworks
+        .map((n) => `${n.name} (code: ${n.code}, shortcode: ${n.shortcode})`)
+        .join(', ')}`,
+    );
+  }
+
+  // Check for duplicate code values
+  const codeMap = new Map<string, IServerNetwork>();
+  const duplicateCodes: IServerNetwork[] = [];
+
+  for (const network of networks) {
+    if (codeMap.has(network.code)) {
+      duplicateCodes.push(network);
+    } else {
+      codeMap.set(network.code, network);
+    }
+  }
+
+  if (duplicateCodes.length > 0) {
+    throw new OneKeyLocalError(
+      `Found networks with duplicate code values: ${duplicateCodes
+        .map((n) => `${n.name} (code: ${n.code})`)
+        .join(', ')}`,
+    );
+  }
+}
+
+export const getPresetNetworks = memoFn((): IServerNetwork[] => {
+  const allNetworks = [
+    dangerAllNetworkRepresent,
+    // btc & btc fork
+    btc,
+    doge,
+    bch,
+    ltc,
+    zec,
+    neurai,
+    tbtc,
+    sbtc,
+    // evm
+    eth,
+    bsc,
+    polygon,
+    arbitrum,
+    avalanche,
+    optimism,
+    zksyncera,
+    opbnb,
+    okb,
+    taiko,
+    scr,
+    ronin,
+    pulse,
+    octa,
+    merlinmainnet,
+    mantle,
+    mantapacific,
+    linea,
+    kava,
+    iotex,
+    flare,
+    fevm,
+    ethw,
+    sepolia,
+    etc,
+    ace,
+    cyeth,
+    cronos,
+    cfxespace,
+    boba,
+    btr,
+    base,
+    bob,
+    katana,
+    aurora,
+    neox,
+    dtc,
+    sonic,
+    hsk,
+    sei,
+    unichain,
+    worldChain,
+    hyperEvm,
+    hoodi,
+
+    // cosmos
+    celestia,
+    secret,
+    juno,
+    fetchai,
+    cronosPosChain,
+    akash,
+    osmosis,
+    cosmoshub,
+    bbn,
+    bbnTestnet,
+    noble,
+
+    // polkadot
+    astar,
+    manta,
+    hydradx,
+    bifrost,
+    bifrostDot,
+    assethubPolkadot,
+    assethubKusama,
+
+    aptos,
+    lightning,
+    tlightning,
+    cardano,
+    ripple,
+    nostr,
+    near,
+    tron,
+    nile,
+    cfx,
+    sol,
+    nexa,
+    kaspa,
+    dnx,
+    xmr,
+    fil,
+    algo,
+    sui,
+    ckb,
+    alph,
+    ton,
+    scdo,
+    benfen,
+    neoN3,
+    stellar,
+    stellarTestnet,
+    starknet,
+    ...(platformEnv.isDev ? chainsOnlyEnabledInDev : []),
+  ];
+  const networks = platformEnv.isWeb
+    ? allNetworks.filter((network) => !chainsUnsupportedOnWeb.has(network))
+    : allNetworks;
+
+  // Only run validation in development mode
+  if (platformEnv.isDev) {
+    validateNetworkCodes(networks);
+  }
+
+  return networks;
+});
+
+// Robinhood Chain is delivered via the server network list instead of
+// presetNetworks, so feature switches below reference it by network id.
+export const ROBINHOOD_NETWORK_ID = 'evm--4663';
+
+// Network ids enabled by default under All Networks. Extends the preset list
+// with server-delivered chains that cannot live in presetNetworks.
+export const getDefaultEnabledNetworkIdsInAllNetworks = memoFn((): string[] => [
+  ...getDefaultEnabledNetworksInAllNetworks().map((network) => network.id),
+  ROBINHOOD_NETWORK_ID,
 ]);
+
+export const getNetworkIdsSupportFilterScamHistory = memoFn((): string[] => [
+  eth.id,
+  sol.id,
+  sepolia.id,
+  hoodi.id,
+  base.id,
+  optimism.id,
+  avalanche.id,
+  arbitrum.id,
+  bsc.id,
+  polygon.id,
+  etc.id,
+  tron.id,
+  hyperEvm.id,
+  ROBINHOOD_NETWORK_ID,
+]);
+
+type IMevProtectionProviderInfo = {
+  name: string;
+  logoURI: string;
+  logoURIDark?: string;
+};
+
+const blinkMevProtectionProvider: IMevProtectionProviderInfo = {
+  name: 'Blink',
+  logoURI: 'https://uni.onekey-asset.com/static/logo/blink.png',
+  logoURIDark: 'https://uni.onekey-asset.com/static/logo/blink_dark.png',
+};
+
+// Client fallback for the tx-confirm MEV badge; must mirror the vendor the
+// server actually broadcasts through. Blink only since OK-61501.
+export const getNetworksSupportMevProtection = memoFn(
+  (): Record<string, IMevProtectionProviderInfo> => ({
+    [eth.id]: blinkMevProtectionProvider,
+    [bsc.id]: blinkMevProtectionProvider,
+    [base.id]: blinkMevProtectionProvider,
+    [arbitrum.id]: blinkMevProtectionProvider,
+    [ROBINHOOD_NETWORK_ID]: blinkMevProtectionProvider,
+    [sol.id]: blinkMevProtectionProvider,
+    [sui.id]: {
+      name: 'Shio',
+      logoURI: 'https://uni.onekey-asset.com/static/logo/shio.png',
+    },
+  }),
+);
+
+export const getNetworksSupportBulkRevokeApproval = memoFn(
+  (): Record<string, boolean> => ({
+    [eth.id]: true,
+    [bsc.id]: true,
+    [polygon.id]: true,
+    [arbitrum.id]: true,
+    [avalanche.id]: true,
+    [optimism.id]: true,
+    [base.id]: true,
+    [hyperEvm.id]: true,
+    [ROBINHOOD_NETWORK_ID]: true,
+  }),
+);

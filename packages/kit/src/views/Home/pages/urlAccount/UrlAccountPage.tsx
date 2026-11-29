@@ -1,31 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { cloneDeep } from 'lodash';
 import { useIntl } from 'react-intl';
 
-import {
-  NavBackButton,
-  Page,
-  SizableText,
-  Spinner,
-  Stack,
-} from '@onekeyhq/components';
+import { Page, SizableText, Spinner, Stack } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import { useAppRoute } from '@onekeyhq/kit/src/hooks/useAppRoute';
 import { ProviderJotaiContextAccountOverview } from '@onekeyhq/kit/src/states/jotai/contexts/accountOverview';
-import {
-  useAccountSelectorActions,
-  useSelectedAccount,
-} from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useSelectedAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useAccountSelectorLazyAction } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector/actionsLazy';
+import { useJotaiContextRootStore } from '@onekeyhq/kit/src/states/jotai/utils/useJotaiContextRootStore';
+import { EJotaiContextStoreNames } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { WALLET_TYPE_WATCHING } from '@onekeyhq/shared/src/consts/dbConsts';
 import errorToastUtils from '@onekeyhq/shared/src/errors/utils/errorToastUtils';
-import errorUtils from '@onekeyhq/shared/src/errors/utils/errorUtils';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
-import { useDebugComponentRemountLog } from '@onekeyhq/shared/src/utils/debugUtils';
+import { useDebugComponentRemountLog } from '@onekeyhq/shared/src/utils/debug/debugUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
@@ -37,6 +31,16 @@ import { UrlAccountAutoReplaceHistory } from './UrlAccountAutoReplaceHistory';
 import { getPrevUrlAccount, urlAccountNavigation } from './urlAccountUtils';
 
 const sceneName = EAccountSelectorSceneName.homeUrlAccount;
+
+function useUrlAccountOverviewContextStoreInitData() {
+  const data = useMemo(
+    () => ({
+      storeName: EJotaiContextStoreNames.urlAccountOverview,
+    }),
+    [],
+  );
+  return data;
+}
 
 function UrlAccountPage() {
   return (
@@ -54,7 +58,7 @@ function UrlAccountAutoCreate({ redirectMode }: { redirectMode?: boolean }) {
   const routeParams = route.params as
     | { address: string; networkId?: string }
     | undefined;
-  const actions = useAccountSelectorActions();
+  const runAccountSelectorAction = useAccountSelectorLazyAction();
   const [urlAccountStatus, setUrlAccountStatus] = useState<
     'ok' | 'invalid' | undefined
   >();
@@ -111,7 +115,7 @@ function UrlAccountAutoCreate({ redirectMode }: { redirectMode?: boolean }) {
         }
       };
 
-      // eslint-disable-next-line spellcheck/spell-checker
+      // oxlint-disable-next-line @cspell/spellchecker
       // not full url like: /0x63ac73816EeB38514DaE6c46008baf55f1c59C9e
       if (!routeAddress && networkId) {
         routeAddress = networkId;
@@ -172,12 +176,15 @@ function UrlAccountAutoCreate({ redirectMode }: { redirectMode?: boolean }) {
             console.log(
               'URLAccountMount: updateSelectedAccountForSingletonAccount',
             );
-            return actions.current.updateSelectedAccountForSingletonAccount({
-              num: 0,
-              networkId,
-              walletId: WALLET_TYPE_WATCHING,
-              othersWalletAccountId: r?.accounts?.[0]?.id,
-            });
+            return runAccountSelectorAction(
+              'updateSelectedAccountForSingletonAccount',
+              {
+                num: 0,
+                networkId,
+                walletId: WALLET_TYPE_WATCHING,
+                othersWalletAccountId: r?.accounts?.[0]?.id,
+              },
+            );
           };
           await updateSelectedAccount();
           // en: Especially on mobile devices, especially Android, when performance is insufficient, the order of UI refresh and data update may be problematic, delay the update again to ensure data update
@@ -210,32 +217,23 @@ function UrlAccountAutoCreate({ redirectMode }: { redirectMode?: boolean }) {
     }, 0);
   }, [
     intl,
-    actions,
     navigation,
     redirectMode,
     isCurrentSelectedAccountNotUrlAccount,
+    runAccountSelectorAction,
   ]);
-
-  const backToHomePage = useCallback(() => {
-    urlAccountNavigation.replaceHomePage(navigation);
-  }, [navigation]);
-
-  const renderHeaderLeft = useCallback(
-    () => <NavBackButton onPress={backToHomePage} />,
-    [backToHomePage],
-  );
 
   if (urlAccountStatus === 'invalid') {
     return (
       <Page>
-        <Page.Header headerLeft={renderHeaderLeft} />
+        {/* <Page.Header headerLeft={renderHeaderLeft} /> */}
         <Stack flex={1} ai="center" jc="center">
           <SizableText size="$headingXl">
             {intl.formatMessage({ id: ETranslations.global_404_message })}
           </SizableText>
-          {process.env.NODE_ENV !== 'production' ? (
+          {/* {process.env.NODE_ENV !== 'production' ? (
             <SizableText my="$6">{JSON.stringify(routeParams)}</SizableText>
-          ) : null}
+          ) : null} */}
         </Stack>
       </Page>
     );
@@ -257,8 +255,13 @@ export function UrlAccountPageContainer() {
   useDebugComponentRemountLog({
     name: 'URLAccountMount:  UrlAccountPageContainer',
   });
+  useEffect(() => {
+    defaultLogger.app.router.pageMounted('UrlAccountPageContainer');
+  }, []);
+  const data = useUrlAccountOverviewContextStoreInitData();
+  const store = useJotaiContextRootStore(data);
   return (
-    <ProviderJotaiContextAccountOverview>
+    <ProviderJotaiContextAccountOverview store={store}>
       <AccountSelectorProviderMirror
         config={{
           sceneName,
@@ -276,8 +279,10 @@ export function UrlAccountLanding() {
   useDebugComponentRemountLog({
     name: 'URLAccountMount:  UrlAccountLanding',
   });
+  const data = useUrlAccountOverviewContextStoreInitData();
+  const store = useJotaiContextRootStore(data);
   return (
-    <ProviderJotaiContextAccountOverview>
+    <ProviderJotaiContextAccountOverview store={store}>
       <AccountSelectorProviderMirror
         config={{
           sceneName,

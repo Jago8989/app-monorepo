@@ -1,86 +1,84 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 
-import type { ISizableTextProps } from '@onekeyhq/components';
 import { Banner, Skeleton, Stack } from '@onekeyhq/components';
+import { EEnterMethod } from '@onekeyhq/shared/src/logger/scopes/discovery/scenes/dapp';
 import type { IDiscoveryBanner } from '@onekeyhq/shared/types/discovery';
 
-import type { IMatchDAppItemType } from '../../types';
+import { useBannerData } from '../../hooks/useBannerData';
+import { useWebSiteHandler } from '../../hooks/useWebSiteHandler';
+import { DiscoveryTestIDs } from '../../testIDs';
 
 export function DashboardBanner({
   banners,
-  handleOpenWebSite,
   isLoading,
+  autoplayEnabled,
 }: {
   banners: IDiscoveryBanner[];
-  handleOpenWebSite: ({
-    dApp,
-    webSite,
-    useSystemBrowser,
-  }: IMatchDAppItemType & { useSystemBrowser: boolean }) => void;
   isLoading: boolean | undefined;
+  autoplayEnabled: boolean;
 }) {
-  const data = useMemo(
+  const { data, closeAllBanners } = useBannerData(banners);
+  const handleWebSite = useWebSiteHandler();
+
+  const emptyComponent = useMemo(
     () =>
-      banners.map((i) => ({
-        ...i,
-        imgUrl: i.src,
-        title: i.title || '',
-        titleTextProps: {
-          maxWidth: '$96',
-          size: '$headingLg',
-          $gtMd: {
-            size: '$heading2xl',
-          },
-        } as ISizableTextProps,
-      })),
-    [banners],
+      isLoading ? (
+        <Skeleton
+          h={120}
+          w="100%"
+          $gtMd={{
+            w: 360,
+          }}
+        />
+      ) : undefined,
+    [isLoading],
   );
-  return (
-    <Banner
-      itemContainerStyle={{ p: '$5' }}
-      data={data}
-      isLoading={isLoading}
-      height={228}
-      $gtMd={{
-        height: 308,
-      }}
-      $gtLg={{
-        height: 404,
-      }}
-      itemTitleContainerStyle={{
-        bottom: 0,
-        right: 0,
-        left: 0,
-        px: '$10',
-        py: '$8',
-        $gtMd: {
-          px: '$14',
-          py: '$10',
-        },
-      }}
-      emptyComponent={
-        <Stack p="$5">
-          <Skeleton
-            h={188}
-            w="100%"
-            $gtMd={{
-              height: 268,
-            }}
-            $gtLg={{
-              height: 364,
-            }}
-          />
-        </Stack>
-      }
-      onItemPress={(item) => {
-        handleOpenWebSite({
+
+  const handleBannerItemPress = useCallback(
+    (item: IDiscoveryBanner) => {
+      if (item.href) {
+        handleWebSite({
           webSite: {
             url: item.href,
             title: item.href,
+            logo: undefined,
+            sortIndex: undefined,
           },
           useSystemBrowser: item.useSystemBrowser,
+          enterMethod: EEnterMethod.banner,
         });
+      }
+    },
+    [handleWebSite],
+  );
+
+  return (
+    <Stack
+      testID={DiscoveryTestIDs.bannerCarousel}
+      h={120}
+      w="100%"
+      $gtSm={{
+        w: 360,
       }}
-    />
+      justifyContent="center"
+      alignItems="center"
+    >
+      <Banner
+        autoplayEnabled={autoplayEnabled}
+        onBannerClose={closeAllBanners}
+        showCloseButton
+        showPaginationButton={false}
+        height={120}
+        w="100%"
+        $gtSm={{
+          w: 360,
+        }}
+        data={data}
+        isLoading={isLoading}
+        itemTitleContainerStyle={{ display: 'none' }}
+        emptyComponent={emptyComponent}
+        onItemPress={handleBannerItemPress}
+      />
+    </Stack>
   );
 }

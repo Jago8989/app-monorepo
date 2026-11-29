@@ -1,16 +1,17 @@
-import type { ICurrencyItem } from '@onekeyhq/kit/src/views/Setting/pages/Currency';
+import type { ICurrencyItem } from '@onekeyhq/shared/types';
 
 import { EAtomNames } from '../atomNames';
 import { globalAtom } from '../utils';
 
 export type ICurrencyPersistAtom = {
-  currencyItems: ICurrencyItem[];
+  currencyMap: Record<string, ICurrencyItem>;
+};
+export const currencyPersistAtomInitialValue: ICurrencyPersistAtom = {
+  currencyMap: {},
 };
 export const { target: currencyPersistAtom, use: useCurrencyPersistAtom } =
   globalAtom<ICurrencyPersistAtom>({
     persist: true,
     name: EAtomNames.currencyPersistAtom,
-    initialValue: {
-      currencyItems: [],
-    },
+    initialValue: currencyPersistAtomInitialValue,
   });

@@ -8,9 +8,8 @@ const SecureQRToastGallery = () => {
   const scanQrCode = useScanQrCode();
   return (
     <Layout
-      description=""
-      suggestions={[]}
-      boundaryConditions={[]}
+      getFilePath={() => __CURRENT_FILE_PATH__}
+      componentName="SecureQRToast"
       elements={[
         {
           title: 'SecureQRToast',
@@ -93,7 +92,7 @@ const SecureQRToastGallery = () => {
                   onConfirm: async () => {
                     await toast.close();
                     await scanQrCode.start({
-                      autoHandleResult: true,
+                      autoExecuteParsedAction: true,
                       handlers: scanQrCode.PARSE_HANDLER_NAMES.all,
                     });
                   },

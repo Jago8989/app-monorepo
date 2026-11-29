@@ -1,23 +1,125 @@
-import { assign, isEmpty, isNil, merge, uniqBy } from 'lodash';
+import { assign, isEmpty, isNil, uniqBy } from 'lodash';
 
 import { backgroundMethod } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
-import { buildAccountLocalAssetsKey } from '@onekeyhq/shared/src/utils/accountUtils';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import type { IAccountHistoryTx } from '@onekeyhq/shared/types/history';
 import type { IDecodedTxAction } from '@onekeyhq/shared/types/tx';
 import { EDecodedTxStatus } from '@onekeyhq/shared/types/tx';
 
 import { SimpleDbEntityBase } from '../base/SimpleDbEntityBase';
 
+const { buildAccountLocalAssetsKey } = accountUtils;
+
+function clearHistoryTxDisplayStatus(tx: IAccountHistoryTx) {
+  if (!tx.displayStatus && !tx.displayStatusSource) {
+    return tx;
+  }
+  const { displayStatus, displayStatusSource, ...rest } = tx;
+  return rest;
+}
+
+// Only public-side rows are cached; private rows belong to the chain runtime.
+export function canPersistLocalHistoryTx({
+  tx,
+}: {
+  networkId: string;
+  tx: IAccountHistoryTx;
+}) {
+  if (tx.privacyChainHistorySide === undefined) {
+    // Rows with pool ids come from a local-wallet runtime; cache only if marked public.
+    return tx.privacyChainHistoryPoolIds === undefined;
+  }
+  return tx.privacyChainHistorySide === 'public';
+}
+
+function clearHistoryTxsDisplayStatus(txs: IAccountHistoryTx[]) {
+  return txs.map((tx) => clearHistoryTxDisplayStatus(tx));
+}
+
+function sanitizeLocalHistoryTxs({
+  networkId,
+  txs,
+}: {
+  networkId: string;
+  txs: IAccountHistoryTx[];
+}) {
+  return clearHistoryTxsDisplayStatus(
+    txs.filter((tx) => canPersistLocalHistoryTx({ networkId, tx })),
+  );
+}
+
+function getStoredLocalHistoryNetworkId({
+  key,
+  txs,
+}: {
+  key: string;
+  txs: IAccountHistoryTx[];
+}) {
+  // Keys are `${networkId}_...`; networkIds never contain '_'.
+  const [prefix] = key.split('_');
+  if (prefix && prefix.includes('--')) {
+    return prefix;
+  }
+  return txs[0]?.decodedTx.networkId ?? '';
+}
+
+function clearLocalHistoryDisplayStatus(
+  data?: ILocalHistory | null,
+): ILocalHistory | undefined | null {
+  if (!data) {
+    return data;
+  }
+  return {
+    ...data,
+    pendingTxs: Object.fromEntries(
+      Object.entries(data.pendingTxs ?? {}).map(([key, txs]) => [
+        key,
+        sanitizeLocalHistoryTxs({
+          networkId: getStoredLocalHistoryNetworkId({ key, txs }),
+          txs,
+        }),
+      ]),
+    ),
+    confirmedTxs: Object.fromEntries(
+      Object.entries(data.confirmedTxs ?? {}).map(([key, txs]) => [
+        key,
+        sanitizeLocalHistoryTxs({
+          networkId: getStoredLocalHistoryNetworkId({ key, txs }),
+          txs,
+        }),
+      ]),
+    ),
+  };
+}
+
 export interface ILocalHistory {
   pendingTxs: Record<string, IAccountHistoryTx[]>; // Record<networkId_accountAddress/xpub, IAccountHistoryTx[]>
   confirmedTxs: Record<string, IAccountHistoryTx[]>; // Record<networkId_accountAddress/xpub, IAccountHistoryTx[]>
 }
 
+type ILocalHistoryUpdate = {
+  networkId: string;
+  accountAddress?: string;
+  xpub?: string;
+  confirmedTxs?: IAccountHistoryTx[];
+  onChainHistoryTxs?: IAccountHistoryTx[];
+  pendingTxs?: IAccountHistoryTx[];
+  confirmedTxsToSave?: IAccountHistoryTx[];
+  confirmedTxsToRemove?: IAccountHistoryTx[];
+  pendingTxsToModify?: IAccountHistoryTx[];
+};
+
 export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory> {
   entityName = 'localHistory';
 
   override enableCache = false;
+
+  @backgroundMethod()
+  override async getRawData() {
+    const data = await super.getRawData();
+    return clearLocalHistoryDisplayStatus(data);
+  }
 
   @backgroundMethod()
   public async getLocalHistoryTxById({
@@ -42,7 +144,134 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     const pendingTxs = rawData?.pendingTxs?.[key] || [];
     const confirmedTxs = rawData?.confirmedTxs?.[key] || [];
 
-    return [...pendingTxs, ...confirmedTxs].find((tx) => tx.id === historyId);
+    const tx = [...pendingTxs, ...confirmedTxs].find(
+      (item) => item.id === historyId,
+    );
+    return tx ? clearHistoryTxDisplayStatus(tx) : undefined;
+  }
+
+  @backgroundMethod()
+  public async getLocalPendingHistoryByNetwork({
+    networkId,
+  }: {
+    networkId: string;
+  }): Promise<{ pendingTxs: ILocalHistory['pendingTxs'] }> {
+    const rawData = await this.getRawData();
+
+    const pendingTxs = Object.fromEntries(
+      Object.entries(rawData?.pendingTxs ?? {}).filter(([key]) =>
+        key.startsWith(networkId),
+      ),
+    );
+
+    return {
+      pendingTxs: Object.fromEntries(
+        Object.entries(pendingTxs).map(([key, txs]) => [
+          key,
+          sanitizeLocalHistoryTxs({ networkId, txs }),
+        ]),
+      ),
+    };
+  }
+
+  // Drop pending/confirmed history belonging to deleted accounts and prune stale
+  // pending txs. `validOwners` is the set of lowercased addresses/xpubs of all
+  // surviving accounts. Pure-cache cleanup (re-derived from chain on next refresh).
+  // See ServiceAppCleanup.cleanupOrphanedAssetCaches.
+  @backgroundMethod()
+  async removeOrphanData({ validOwners }: { validOwners: string[] }) {
+    const existing = await this.getRawData();
+    if (!existing) {
+      return;
+    }
+    const validOwnerSet = new Set(validOwners.map((o) => o.toLowerCase()));
+    await this.setRawData((rawData) => {
+      // Trust the in-mutex fresh value, not the pre-mutex `existing` snapshot: a
+      // concurrent clearRawData ("Clear cache" calls localHistory.clearRawData)
+      // nulls the store, and `?? existing` would resurrect the cleared cache.
+      const base = rawData;
+      // Only orphan-filter (drop keys for removed accounts); do NOT age-prune
+      // pendingTxs. ServiceFreshAddress derives "addresses occupied by a local
+      // pending tx" from pendingTxs, so dropping a still-unconfirmed entry would
+      // let BTC fresh-address hand back an address that is already in use — even
+      // when the chain has not yet surfaced the tx. pendingTxs drains naturally
+      // as txs confirm, and removed-account keys are still dropped below.
+      const nextPending: Record<string, IAccountHistoryTx[]> = {};
+      for (const [key, txs] of Object.entries(base?.pendingTxs ?? {})) {
+        if (
+          accountUtils.isLocalAssetsKeyOwnedBy({
+            key,
+            validOwners: validOwnerSet,
+          })
+        ) {
+          nextPending[key] = txs;
+        }
+      }
+      const nextConfirmed: Record<string, IAccountHistoryTx[]> = {};
+      for (const [key, txs] of Object.entries(base?.confirmedTxs ?? {})) {
+        if (
+          accountUtils.isLocalAssetsKeyOwnedBy({
+            key,
+            validOwners: validOwnerSet,
+          })
+        ) {
+          nextConfirmed[key] = txs;
+        }
+      }
+      return {
+        ...base,
+        pendingTxs: nextPending,
+        confirmedTxs: nextConfirmed,
+      };
+    });
+  }
+
+  @backgroundMethod()
+  public async restoreLocalHistoryPendingTx({
+    networkId,
+    accountAddress,
+    historyTx,
+  }: {
+    networkId: string;
+    accountAddress: string;
+    historyTx: IAccountHistoryTx;
+  }): Promise<boolean> {
+    if (
+      !accountAddress ||
+      historyTx.decodedTx.networkId !== networkId ||
+      historyTx.decodedTx.status !== EDecodedTxStatus.Pending ||
+      historyTx.replacedNextId
+    ) {
+      throw new OneKeyInternalError('Invalid pending history recovery');
+    }
+    const key = buildAccountLocalAssetsKey({ networkId, accountAddress });
+    let restored = false;
+    await this.setRawData((rawData) => {
+      const pending = rawData?.pendingTxs?.[key] ?? [];
+      const confirmed = rawData?.confirmedTxs?.[key] ?? [];
+      // Check inside the storage lock: a confirmation or replacement may have
+      // been recorded while the recovery's chain request was in flight.
+      if (
+        [...pending, ...confirmed].some(
+          (tx) =>
+            tx.id === historyTx.id ||
+            tx.replacedPrevId === historyTx.id ||
+            (!isNil(historyTx.decodedTx.nonce) &&
+              tx.decodedTx.nonce === historyTx.decodedTx.nonce),
+        )
+      )
+        return rawData ?? { pendingTxs: {}, confirmedTxs: {} };
+      restored = true;
+      return {
+        ...rawData,
+        confirmedTxs: rawData?.confirmedTxs ?? {},
+        pendingTxs: {
+          ...rawData?.pendingTxs,
+          [key]: [clearHistoryTxDisplayStatus(historyTx), ...pending],
+        },
+      };
+    });
+    return restored;
   }
 
   @backgroundMethod()
@@ -99,40 +328,15 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     confirmedTxsToSave?: IAccountHistoryTx[];
     confirmedTxsToRemove?: IAccountHistoryTx[];
   }) {
-    if (!accountAddress && !xpub) {
-      throw new OneKeyInternalError('accountAddress or xpub is required');
-    }
-
-    if (isEmpty(confirmedTxsToSave) && isEmpty(confirmedTxsToRemove)) return;
-
-    const rawData = await this.getRawData();
-
-    const key = buildAccountLocalAssetsKey({ networkId, accountAddress, xpub });
-
-    let finalConfirmedTxs = rawData?.confirmedTxs?.[key] || [];
-
-    finalConfirmedTxs = uniqBy(
-      [...(confirmedTxsToSave ?? []), ...finalConfirmedTxs],
-      (tx) => tx.id,
-    );
-
-    if (confirmedTxsToRemove && !isEmpty(confirmedTxsToRemove)) {
-      finalConfirmedTxs = finalConfirmedTxs.filter(
-        (tx) => !confirmedTxsToRemove.find((item) => item.id === tx.id),
-      );
-    }
-
-    const mergedConfirmedTxs = assign({}, rawData?.confirmedTxs, {
-      [key]: finalConfirmedTxs.slice(0, 50),
-    });
-
-    const pendingTxs = rawData?.pendingTxs || {};
-
-    return this.setRawData({
-      ...(rawData ?? {}),
-      pendingTxs,
-      confirmedTxs: mergedConfirmedTxs,
-    });
+    return this.batchUpdateLocalHistoryTxs([
+      {
+        networkId,
+        accountAddress,
+        xpub,
+        confirmedTxsToSave,
+        confirmedTxsToRemove,
+      },
+    ]);
   }
 
   @backgroundMethod()
@@ -159,20 +363,32 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     const now = Date.now();
     const rawData = await this.getRawData();
 
-    let finalPendingTxs = rawData?.pendingTxs[key] ?? [];
-    let finalConfirmedTxs = rawData?.confirmedTxs[key] ?? [];
+    let finalPendingTxs = rawData?.pendingTxs?.[key] ?? [];
+    let finalConfirmedTxs = rawData?.confirmedTxs?.[key] ?? [];
 
     if (pendingTxs) {
+      const previousById = new Map(finalPendingTxs.map((tx) => [tx.id, tx]));
+      const storablePendingTxs = sanitizeLocalHistoryTxs({
+        networkId,
+        txs: pendingTxs,
+      });
       finalPendingTxs = uniqBy(
         [
-          ...pendingTxs.map((tx) => ({
-            ...tx,
-            decodedTx: {
-              ...tx.decodedTx,
-              createdAt: now,
-              updatedAt: now,
-            },
-          })),
+          ...storablePendingTxs.map((tx) => {
+            const previous = previousById.get(tx.id)?.decodedTx;
+            const createdAt = Math.min(
+              previous?.createdAt ?? now,
+              tx.decodedTx.createdAt ?? now,
+            );
+            return {
+              ...tx,
+              decodedTx: {
+                ...tx.decodedTx,
+                createdAt,
+                updatedAt: createdAt,
+              },
+            };
+          }),
           ...finalPendingTxs,
         ],
         (tx) => tx.id,
@@ -181,13 +397,16 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
 
     if (confirmedTxs) {
       finalConfirmedTxs = uniqBy(
-        [...confirmedTxs, ...finalConfirmedTxs],
+        [
+          ...sanitizeLocalHistoryTxs({ networkId, txs: confirmedTxs }),
+          ...finalConfirmedTxs.map((tx) => clearHistoryTxDisplayStatus(tx)),
+        ],
         (tx) => tx.id,
       ).filter((tx) => tx.decodedTx.status !== EDecodedTxStatus.Pending);
     }
 
     return this.setRawData({
-      ...(rawData ?? {}),
+      ...rawData,
       pendingTxs: assign({}, rawData?.pendingTxs, { [key]: finalPendingTxs }),
       confirmedTxs: assign({}, rawData?.confirmedTxs, {
         [key]: finalConfirmedTxs.slice(0, 50),
@@ -211,51 +430,210 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     onChainHistoryTxs?: IAccountHistoryTx[];
     pendingTxs?: IAccountHistoryTx[];
   }) {
+    return this.batchUpdateLocalHistoryTxs([
+      {
+        networkId,
+        accountAddress,
+        xpub,
+        confirmedTxs,
+        onChainHistoryTxs,
+        pendingTxs: pendingTxsFromOut,
+      },
+    ]);
+  }
+
+  @backgroundMethod()
+  async batchUpdateLocalHistoryTxs(params: ILocalHistoryUpdate[]) {
+    if (!params.length) return;
+    const result = await this.setRawDataTransaction({
+      shouldCommit: () => true,
+      build: (rawData) => this.buildLocalHistoryUpdate(rawData, params),
+    });
+    return result.committed ? (result.data ?? undefined) : undefined;
+  }
+
+  private buildLocalHistoryUpdate(
+    rawData: ILocalHistory | null | undefined,
+    params: ILocalHistoryUpdate[],
+  ) {
+    const pendingTxsToUpdateMap: Record<string, IAccountHistoryTx[]> = {};
+    const confirmedTxsToUpdateMap: Record<string, IAccountHistoryTx[]> = {};
+
+    for (const param of params) {
+      const {
+        networkId,
+        accountAddress,
+        xpub,
+        confirmedTxs,
+        onChainHistoryTxs,
+        pendingTxs: pendingTxsFromOut,
+        confirmedTxsToSave,
+        confirmedTxsToRemove,
+        pendingTxsToModify,
+      } = param;
+      if (!accountAddress && !xpub) {
+        throw new OneKeyInternalError('accountAddress or xpub is required');
+      }
+      const key = buildAccountLocalAssetsKey({
+        networkId,
+        accountAddress,
+        xpub,
+      });
+
+      // pendingTxsToUpdate build
+      let pendingTxsToUpdate: IAccountHistoryTx[] | undefined;
+      const currentPendingTxs =
+        pendingTxsToUpdateMap[key] ?? rawData?.pendingTxs?.[key];
+      if (pendingTxsFromOut) {
+        if (isEmpty(pendingTxsFromOut) && isEmpty(currentPendingTxs)) {
+          pendingTxsToUpdate = undefined;
+        } else {
+          pendingTxsToUpdate = pendingTxsFromOut;
+
+          if (pendingTxsToModify?.length) {
+            pendingTxsToUpdate = uniqBy(
+              [...pendingTxsToModify, ...pendingTxsToUpdate],
+              (tx) => tx.id,
+            );
+          }
+        }
+      } else {
+        // eslint-disable-next-line no-lonely-if
+        if (isEmpty(confirmedTxs) && isEmpty(onChainHistoryTxs)) {
+          pendingTxsToUpdate = undefined;
+        } else if (currentPendingTxs?.length) {
+          //
+          const newPendingTxs: IAccountHistoryTx[] = [];
+          for (const pendingTx of currentPendingTxs) {
+            const onChainHistoryTx = onChainHistoryTxs?.find(
+              (item) =>
+                item.id === pendingTx.id ||
+                (item.originalId && item.originalId === pendingTx.id),
+            );
+
+            const confirmedTx = confirmedTxs?.find(
+              (item) =>
+                item.id === pendingTx.id ||
+                (item.originalId && item.originalId === pendingTx.id),
+            );
+
+            if (!onChainHistoryTx && !confirmedTx) {
+              const modifiedTx = pendingTxsToModify?.find(
+                (modTx) => modTx.id === pendingTx.id,
+              );
+              newPendingTxs.push(modifiedTx || pendingTx);
+            }
+          }
+
+          if (pendingTxsToModify?.length) {
+            const existingIds = new Set(newPendingTxs.map((tx) => tx.id));
+            const newModifiedTxs = pendingTxsToModify.filter(
+              (tx) => !existingIds.has(tx.id),
+            );
+            newPendingTxs.push(...newModifiedTxs);
+          }
+          pendingTxsToUpdate = newPendingTxs;
+        }
+      }
+      if (pendingTxsToUpdate) {
+        pendingTxsToUpdateMap[key] = sanitizeLocalHistoryTxs({
+          networkId,
+          txs: pendingTxsToUpdate,
+        });
+      }
+
+      // confirmedTxsToUpdate build
+      let confirmedTxsToUpdate: IAccountHistoryTx[] | undefined;
+      if (isEmpty(confirmedTxsToSave) && isEmpty(confirmedTxsToRemove)) {
+        confirmedTxsToUpdate = undefined;
+      } else {
+        let finalConfirmedTxs =
+          confirmedTxsToUpdateMap[key] ?? rawData?.confirmedTxs?.[key] ?? [];
+        finalConfirmedTxs = uniqBy(
+          [
+            ...sanitizeLocalHistoryTxs({
+              networkId,
+              txs: confirmedTxsToSave ?? [],
+            }),
+            ...finalConfirmedTxs.map((tx) => clearHistoryTxDisplayStatus(tx)),
+          ],
+          (tx) => tx.id,
+        );
+        if (confirmedTxsToRemove && !isEmpty(confirmedTxsToRemove)) {
+          finalConfirmedTxs = finalConfirmedTxs.filter(
+            (tx) => !confirmedTxsToRemove.find((item) => item.id === tx.id),
+          );
+        }
+        confirmedTxsToUpdate = finalConfirmedTxs.slice(0, 50);
+      }
+      if (confirmedTxsToUpdate) {
+        confirmedTxsToUpdateMap[key] = confirmedTxsToUpdate;
+      }
+    }
+
+    if (isEmpty(pendingTxsToUpdateMap) && isEmpty(confirmedTxsToUpdateMap))
+      return undefined;
+    return {
+      data: {
+        ...rawData,
+        pendingTxs: assign({}, rawData?.pendingTxs, pendingTxsToUpdateMap),
+        confirmedTxs: assign(
+          {},
+          rawData?.confirmedTxs,
+          confirmedTxsToUpdateMap,
+        ),
+      },
+    };
+  }
+
+  @backgroundMethod()
+  public async updateLocalHistoryConfirmedTxStatus(params: {
+    networkId: string;
+    accountAddress?: string;
+    xpub?: string;
+    txid: string;
+    status: EDecodedTxStatus;
+  }) {
+    const { networkId, accountAddress, xpub, txid, status } = params;
+
     if (!accountAddress && !xpub) {
       throw new OneKeyInternalError('accountAddress or xpub is required');
     }
-
     const key = buildAccountLocalAssetsKey({ networkId, accountAddress, xpub });
 
     const rawData = await this.getRawData();
 
-    if (pendingTxsFromOut) {
-      if (isEmpty(pendingTxsFromOut) && isEmpty(rawData?.pendingTxs[key]))
-        return;
+    const confirmedTxs = rawData?.confirmedTxs?.[key] || [];
 
-      return this.setRawData({
-        ...rawData,
-        confirmedTxs: rawData?.confirmedTxs || {},
-        pendingTxs: assign({}, rawData?.pendingTxs, {
-          [key]: pendingTxsFromOut,
-        }),
-      });
+    const targetTxIndex = confirmedTxs.findIndex(
+      (tx) => tx.decodedTx.txid === txid,
+    );
+
+    if (targetTxIndex === -1) {
+      return;
     }
 
-    if (isEmpty(confirmedTxs) && isEmpty(onChainHistoryTxs)) return;
+    const targetTx = confirmedTxs[targetTxIndex];
+    const updatedTx = clearHistoryTxDisplayStatus({
+      ...targetTx,
+      decodedTx: {
+        ...targetTx.decodedTx,
+        status,
+      },
+    });
 
-    const pendingTxs = rawData?.pendingTxs?.[key] || [];
-
-    if (!pendingTxs || !pendingTxs.length) return;
-
-    const newPendingTxs: IAccountHistoryTx[] = [];
-
-    for (const tx of pendingTxs) {
-      const onChainHistoryTx = onChainHistoryTxs?.find(
-        (item) => item.id === tx.id,
-      );
-
-      const confirmedTx = confirmedTxs?.find((item) => item.id === tx.id);
-
-      if (!onChainHistoryTx && !confirmedTx) {
-        newPendingTxs.push(tx);
-      }
+    if (targetTx.decodedTx.status === status && targetTx === updatedTx) {
+      return;
     }
+
+    const updatedConfirmedTxs = [...confirmedTxs];
+    updatedConfirmedTxs[targetTxIndex] = updatedTx;
 
     return this.setRawData({
-      ...rawData,
-      confirmedTxs: rawData?.confirmedTxs || {},
-      pendingTxs: assign({}, rawData?.pendingTxs, { [key]: newPendingTxs }),
+      pendingTxs: rawData?.pendingTxs || {},
+      confirmedTxs: assign({}, rawData?.confirmedTxs, {
+        [key]: updatedConfirmedTxs,
+      }),
     });
   }
 
@@ -309,7 +687,7 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
 
     const key = buildAccountLocalAssetsKey({ networkId, accountAddress, xpub });
 
-    let accountPendingTxs = (await this.getRawData())?.pendingTxs[key] ?? [];
+    let accountPendingTxs = (await this.getRawData())?.pendingTxs?.[key] ?? [];
 
     accountPendingTxs = this._arrangeLocalTxs({
       txs: accountPendingTxs,
@@ -335,7 +713,7 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     const key = buildAccountLocalAssetsKey({ networkId, accountAddress, xpub });
 
     let accountConfirmedTxs =
-      (await this.getRawData())?.confirmedTxs[key] || [];
+      (await this.getRawData())?.confirmedTxs?.[key] || [];
 
     accountConfirmedTxs = this._arrangeLocalTxs({
       txs: accountConfirmedTxs,
@@ -392,8 +770,9 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
       xpub,
       networkId,
     });
-    const nonceList = pendingTxs.map((tx) => tx.decodedTx.nonce);
-    return nonceList || [];
+    return pendingTxs
+      .map((tx) => tx.decodedTx.nonce)
+      .filter((nonce) => typeof nonce === 'number');
   }
 
   @backgroundMethod()
@@ -432,13 +811,36 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
 
   @backgroundMethod()
   async clearLocalHistoryPendingTxs() {
-    return this.setRawData(({ rawData }) => {
+    return this.setRawData((rawData) => {
       const confirmedTxs = rawData?.confirmedTxs || {};
       return {
-        ...(rawData ?? {}),
+        ...rawData,
         pendingTxs: {},
         confirmedTxs,
       };
+    });
+  }
+
+  async clearAccountLocalHistory({
+    networkId,
+    accountAddress,
+    xpub,
+  }: {
+    networkId: string;
+    accountAddress?: string;
+    xpub?: string;
+  }) {
+    const key = buildAccountLocalAssetsKey({
+      networkId,
+      accountAddress,
+      xpub,
+    });
+    return this.setRawData((rawData) => {
+      const pendingTxs = { ...rawData?.pendingTxs };
+      const confirmedTxs = { ...rawData?.confirmedTxs };
+      delete pendingTxs[key];
+      delete confirmedTxs[key];
+      return { ...rawData, pendingTxs, confirmedTxs };
     });
   }
 
@@ -450,7 +852,27 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     });
   }
 
-  _getAccountLocalHistoryTxs(params: {
+  // Rows that name no fiat currency (locally built, or cached by older app
+  // versions) were priced in the display currency of their time. Called with
+  // the currency being left when the user switches, so those rows are
+  // converted afterwards instead of being relabelled with the new symbol.
+  @backgroundMethod()
+  async stampUnknownFiatCurrency({ fiatCurrency }: { fiatCurrency: string }) {
+    const stamp = (txsByKey?: Record<string, IAccountHistoryTx[]>) =>
+      Object.fromEntries(
+        Object.entries(txsByKey ?? {}).map(([key, txs]) => [
+          key,
+          txs.map((tx) => (tx.fiatCurrency ? tx : { ...tx, fiatCurrency })),
+        ]),
+      );
+    return this.setRawData((rawData) => ({
+      ...rawData,
+      pendingTxs: stamp(rawData?.pendingTxs),
+      confirmedTxs: stamp(rawData?.confirmedTxs),
+    }));
+  }
+
+  private _getAccountLocalHistoryTxs(params: {
     networkId: string;
     accountAddress: string;
     xpub?: string;
@@ -473,7 +895,7 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     );
   }
 
-  _checkIsActionIncludesToken(params: {
+  private _checkIsActionIncludesToken(params: {
     historyTx: IAccountHistoryTx;
     action: IDecodedTxAction;
     tokenIdOnNetwork: string;
@@ -495,14 +917,14 @@ export class SimpleDbEntityLocalHistory extends SimpleDbEntityBase<ILocalHistory
     );
   }
 
-  _arrangeLocalTxs({
+  private _arrangeLocalTxs({
     txs,
     tokenIdOnNetwork,
   }: {
     txs: IAccountHistoryTx[];
     tokenIdOnNetwork?: string;
   }) {
-    let result = txs.sort(
+    let result = clearHistoryTxsDisplayStatus(txs).toSorted(
       (b, a) =>
         (a.decodedTx.updatedAt ?? a.decodedTx.createdAt ?? 0) -
         (b.decodedTx.updatedAt ?? b.decodedTx.createdAt ?? 0),

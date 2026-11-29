@@ -5,22 +5,22 @@ import { Layout } from './utils/Layout';
 
 let i = 1;
 const fetchResult = () =>
-  new Promise((resolve) => {
+  new Promise<number>((resolve) => {
     i += 1;
     resolve(i);
   });
 
 const UsePromiseResultGallery = () => (
   <Layout
-    description=""
-    suggestions={['']}
-    boundaryConditions={['']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="UsePromiseResult"
     elements={[
       {
         title: 'Native',
         // eslint-disable-next-line react/no-unstable-nested-components
         element: () => {
-          // eslint-disable-next-line react-hooks/rules-of-hooks
+          // oxlint-disable-next-line react/rules-of-hooks, react/exhaustive-deps
+          // eslint-disable-next-line react-hooks/rules-of-hooks, react-hooks/exhaustive-deps
           const { result } = usePromiseResult(fetchResult, [], {
             pollingInterval: 1500,
             initResult: 0,

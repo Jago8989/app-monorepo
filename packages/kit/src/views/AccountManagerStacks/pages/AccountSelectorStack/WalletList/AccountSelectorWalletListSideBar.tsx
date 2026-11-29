@@ -1,26 +1,31 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { debounce, noop } from 'lodash';
 import { StyleSheet } from 'react-native';
 
 import {
   Page,
-  SortableListView,
   Stack,
   XStack,
   useMedia,
   useSafeAreaInsets,
 } from '@onekeyhq/components';
 import { HeaderIconButton } from '@onekeyhq/components/src/layouts/Navigation/Header';
+import { SortableListView } from '@onekeyhq/components/src/layouts/SortableListView';
+import type { ISortableListViewRef } from '@onekeyhq/components/src/layouts/SortableListView';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import { useHardwareWalletConnectStatus } from '@onekeyhq/kit/src/hooks/useHardwareWalletConnectStatus';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
-import {
-  useAccountSelectorActions,
-  useSelectedAccount,
-} from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useSelectedAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useAccountSelectorActions } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector/actions';
 import type { IDBWallet } from '@onekeyhq/kit-bg/src/dbs/local/types';
 import type { IAccountSelectorFocusedWallet } from '@onekeyhq/kit-bg/src/dbs/simple/entity/SimpleDbEntityAccountSelector';
-import { analytics } from '@onekeyhq/shared/src/analytics';
+import {
+  useAccountSelectorStatusAtom,
+  useSettingsPersistAtom,
+} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { emptyArray } from '@onekeyhq/shared/src/consts';
+import { BOT_WALLET_STATUS_DEACTIVATED } from '@onekeyhq/shared/src/consts/dbConsts';
 import {
   EAppEventBusNames,
   appEventBus,
@@ -28,14 +33,27 @@ import {
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import { swrKeys } from '@onekeyhq/shared/src/utils/swrCacheUtils';
 
+import {
+  resolveWalletPassphraseProtection,
+  shouldShowCreateHiddenWalletSidebarButtonForWallet,
+} from '../../../components/WalletEdit/WalletEditButtonUtils';
 import { useAccountSelectorRoute } from '../../../router/useAccountSelectorRoute';
+import { AccountManagerTestIDs } from '../../../testIDs';
 
 import { AccountSelectorCreateWalletButton } from './AccountSelectorCreateWalletButton';
 import { WalletListItem } from './WalletListItem';
+import {
+  buildGroupedAccountSelectorWallets,
+  getWalletChildrenLength,
+} from './walletListUtils';
+
+import type { IAccountSelectorWalletInfo } from '../../../type';
 
 interface IWalletListProps {
   num: number;
+  hideNonBackedUpWallet?: boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -64,7 +82,7 @@ export function AccountSelectorWalletListSideBarPerfTest({
 }: IWalletListProps) {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const actions = useAccountSelectorActions(); // make render twice first time
-  const { selectedAccount } = useSelectedAccount({ num }); // make render twice first time
+  const { selectedAccount: _selectedAccount } = useSelectedAccount({ num }); // make render twice first time
 
   defaultLogger.accountSelector.perf.renderWalletListSideBar({
     selectedAccount: {} as any,
@@ -73,33 +91,127 @@ export function AccountSelectorWalletListSideBarPerfTest({
   return null;
 }
 
-export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
+export function AccountSelectorWalletListSideBar({
+  num,
+  hideNonBackedUpWallet,
+}: IWalletListProps) {
   const { serviceAccount } = backgroundApiProxy;
-  const { bottom } = useSafeAreaInsets();
+  const { bottom, top } = useSafeAreaInsets();
   const actions = useAccountSelectorActions();
   const route = useAccountSelectorRoute();
   // const linkNetwork = route.params?.linkNetwork;
   const isEditableRouteParams = route.params?.editable;
   const { selectedAccount } = useSelectedAccount({ num });
+  const focusWalletChanged = useRef<boolean>(false);
+
+  // Detect connected hardware wallets via WebUSB
+  // Note: connectedDevices reference is stable - only changes when device list actually changes
+  const { isWalletConnected } = useHardwareWalletConnectStatus();
+
+  const [layoutRefreshTS, setLayoutRefreshTS] = useState(0);
+  useEffect(() => {
+    const fn = debounce(
+      () => {
+        setLayoutRefreshTS((ts) => ts + 1);
+      },
+      600,
+      {
+        leading: false,
+        trailing: true,
+      },
+    );
+    appEventBus.on(EAppEventBusNames.HardwareDeviceStateUpdate, fn);
+    appEventBus.on(EAppEventBusNames.HardwareFeaturesUpdate, fn);
+    return () => {
+      appEventBus.off(EAppEventBusNames.HardwareDeviceStateUpdate, fn);
+      appEventBus.off(EAppEventBusNames.HardwareFeaturesUpdate, fn);
+    };
+  }, []);
+  const [accountSelectorStatus] = useAccountSelectorStatusAtom();
+  const reloadWalletsHook = `${layoutRefreshTS}-${
+    accountSelectorStatus?.passphraseProtectionChangedAt ?? 0
+  }`;
+
+  // Sidebar SWR cache. Invalidation is handled outside this component:
+  //   - Wallet/Account CRUD funnels through WalletUpdate / AccountUpdate
+  //     (see ServiceAccount emits) — listeners below call reloadWallets,
+  //     which runs the fetcher and overwrites this slot via usePromiseResult.
+  //   - OneKey state / third-party features / passphrase toggle flow through
+  //     reloadWalletsHook -> useEffect refetch -> same overwrite path.
+  //   - Bulk wipes (ServiceApp.resetApp, ServiceE2E.clearWalletsAndAccounts)
+  //     clear the cold-start cache in the bg service before emitting the
+  //     wipe event, so this hook reads an empty MMKV on next mount.
+  const walletsSwrKey = swrKeys.walletListSideBar({ hideNonBackedUpWallet });
 
   const {
     result: walletsResult,
     setResult,
     run: reloadWallets,
-  } = usePromiseResult(
+  } = usePromiseResult<
+    | {
+        wallets: IAccountSelectorWalletInfo[];
+      }
+    | undefined
+  >(
     async () => {
+      noop(reloadWalletsHook);
       defaultLogger.accountSelector.perf.buildWalletListSideBarData();
       const r = await serviceAccount.getWallets({
         nestedHiddenWallets: true,
         ignoreEmptySingletonWalletAccounts: true,
+        ignoreNonBackedUpWallets: hideNonBackedUpWallet,
       });
-      return r;
+
+      const botWalletEntries = await Promise.all(
+        r.wallets.map(async (wallet) => {
+          const isBotWallet = accountUtils.isBotWallet({ walletId: wallet.id });
+          if (!isBotWallet) {
+            return {
+              wallet,
+              isBotWallet,
+              isBotDeactivated: false,
+            };
+          }
+
+          const meta =
+            await backgroundApiProxy.serviceAccount.getBotWalletMetadata(
+              wallet.id,
+            );
+          if (!meta?.visible) {
+            return null;
+          }
+
+          return {
+            wallet,
+            isBotWallet,
+            isBotDeactivated: meta.status === BOT_WALLET_STATUS_DEACTIVATED,
+          };
+        }),
+      );
+
+      const filteredWalletEntries = botWalletEntries.filter(
+        (
+          entry,
+        ): entry is {
+          wallet: IDBWallet;
+          isBotWallet: boolean;
+          isBotDeactivated: boolean;
+        } => Boolean(entry),
+      );
+
+      const wallets = buildGroupedAccountSelectorWallets(filteredWalletEntries);
+
+      return {
+        wallets,
+      };
     },
-    [serviceAccount],
+    [serviceAccount, hideNonBackedUpWallet, reloadWalletsHook],
     {
       checkIsFocused: false,
+      swrKey: walletsSwrKey,
     },
   );
+
   const wallets = walletsResult?.wallets ?? emptyArray;
 
   defaultLogger.accountSelector.perf.renderWalletListSideBar({
@@ -108,19 +220,45 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
   });
 
   useEffect(() => {
-    const walletCount = wallets.length;
-    if (walletCount > 0) {
-      const hwWalletCount = wallets.filter(
-        (wallet) => wallet.type === 'hw',
-      ).length;
-      const appWalletCount = walletCount - hwWalletCount;
-      analytics.updateUserProfile({
-        walletCount,
-        hwWalletCount,
-        appWalletCount,
-      });
+    if (
+      walletsResult?.wallets &&
+      hideNonBackedUpWallet &&
+      !focusWalletChanged.current
+    ) {
+      const backedUpWalletsMap = walletsResult.wallets.reduce(
+        (acc, wallet) => {
+          acc[wallet.id] = wallet;
+          wallet.hiddenWallets?.forEach((hiddenWallet) => {
+            acc[hiddenWallet.id] = hiddenWallet;
+          });
+          wallet.botWallets?.forEach((botWallet) => {
+            acc[botWallet.id] = botWallet;
+          });
+          return acc;
+        },
+        {} as Record<string, IDBWallet>,
+      );
+
+      if (
+        !backedUpWalletsMap[selectedAccount.focusedWallet ?? ''] &&
+        !backedUpWalletsMap[selectedAccount.walletId ?? '']
+      ) {
+        void actions.current.updateSelectedAccountFocusedWallet({
+          num,
+          focusedWallet: walletsResult.wallets[0]?.id,
+          reason: 'autoRepairFocusedWallet',
+        });
+      }
+
+      focusWalletChanged.current = true;
     }
-  }, [wallets]);
+  }, [
+    walletsResult?.wallets,
+    actions,
+    num,
+    selectedAccount,
+    hideNonBackedUpWallet,
+  ]);
 
   useEffect(() => {
     const fn = async () => {
@@ -139,6 +277,7 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
       void actions.current.updateSelectedAccountFocusedWallet({
         num,
         focusedWallet,
+        reason: 'userSelectWallet',
       });
     },
     [actions, num],
@@ -146,11 +285,59 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
 
   const CELL_HEIGHT = 68;
 
+  const [settings] = useSettingsPersistAtom();
+
+  const shouldShowCreateHiddenWalletButtonFn = useCallback(
+    ({ wallet }: { wallet: IDBWallet | undefined }) => {
+      noop(reloadWalletsHook);
+      if (!wallet) return false;
+      const deviceInfo = wallet.associatedDeviceInfo;
+      return shouldShowCreateHiddenWalletSidebarButtonForWallet({
+        isEditableRouteParams: !!isEditableRouteParams,
+        showAddHiddenInWalletSidebar: settings.showAddHiddenInWalletSidebar,
+        isDeprecated: wallet.deprecated,
+        isHiddenWallet: accountUtils.isHwHiddenWallet({ wallet }),
+        isHwOrQrWallet: accountUtils.isHwOrQrWallet({ walletId: wallet.id }),
+        isHwWallet: accountUtils.isHwWallet({
+          walletId: wallet.id,
+        }),
+        isQrWallet: accountUtils.isQrWallet({
+          walletId: wallet.id,
+        }),
+        hasPassphraseProtection: resolveWalletPassphraseProtection({
+          deviceState: deviceInfo?.deviceStateInfo,
+          features: deviceInfo?.featuresInfo,
+        }),
+        hiddenWalletsLength: wallet.hiddenWallets?.length ?? 0,
+        vendor: deviceInfo?.vendor,
+      });
+    },
+    [
+      isEditableRouteParams,
+      settings.showAddHiddenInWalletSidebar,
+      reloadWalletsHook,
+    ],
+  );
+
+  const getHiddenWalletsLength = useCallback(
+    (wallet: IAccountSelectorWalletInfo): number => {
+      noop(reloadWalletsHook);
+      let _hiddenWalletsLength = getWalletChildrenLength(wallet);
+
+      if (shouldShowCreateHiddenWalletButtonFn({ wallet })) {
+        _hiddenWalletsLength += 1; // show create hidden wallet button
+      }
+      return _hiddenWalletsLength;
+    },
+    [shouldShowCreateHiddenWalletButtonFn, reloadWalletsHook],
+  );
+
   const layoutList = useMemo(() => {
+    noop(reloadWalletsHook);
     let offset = 0;
     const layouts: { offset: number; length: number; index: number }[] = [];
     wallets?.forEach?.((wallet) => {
-      const hiddenWalletsLength = wallet?.hiddenWallets?.length ?? 0;
+      const hiddenWalletsLength = getHiddenWalletsLength(wallet);
       const height = (1 + hiddenWalletsLength) * (CELL_HEIGHT + 12);
       layouts.push({ offset, length: height, index: layouts.length });
       offset += height;
@@ -159,18 +346,53 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
       }
     });
     return layouts;
-  }, [wallets, CELL_HEIGHT]);
+  }, [wallets, getHiddenWalletsLength, reloadWalletsHook]);
 
   const { md } = useMedia();
 
+  const listViewRef =
+    useRef<ISortableListViewRef<IAccountSelectorWalletInfo>>(null);
+
+  // Pre-compute wallet connection status map for stable reference
+  const walletConnectionMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    wallets.forEach((wallet) => {
+      // Deprecated wallets should not show connection status
+      if (wallet.deprecated) {
+        map.set(wallet.id, false);
+        return;
+      }
+      // Hidden wallets (passphrase wallets) should never show connection status
+      if (accountUtils.isHwHiddenWallet({ wallet })) {
+        map.set(wallet.id, false);
+        return;
+      }
+
+      const isHwWallet = accountUtils.isHwWallet({ walletId: wallet.id });
+      const isConnected = isHwWallet ? isWalletConnected(wallet) : false;
+      map.set(wallet.id, isConnected);
+    });
+    return map;
+  }, [wallets, isWalletConnected]);
+
   const isShowCloseButton = md && !platformEnv.isNativeIOS;
+  const shouldHideWalletList =
+    walletsResult !== undefined &&
+    wallets.length === 0 &&
+    !isEditableRouteParams;
+
+  if (shouldHideWalletList) {
+    return null;
+  }
+
   return (
     <Stack
-      testID="account-selector-wallet-list"
+      testID={AccountManagerTestIDs.walletList}
       w="$24"
       $gtMd={{
         w: '$32',
       }}
+      pt={platformEnv.isNativeAndroid ? top : undefined}
       bg="$bgSubdued"
       borderRightWidth={StyleSheet.hairlineWidth}
       borderRightColor="$neutral3"
@@ -190,16 +412,20 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
       ) : null}
       {/* Primary wallets */}
       <SortableListView
-        px="$2"
-        contentContainerStyle={{ py: '$2' }}
+        useFlashList
+        ref={listViewRef}
+        contentContainerStyle={{ py: '$2', px: '$2' }}
         showsVerticalScrollIndicator={false}
         getItemLayout={(_, index) => layoutList[index]}
         renderPlaceholder={({ item }) => (
           <Stack
-            h={
-              (1 + (item?.hiddenWallets?.length ?? 0)) * CELL_HEIGHT +
-              (item?.hiddenWallets?.length ?? 0) * 12
-            }
+            h={(() => {
+              const hiddenWalletsLength = getHiddenWalletsLength(item);
+              return (
+                (1 + hiddenWalletsLength) * CELL_HEIGHT +
+                hiddenWalletsLength * 12
+              );
+            })()}
             mx="$2"
             bg="$bgActive"
             p="$1"
@@ -207,8 +433,8 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
             borderCurve="continuous"
           />
         )}
-        keyExtractor={(item) => `${item.id}`}
-        data={wallets as IDBWallet[]}
+        keyExtractor={(item) => item.id}
+        data={wallets as IAccountSelectorWalletInfo[]}
         onDragEnd={async (result) => {
           if (!walletsResult) {
             return;
@@ -224,27 +450,25 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
             emitEvent: true,
           });
         }}
-        extraData={selectedAccount.focusedWallet}
-        renderItem={({ item, drag, dragProps }) => {
-          let badge: number | string | undefined;
-          if (accountUtils.isQrWallet({ walletId: item.id })) {
-            badge = 'QR';
-          }
-
-          return (
-            <Stack pb="$3" dataSet={dragProps}>
-              <WalletListItem
-                key={item.id}
-                wallet={item}
-                focusedWallet={selectedAccount.focusedWallet}
-                onWalletPress={onWalletPress}
-                onWalletLongPress={drag}
-                testID={`wallet-${item.id}`}
-                badge={badge}
-              />
-            </Stack>
-          );
-        }}
+        extraData={[selectedAccount.focusedWallet, reloadWalletsHook]}
+        renderItem={({ item, drag, dragProps }) => (
+          <Stack pb="$3" dataSet={dragProps}>
+            <WalletListItem
+              key={item.id}
+              wallet={item}
+              focusedWallet={selectedAccount.focusedWallet}
+              onWalletPress={onWalletPress}
+              onWalletLongPress={drag}
+              testID={AccountManagerTestIDs.wallet(item.id)}
+              badge={item.badge}
+              isEditMode={isEditableRouteParams}
+              shouldShowCreateHiddenWalletButtonFn={
+                shouldShowCreateHiddenWalletButtonFn
+              }
+              isConnected={walletConnectionMap.get(item.id) ?? false}
+            />
+          </Stack>
+        )}
       />
       {/* Others */}
       {isEditableRouteParams ? (
@@ -252,7 +476,7 @@ export function AccountSelectorWalletListSideBar({ num }: IWalletListProps) {
           p="$2"
           borderTopWidth={StyleSheet.hairlineWidth}
           borderTopColor="$borderSubdued"
-          mb={bottom}
+          mb={Math.max(bottom, 8)}
         >
           <AccountSelectorCreateWalletButton />
           {/* <OthersWalletItem onWalletPress={onWalletPress} num={num} /> */}

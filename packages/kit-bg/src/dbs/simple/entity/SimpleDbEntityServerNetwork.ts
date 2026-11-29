@@ -1,7 +1,9 @@
 import { backgroundMethod } from '@onekeyhq/shared/src/background/backgroundDecorators';
-import type { ENetworkStatus, IServerNetwork } from '@onekeyhq/shared/types';
+import type { IServerNetwork } from '@onekeyhq/shared/types';
 
 import { SimpleDbEntityBase } from '../base/SimpleDbEntityBase';
+
+import type { ILocalWalletRemoteConfig } from '../../../vaults/localWallet/remoteConfig';
 
 export interface IServerNetworkDBStruct {
   data: Record<
@@ -9,6 +11,10 @@ export interface IServerNetworkDBStruct {
     IServerNetwork & { createdAt: number; updatedAt: number }
   >;
   lastFetchTime: number; // last fetch api time
+  // Preset network ids the server list marks TRASH.
+  delistedPresetNetworkIds?: string[];
+  // Validated `extensions.localWallet` settings of preset entries, by network id.
+  localWalletConfigs?: Record<string, ILocalWalletRemoteConfig>;
 }
 
 export class SimpleDbEntityServerNetwork extends SimpleDbEntityBase<IServerNetworkDBStruct> {
@@ -17,13 +23,21 @@ export class SimpleDbEntityServerNetwork extends SimpleDbEntityBase<IServerNetwo
   override enableCache = false;
 
   @backgroundMethod()
-  async upsertServerNetworks(params: { networkInfos: IServerNetwork[] }) {
+  async upsertServerNetworks(params: {
+    networkInfos: IServerNetwork[];
+    delistedPresetNetworkIds?: string[];
+    localWalletConfigs?: Record<string, ILocalWalletRemoteConfig>;
+  }) {
     const { networkInfos } = params;
-    await this.setRawData(({ rawData }) => {
+    await this.setRawData((rawData) => {
       const now = Date.now();
       const data: IServerNetworkDBStruct = {
         data: {},
         lastFetchTime: now,
+        delistedPresetNetworkIds:
+          params.delistedPresetNetworkIds ?? rawData?.delistedPresetNetworkIds,
+        localWalletConfigs:
+          params.localWalletConfigs ?? rawData?.localWalletConfigs,
       };
 
       // Update or add new network data
@@ -44,14 +58,18 @@ export class SimpleDbEntityServerNetwork extends SimpleDbEntityBase<IServerNetwo
   async getAllServerNetworks(): Promise<{
     networks: IServerNetwork[];
     lastFetchTime: number | undefined;
+    delistedPresetNetworkIds: string[];
+    localWalletConfigs: Record<string, ILocalWalletRemoteConfig>;
   }> {
     const rawData = await this.getRawData();
-    const result = Object.values(rawData?.data || {}).sort(
+    const result = Object.values(rawData?.data || {}).toSorted(
       (a, b) => (b?.createdAt ?? 0) - (a?.createdAt ?? 0),
     );
     return {
       networks: result,
       lastFetchTime: rawData?.lastFetchTime,
+      delistedPresetNetworkIds: rawData?.delistedPresetNetworkIds ?? [],
+      localWalletConfigs: rawData?.localWalletConfigs ?? {},
     };
   }
 

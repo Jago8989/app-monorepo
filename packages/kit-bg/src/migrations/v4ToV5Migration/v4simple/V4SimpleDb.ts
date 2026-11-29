@@ -41,7 +41,7 @@ export class V4SimpleDb {
 //     {},
 //     {
 //       get() {
-//         throw new Error('[V4SimpleDb] is NOT allowed in UI process currently.');
+//         throw new OneKeyLocalError('[V4SimpleDb] is NOT allowed in UI process currently.');
 //       },
 //     },
 //   ) as V4SimpleDb;
@@ -50,7 +50,7 @@ export class V4SimpleDb {
 // }
 
 // if (process.env.NODE_ENV !== 'production') {
-//   global.$$simpleDbV4 = v4simpleDb;
+//   appGlobals.$$simpleDbV4 = v4simpleDb;
 // }
 
 // export default v4simpleDb;

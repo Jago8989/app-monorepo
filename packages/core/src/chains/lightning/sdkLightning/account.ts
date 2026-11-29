@@ -8,7 +8,10 @@ import {
 } from '@onekeyhq/shared/src/engine/engineConsts';
 import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
 
-import { batchGetPublicKeys } from '../../../secret';
+import {
+  type IHdCredentialDecryptCacheParams,
+  batchGetPublicKeys,
+} from '../../../secret';
 import { EAddressEncodings, type ICurveName } from '../../../types';
 import { getAddressFromXpub, getBtcForkNetwork } from '../../btc/sdkBtc';
 
@@ -18,25 +21,31 @@ export const generateNativeSegwitAccounts = async ({
   hdCredential,
   password,
   isTestnet,
+  hdCredentialCacheScopeId,
+  kdfBackend,
+  enablePbkdf2Cache,
 }: {
   curve: ICurveName;
   indexes: number[];
   hdCredential: string;
   password: string;
   isTestnet: boolean;
-}) => {
+} & IHdCredentialDecryptCacheParams) => {
   const pathPrefix = `m/84'/${isTestnet ? COINTYPE_TBTC : COINTYPE_BTC}'`;
   const relPaths: string[] = indexes.map(
     (index) => `${index.toString()}'`, // btc
   );
 
-  const pubkeyInfos = batchGetPublicKeys(
-    curve,
+  const pubkeyInfos = await batchGetPublicKeys({
+    curveName: curve,
     hdCredential,
     password,
-    pathPrefix, // m/84'/0'
+    prefix: pathPrefix, // m/84'/0'
     relPaths, // 0'   1'
-  );
+    hdCredentialCacheScopeId,
+    kdfBackend,
+    enablePbkdf2Cache,
+  });
 
   if (pubkeyInfos.length !== indexes.length) {
     throw new OneKeyInternalError('Unable to get publick key.');
@@ -90,6 +99,7 @@ export const generateNativeSegwitAccounts = async ({
         publicKey: xpub,
         path,
         relPath: firstAddressRelPath,
+        __hwExtraInfo__: undefined,
       };
       return addressItem;
     }),

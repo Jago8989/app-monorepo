@@ -5,9 +5,8 @@ import { Layout } from './utils/Layout';
 
 const ShortcutGallery = () => (
   <Layout
-    description="..."
-    suggestions={[]}
-    boundaryConditions={[]}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="Shortcut"
     elements={[
       {
         title: 'State',

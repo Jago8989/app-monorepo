@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
 /* eslint-disable new-cap */
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 
 import { buildCallRemoteApiMethod } from '../../apis/RemoteApiProxyBase';
@@ -13,6 +14,15 @@ const getOrCreateWebEmbedApiModule = memoizee(
     if (name === 'chainAdaLegacy') {
       return new (await import('../WebEmbedApiChainAdaLegacy')).default();
     }
+    if (name === 'chainKaspa') {
+      return new (await import('../WebEmbedApiChainKaspa')).default();
+    }
+    if (name === 'chainZcash') {
+      return new (await import('../WebEmbedApiChainZcash')).default();
+    }
+    if (name === 'chainXmr') {
+      return new (await import('../WebEmbedApiChainXmr')).default();
+    }
     if (name === 'secret') {
       return new (await import('../WebEmbedApiSecret')).default();
     }
@@ -22,7 +32,7 @@ const getOrCreateWebEmbedApiModule = memoizee(
     if (name === 'imageUtils') {
       return new (await import('../WebEmbedApiImageUtils')).default();
     }
-    throw new Error(
+    throw new OneKeyLocalError(
       `Unknown WebEmbed API module: ${
         name as string
       } , please run "yarn app:web-embed:build" again`,

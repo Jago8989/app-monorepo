@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
@@ -10,17 +10,23 @@ import { useAppRoute } from '@onekeyhq/kit/src/hooks/useAppRoute';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import type {
-  EModalStakingRoutes,
-  IModalStakingParamList,
-} from '@onekeyhq/shared/src/routes';
-import { EEarnProviderEnum } from '@onekeyhq/shared/types/earn';
-import { EEarnLabels } from '@onekeyhq/shared/types/staking';
+import type { IModalStakingParamList } from '@onekeyhq/shared/src/routes';
+import { EModalRoutes, EModalStakingRoutes } from '@onekeyhq/shared/src/routes';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
+import {
+  EEarnLabels,
+  type IEarnWithdrawType,
+} from '@onekeyhq/shared/types/staking';
 
-import { UniversalWithdraw } from '../../components/UniversalWithdraw';
-import { useProviderLabel } from '../../hooks/useProviderLabel';
+import { DiscoveryBrowserProviderMirror } from '../../../Discovery/components/DiscoveryBrowserProviderMirror';
+import { EarnWithdrawForm } from '../../components/EarnProtocolForms/Withdraw';
+import { useEarnWithdrawAssets } from '../../hooks/useEarnWithdrawAssets';
 import { useUniversalWithdraw } from '../../hooks/useUniversalHooks';
-import { buildLocalTxStatusSyncId } from '../../utils/utils';
+import { resolveStakeTokenAddress } from '../../utils/utils';
+
+import { resolveWithdrawShareToken } from './withdrawShareTokenUtils';
+
+import type { IManagePageV2ReceiveInputConfig } from '../../components/ManagePageV2ReceiveInput';
 
 const WithdrawPage = () => {
   const intl = useIntl();
@@ -31,35 +37,270 @@ const WithdrawPage = () => {
   const {
     accountId,
     networkId,
-    details,
+    protocolInfo,
+    tokenInfo,
     identity,
     amount: initialAmount,
     onSuccess,
+    fromPage,
+    allowPartialWithdraw,
+    withdrawType,
+    symbol,
+    provider,
   } = route.params;
 
-  const { token, provider, active, overflow } = details;
-  const { price, info: tokenInfo } = token;
-  const actionTag = buildLocalTxStatusSyncId(details);
+  const providerName = protocolInfo?.provider || provider || '';
+  const isCancelWithdrawal = withdrawType === 'cancel';
+  const amountUnit = earnUtils.isEtherFiProvider({ providerName })
+    ? 'shares'
+    : undefined;
+  const shareInput = useMemo(
+    () =>
+      resolveWithdrawShareToken({
+        accountId,
+        networkId,
+        provider: providerName,
+        protocolInfo,
+        tokenInfo,
+        initialAmount,
+        withdrawType,
+      }),
+    [
+      accountId,
+      networkId,
+      providerName,
+      protocolInfo,
+      tokenInfo,
+      initialAmount,
+      withdrawType,
+    ],
+  );
+  const effectiveTokenInfo = shareInput.tokenInfo;
+  const token = effectiveTokenInfo?.token;
+  const tokenSymbol = token?.symbol || protocolInfo?.symbol || symbol || '';
+  const requestSymbol =
+    amountUnit === 'shares'
+      ? protocolInfo?.symbol || symbol || ''
+      : tokenSymbol;
+  const active = protocolInfo?.activeBalance;
+  const overflow = protocolInfo?.overflowBalance;
+  const price = effectiveTokenInfo?.price
+    ? String(effectiveTokenInfo.price)
+    : '0';
+  const vault = protocolInfo?.vault || '';
+  const actionTag = protocolInfo?.stakeTag || '';
   const appNavigation = useAppNavigation();
+  const { assets, selectedAsset, selectAsset, status, retry } =
+    useEarnWithdrawAssets({
+      enabled:
+        !isCancelWithdrawal && amountUnit === 'shares' && shareInput.ready,
+      accountId,
+      networkId,
+      provider: providerName,
+      symbol: requestSymbol,
+      vault: vault || undefined,
+    });
+  const outputTokenAddress = resolveStakeTokenAddress(selectedAsset?.info);
+  const withdrawAssetsReady =
+    isCancelWithdrawal ||
+    amountUnit !== 'shares' ||
+    Boolean(shareInput.ready && requestSymbol && selectedAsset?.info);
+
+  const handleOpenReceiveTokenSelector = useCallback(() => {
+    if (!accountId || !requestSymbol || !withdrawAssetsReady) return;
+    appNavigation.pushModal(EModalRoutes.StakingModal, {
+      screen: EModalStakingRoutes.EarnTokenSelect,
+      params: {
+        accountId,
+        networkId,
+        provider: providerName,
+        symbol: requestSymbol,
+        vault: vault || undefined,
+        action: 'unstake',
+        currentTokenAddress: selectedAsset?.info.isNative
+          ? 'native'
+          : selectedAsset?.info.address,
+        onSelect: selectAsset,
+      },
+    });
+  }, [
+    accountId,
+    appNavigation,
+    networkId,
+    providerName,
+    requestSymbol,
+    selectAsset,
+    selectedAsset?.info,
+    vault,
+    withdrawAssetsReady,
+  ]);
+  const receiveInputConfig = useMemo<
+    IManagePageV2ReceiveInputConfig | undefined
+  >(() => {
+    if (amountUnit !== 'shares' || !selectedAsset) return undefined;
+    return {
+      enabled: true,
+      tokenSymbol: selectedAsset.info.symbol,
+      tokenImageUri: selectedAsset.info.logoURI,
+      tokenAddress: outputTokenAddress,
+      balance: selectedAsset.balanceParsed,
+      price: selectedAsset.price,
+      tokenSelectorTriggerProps: {
+        disabled: assets.length <= 1,
+        onPress: assets.length > 1 ? handleOpenReceiveTokenSelector : undefined,
+      },
+    };
+  }, [
+    amountUnit,
+    assets.length,
+    handleOpenReceiveTokenSelector,
+    outputTokenAddress,
+    selectedAsset,
+  ]);
   const handleWithdraw = useUniversalWithdraw({ accountId, networkId });
+  const withdrawAbortRef = useRef<AbortController | null>(null);
+  const withdrawApproveToken = useMemo(() => {
+    const withdrawApprove = protocolInfo?.withdrawApprove;
+    if (
+      isCancelWithdrawal ||
+      !withdrawApprove?.tokenAddress ||
+      !token ||
+      (amountUnit === 'shares' && !shareInput.ready)
+    ) {
+      return undefined;
+    }
+    return {
+      ...token,
+      address: withdrawApprove.tokenAddress,
+      isNative: false,
+      ...(amountUnit !== 'shares' &&
+        withdrawApprove.inputToken && {
+          symbol: withdrawApprove.inputToken.symbol,
+          displaySymbol: undefined,
+          name: withdrawApprove.inputToken.symbol,
+          logoURI: withdrawApprove.inputToken.logoURI ?? '',
+          decimals: protocolInfo?.protocolInputDecimals ?? token.decimals,
+        }),
+    };
+  }, [
+    amountUnit,
+    isCancelWithdrawal,
+    shareInput.ready,
+    protocolInfo?.protocolInputDecimals,
+    protocolInfo?.withdrawApprove,
+    token,
+  ]);
+  const withdrawApproveSpender = protocolInfo?.withdrawApprove?.approveTarget;
+  const { result: withdrawAllowance } = usePromiseResult(
+    async () => {
+      if (!withdrawApproveToken?.address || !withdrawApproveSpender) {
+        return undefined;
+      }
+      return backgroundApiProxy.serviceStaking.fetchTokenAllowance({
+        accountId,
+        networkId,
+        spenderAddress: withdrawApproveSpender,
+        tokenAddress: withdrawApproveToken.address,
+      });
+    },
+    [
+      accountId,
+      networkId,
+      withdrawApproveSpender,
+      withdrawApproveToken?.address,
+    ],
+    { watchLoading: true, undefinedResultIfReRun: true },
+  );
+
+  useEffect(
+    () => () => {
+      withdrawAbortRef.current?.abort();
+    },
+    [],
+  );
+
   const onConfirm = useCallback(
-    async (amount: string) => {
-      await handleWithdraw({
+    async ({
+      amount,
+      withdrawAll,
+      signature,
+      message,
+      effectiveApy,
+      useEthenaCooldown,
+      resumeEthenaCooldownUnstake,
+      onStepChange,
+      onEthenaCooldownUnstakeReady,
+      withdrawType: confirmWithdrawType,
+      isActionCurrent,
+      isSendCurrent,
+      isResultCurrent,
+    }: {
+      amount: string;
+      withdrawAll: boolean;
+      // Stakefish: signature and message for withdraw all
+      signature?: string;
+      message?: string;
+      effectiveApy?: string | number;
+      useEthenaCooldown?: boolean;
+      resumeEthenaCooldownUnstake?: boolean;
+      onStepChange?: (step: number) => void;
+      onEthenaCooldownUnstakeReady?: () => void;
+      withdrawType?: IEarnWithdrawType;
+      isActionCurrent?: () => boolean;
+      isSendCurrent?: () => boolean;
+      isResultCurrent?: () => boolean;
+    }) => {
+      if (amountUnit === 'shares' && !withdrawAssetsReady) return false;
+      withdrawAbortRef.current?.abort();
+      const abortController = new AbortController();
+      withdrawAbortRef.current = abortController;
+
+      return handleWithdraw({
         amount,
+        taskAccountAddress: protocolInfo?.earnAccount?.accountAddress,
         identity,
-        symbol: tokenInfo.symbol,
-        provider: provider.name,
+        protocolVault: earnUtils.shouldSendEarnProtocolVault({
+          providerName,
+        })
+          ? vault
+          : undefined,
+        symbol: requestSymbol,
+        provider: providerName,
+        inputTokenAddress:
+          !isCancelWithdrawal && amountUnit === 'shares'
+            ? token?.address
+            : undefined,
+        outputTokenAddress:
+          !isCancelWithdrawal && amountUnit === 'shares'
+            ? outputTokenAddress
+            : undefined,
         stakingInfo: {
           label: EEarnLabels.Withdraw,
-          protocol: provider.name,
-          protocolLogoURI: provider.logoURI,
+          protocol: earnUtils.getEarnProviderName({
+            providerName,
+          }),
+          protocolLogoURI: protocolInfo?.providerDetail.logoURI,
           tags: [actionTag],
         },
+        withdrawAll,
+        effectiveApy,
+        // Signature and message for withdraw all
+        withdrawSignature: signature,
+        withdrawMessage: message,
+        useEthenaCooldown,
+        resumeEthenaCooldownUnstake,
+        withdrawType: confirmWithdrawType,
+        onStepChange,
+        onEthenaCooldownUnstakeReady,
+        signal: abortController.signal,
+        isActionCurrent,
+        isSendCurrent,
+        isResultCurrent,
         onSuccess: () => {
           appNavigation.pop();
           defaultLogger.staking.page.unstaking({
-            token: tokenInfo,
-            stakingProtocol: provider.name,
+            token,
+            stakingProtocol: providerName,
           });
           onSuccess?.();
         },
@@ -67,88 +308,137 @@ const WithdrawPage = () => {
     },
     [
       handleWithdraw,
-      tokenInfo,
-      appNavigation,
-      provider,
-      actionTag,
+      protocolInfo?.earnAccount?.accountAddress,
       identity,
+      providerName,
+      vault,
+      requestSymbol,
+      amountUnit,
+      isCancelWithdrawal,
+      outputTokenAddress,
+      withdrawAssetsReady,
+      protocolInfo?.providerDetail.logoURI,
+      actionTag,
+      appNavigation,
+      token,
       onSuccess,
     ],
   );
 
-  const providerLabel = useProviderLabel(provider.name);
-
-  const showPayWith = useMemo<boolean>(
-    () => provider.name.toLowerCase() === 'lido',
-    [provider],
-  );
-
-  const hideReceived = useMemo<boolean>(
-    () =>
-      provider.name.toLowerCase() === 'everstake' &&
-      tokenInfo.symbol.toLowerCase() === 'apt',
-    [provider, tokenInfo.symbol],
-  );
-
-  const { result: estimateFeeResp } = usePromiseResult(async () => {
-    const resp = await backgroundApiProxy.serviceStaking.estimateFee({
-      networkId,
-      provider: provider.name,
-      symbol: tokenInfo.symbol,
-      action: 'unstake',
-      amount: '1',
-      txId:
-        provider.name.toLowerCase() === EEarnProviderEnum.Babylon.toLowerCase()
-          ? identity
-          : undefined,
-    });
-    return resp;
-  }, [networkId, provider.name, tokenInfo.symbol, identity]);
-
-  const unstakingPeriod = useMemo(() => {
-    if (details.provider.unstakingTime) {
-      return Math.ceil(details.provider.unstakingTime / (24 * 60 * 60));
+  const balance = useMemo(() => {
+    if (amountUnit === 'shares') {
+      return shareInput.ready ? (shareInput.balance ?? '0') : '0';
     }
-    return details.unstakingPeriod; // day
-  }, [details]);
+    if (fromPage === EModalStakingRoutes.WithdrawOptions) {
+      return BigNumber(initialAmount ?? 0).toFixed();
+    }
+    return earnUtils.isVaultBasedProvider({ providerName })
+      ? BigNumber(protocolInfo?.maxUnstakeAmount ?? active ?? 0).toFixed()
+      : BigNumber(active ?? 0)
+          .plus(overflow ?? 0)
+          .toFixed();
+  }, [
+    fromPage,
+    providerName,
+    protocolInfo?.maxUnstakeAmount,
+    active,
+    overflow,
+    initialAmount,
+    amountUnit,
+    shareInput.ready,
+    shareInput.balance,
+  ]);
+
+  const initialWithdrawAmount = useMemo(() => {
+    if (withdrawType === 'cancel') {
+      return '0';
+    }
+    if (allowPartialWithdraw) {
+      return undefined;
+    }
+    return shareInput.initialAmount;
+  }, [allowPartialWithdraw, shareInput.initialAmount, withdrawType]);
 
   return (
-    <Page>
+    <Page scrollEnabled>
       <Page.Header
         title={intl.formatMessage(
           { id: ETranslations.earn_withdraw_token },
-          { token: tokenInfo.symbol },
+          { token: tokenSymbol },
         )}
       />
       <Page.Body>
-        <UniversalWithdraw
+        <EarnWithdrawForm
+          isInModalContext
+          accountAddress={protocolInfo?.earnAccount?.accountAddress || ''}
           price={price}
-          hideReceived={hideReceived}
-          decimals={details.token.info.decimals}
-          balance={BigNumber(
-            Number(active ?? 0) + Number(overflow ?? 0),
-          ).toFixed()}
-          initialAmount={initialAmount}
-          tokenSymbol={tokenInfo.symbol}
-          tokenImageUri={tokenInfo.logoURI}
-          providerLogo={provider.logoURI}
-          providerName={provider.name}
-          onConfirm={onConfirm}
-          minAmount={
-            Number(provider.minUnstakeAmount) > 0
-              ? String(provider.minUnstakeAmount)
+          decimals={
+            amountUnit === 'shares'
+              ? token?.decimals
+              : (protocolInfo?.protocolInputDecimals ?? token?.decimals)
+          }
+          balance={balance}
+          accountId={accountId}
+          networkId={networkId}
+          initialAmount={initialWithdrawAmount}
+          initialWithdrawType={withdrawType}
+          tokenSymbol={tokenSymbol}
+          requestSymbol={requestSymbol}
+          amountUnit={amountUnit}
+          isDisabled={!withdrawAssetsReady}
+          withdrawAssetsReady={withdrawAssetsReady}
+          withdrawAssetsStatus={status}
+          onRetryWithdrawAssets={() => void retry()}
+          transactionInputTokenAddress={
+            !isCancelWithdrawal && amountUnit === 'shares'
+              ? token?.address
               : undefined
           }
-          unstakingPeriod={unstakingPeriod}
-          providerLabel={providerLabel}
-          showPayWith={showPayWith}
-          payWithToken={details.rewardToken}
-          payWithTokenRate={provider.lidoStTokenRate}
-          estimateFeeResp={estimateFeeResp}
+          transactionOutputTokenAddress={
+            !isCancelWithdrawal && amountUnit === 'shares'
+              ? outputTokenAddress
+              : undefined
+          }
+          receiveInputConfig={receiveInputConfig}
+          tokenImageUri={token?.logoURI}
+          providerLogo={protocolInfo?.providerDetail.logoURI}
+          providerName={providerName}
+          protocolInfo={protocolInfo}
+          tokenInfo={effectiveTokenInfo}
+          identity={identity}
+          onConfirm={onConfirm}
+          minAmount={
+            Number(protocolInfo?.minUnstakeAmount) > 0
+              ? String(protocolInfo?.minUnstakeAmount)
+              : undefined
+          }
+          protocolVault={vault}
+          approveTarget={
+            withdrawApproveSpender && withdrawApproveToken
+              ? {
+                  accountId,
+                  networkId,
+                  spenderAddress: withdrawApproveSpender,
+                  token: withdrawApproveToken,
+                }
+              : undefined
+          }
+          currentAllowance={withdrawAllowance?.allowanceParsed}
+          receiptTokenRate={
+            protocolInfo?.withdrawApprove?.receiptTokenRate ??
+            protocolInfo?.receiptTokenRate ??
+            protocolInfo?.morphoTokenRate
+          }
         />
       </Page.Body>
     </Page>
   );
 };
 
-export default WithdrawPage;
+export default function WithdrawPageWithProvider() {
+  return (
+    <DiscoveryBrowserProviderMirror>
+      <WithdrawPage />
+    </DiscoveryBrowserProviderMirror>
+  );
+}

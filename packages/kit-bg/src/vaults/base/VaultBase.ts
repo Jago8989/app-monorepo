@@ -1,23 +1,29 @@
 /* eslint-disable @typescript-eslint/no-unused-vars, @typescript-eslint/require-await */
-/* eslint max-classes-per-file: "off" */
+/* eslint-disable max-classes-per-file */
 
 import qs from 'querystring';
 
+import { Semaphore } from 'async-mutex';
 import BigNumber from 'bignumber.js';
 import { isEmpty, isNil, omit, omitBy } from 'lodash';
 
 import type { CoreChainApiBase } from '@onekeyhq/core/src/base/CoreChainApiBase';
 import {
-  decodeSensitiveText,
-  encodeSensitiveText,
+  decodeSensitiveTextAsync,
+  encodeSensitiveTextAsync,
 } from '@onekeyhq/core/src/secret';
 import type {
+  EAddressEncodings,
   IEncodedTx,
   ISignedTxPro,
   IUnsignedTxPro,
 } from '@onekeyhq/core/src/types';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
-import { NotImplemented } from '@onekeyhq/shared/src/errors';
+import {
+  NotImplemented,
+  OneKeyError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
@@ -25,8 +31,12 @@ import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
 import {
   getOnChainHistoryTxAssetInfo,
   getOnChainHistoryTxStatus,
+  getUtxoHistoryDisplayValue,
 } from '@onekeyhq/shared/src/utils/historyUtils';
+import { resolveKytDisplayLevel } from '@onekeyhq/shared/src/utils/kytUtils';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
+import tokenRebaseUtils from '@onekeyhq/shared/src/utils/tokenRebaseUtils';
+import { equalTokenNoCaseSensitive } from '@onekeyhq/shared/src/utils/tokenUtils';
 import {
   buildTxActionDirection,
   getStakingActionLabel,
@@ -48,6 +58,7 @@ import type {
   IMeasureRpcStatusParams,
   IMeasureRpcStatusResult,
 } from '@onekeyhq/shared/types/customRpc';
+import type { IDeviceSharedCallParams } from '@onekeyhq/shared/types/device';
 import { EServiceEndpointEnum } from '@onekeyhq/shared/types/endpoint';
 import type {
   IEstimateFeeParams,
@@ -58,6 +69,7 @@ import type {
 } from '@onekeyhq/shared/types/fee';
 import type {
   IAccountHistoryTx,
+  IAllNetworkHistoryExtraItem,
   IFetchHistoryTxDetailsResp,
   IOnChainHistoryTx,
   IOnChainHistoryTxApprove,
@@ -67,7 +79,11 @@ import type {
   IServerFetchAccountHistoryDetailParams,
   IServerFetchAccountHistoryDetailResp,
 } from '@onekeyhq/shared/types/history';
-import { EOnChainHistoryTxType } from '@onekeyhq/shared/types/history';
+import {
+  EOnChainHistoryTxStatus,
+  EOnChainHistoryTxType,
+} from '@onekeyhq/shared/types/history';
+import type { IVerifyMessageParams } from '@onekeyhq/shared/types/message';
 import type { IResolveNameResp } from '@onekeyhq/shared/types/name';
 import type { ESendPreCheckTimingEnum } from '@onekeyhq/shared/types/send';
 import type {
@@ -76,14 +92,18 @@ import type {
   IFetchServerTokenListParams,
   IFetchServerTokenListResponse,
 } from '@onekeyhq/shared/types/serverToken';
+import type { IAfterSendTxActionParams } from '@onekeyhq/shared/types/signatureConfirm';
 import type {
-  IStakeTxResponse,
+  IInternalDappTxParams,
+  IStakeTx,
   IStakingInfo,
 } from '@onekeyhq/shared/types/staking';
+import { EProtocolOfExchange } from '@onekeyhq/shared/types/swap/types';
 import type { ISwapTxInfo } from '@onekeyhq/shared/types/swap/types';
 import type {
   IAccountToken,
   IFetchAccountTokensResp,
+  IFetchTokenDetailBatchResp,
   IFetchTokenDetailItem,
 } from '@onekeyhq/shared/types/token';
 import type {
@@ -99,7 +119,10 @@ import {
   EDecodedTxDirection,
 } from '@onekeyhq/shared/types/tx';
 
+import { ESignedTxBroadcastStatus } from '../types';
+
 import { VaultContext } from './VaultContext';
+import { keyringMapSupportsAccount } from './walletTypeSupport';
 
 import type { KeyringBase } from './KeyringBase';
 import type {
@@ -108,6 +131,7 @@ import type {
   IDBUtxoAccount,
   IDBWalletType,
 } from '../../dbs/local/types';
+import type { ILocalWalletCapability } from '../localWallet/types';
 import type {
   IBroadcastTransactionByCustomRpcParams,
   IBroadcastTransactionParams,
@@ -115,29 +139,55 @@ import type {
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
   IBuildHistoryTxParams,
+  IBuildLMSwapEncodedTxParams,
+  IBuildOkxSwapEncodedTxParams,
   IBuildUnsignedTxParams,
   IGetPrivateKeyFromImportedParams,
   IGetPrivateKeyFromImportedResult,
   INativeAmountInfo,
+  IPreActionsBeforeSendingParams,
+  ISendConfirmationPreparation,
   ISignTransactionParams,
+  ITransferInfo,
+  ITransferPayload,
   IUpdateUnsignedTxParams,
   IValidateGeneralInputParams,
 } from '../types';
 import type { IJsonRpcRequest } from '@onekeyfe/cross-inpage-provider-types';
+import type { FailedAttemptError } from 'p-retry';
 import type { MessageDescriptor } from 'react-intl';
 
 export type IVaultInitConfig = {
   keyringCreator: (vault: VaultBase) => Promise<KeyringBase>;
 };
 export type IKeyringMapKey = IDBWalletType;
+export type IKeyringMap = Record<
+  IKeyringMapKey,
+  typeof KeyringBase | undefined
+> & {
+  hwLedger?: typeof KeyringBase | undefined;
+  hwTrezor?: typeof KeyringBase | undefined;
+  hwKeystone?: typeof KeyringBase | undefined;
+};
 
 if (platformEnv.isExtensionUi) {
-  debugger;
-  throw new Error('engine/VaultBase is not allowed imported from ui');
+  throw new OneKeyLocalError(
+    'engine/VaultBase is not allowed imported from ui',
+  );
 }
 
 export abstract class VaultBaseChainOnly extends VaultContext {
   coreApi: CoreChainApiBase | undefined;
+
+  async getSignatureStatuses(
+    _signatures: string[],
+  ): Promise<
+    ({ err?: unknown; confirmationStatus?: string | null } | null)[] | undefined
+  > {
+    throw new OneKeyLocalError(
+      'getSignatureStatuses is not supported for this vault',
+    );
+  }
 
   async getXpubFromAccount(
     networkAccount: INetworkAccount,
@@ -163,6 +213,11 @@ export abstract class VaultBaseChainOnly extends VaultContext {
 
   abstract validateAddress(address: string): Promise<IAddressValidation>;
 
+  // Address forms a watch-only account can be built on; a send recipient may take more.
+  async validateWatchingAddress(address: string): Promise<IAddressValidation> {
+    return this.validateAddress(address);
+  }
+
   abstract validateXpub(xpub: string): Promise<IXpubValidation>;
 
   abstract validateXprvt(xprvt: string): Promise<IXprvtValidation>;
@@ -175,11 +230,29 @@ export abstract class VaultBaseChainOnly extends VaultContext {
     params: IValidateGeneralInputParams,
   ): Promise<IGeneralInputValidation>;
 
+  /**
+   * Validate memo/tag field (optional, chain-specific implementation)
+   * @param memo - The memo string to validate
+   * @param tokenAddress - Optional token address for token-aware validation
+   *   (e.g. Stellar contract tokens disallow memo). Undefined when called
+   *   outside of a token-send context (like AddressBook).
+   */
+  async validateMemo(
+    memo: string,
+    tokenAddress?: string,
+  ): Promise<{
+    isValid: boolean;
+    errorMessage?: string;
+  }> {
+    // Default implementation: always valid (chains can override)
+    return { isValid: true };
+  }
+
   async baseValidatePrivateKey(
     privateKey: string,
   ): Promise<IPrivateKeyValidation> {
     if (!this.coreApi) {
-      throw new Error('coreApi not defined in Vault');
+      throw new OneKeyLocalError('coreApi not defined in Vault');
     }
     try {
       const networkInfo = await this.getCoreApiNetworkInfo();
@@ -203,7 +276,7 @@ export abstract class VaultBaseChainOnly extends VaultContext {
   async baseValidateGeneralInput(
     params: IValidateGeneralInputParams,
   ): Promise<{ result: IGeneralInputValidation; inputDecoded: string }> {
-    const input = decodeSensitiveText({
+    const input = await decodeSensitiveTextAsync({
       encodedText: params.input,
     });
     const { validateAddress, validateXprvt, validateXpub, validatePrivateKey } =
@@ -260,15 +333,25 @@ export abstract class VaultBaseChainOnly extends VaultContext {
 
     result.isValid = Boolean(isValid);
 
+    if (privateKeyResult?.isValid) {
+      const { accountDeriveInfo, accountDeriveMode } =
+        await this.getVaultSettings();
+      if (accountDeriveMode === 'walletContract') {
+        result.deriveInfoItems = Object.values(accountDeriveInfo);
+      }
+    }
+
     return { result, inputDecoded: input };
   }
 
   async baseGetPrivateKeyFromImported(
     params: IGetPrivateKeyFromImportedParams,
   ): Promise<IGetPrivateKeyFromImportedResult> {
-    const input = decodeSensitiveText({ encodedText: params.input });
+    const input = await decodeSensitiveTextAsync({
+      encodedText: params.input,
+    });
     let privateKey = hexUtils.stripHexPrefix(input);
-    privateKey = encodeSensitiveText({ text: privateKey });
+    privateKey = await encodeSensitiveTextAsync({ text: privateKey });
     return {
       privateKey,
     };
@@ -327,18 +410,26 @@ export abstract class VaultBaseChainOnly extends VaultContext {
     const client = await this.backgroundApi.serviceToken.getClient(
       EServiceEndpointEnum.Wallet,
     );
+    const walletTypeHeader =
+      await this.backgroundApi.serviceAccountProfile._getWalletTypeHeader({
+        accountId: params.accountId,
+        walletId: params.walletId,
+      });
+    const headers: Record<string, string> = {
+      ...walletTypeHeader,
+      ...(params.requestCurrency
+        ? { 'x-onekey-request-currency': params.requestCurrency }
+        : {}),
+    };
     const resp = await client.post<{ data: IFetchTokenDetailItem[] }>(
       '/wallet/v1/account/token/search',
-      omit(params, ['walletId', 'accountId', 'signal']),
+      omit(params, ['walletId', 'accountId', 'signal', 'requestCurrency']),
       {
-        headers:
-          await this.backgroundApi.serviceAccountProfile._getWalletTypeHeader({
-            accountId: params.accountId,
-            walletId: params.walletId,
-          }),
+        headers,
         signal: params.signal ?? undefined,
       },
     );
+    tokenRebaseUtils.normalizeTokenDetailItemsBalanceMultiplier(resp.data.data);
     return resp;
   }
 
@@ -346,6 +437,38 @@ export abstract class VaultBaseChainOnly extends VaultContext {
     params: IFetchServerTokenDetailParams,
   ): Promise<IFetchServerTokenDetailResponse> {
     throw new NotImplemented();
+  }
+
+  /**
+   * Bulk send fetches sender balances through the search-batch endpoint, keyed
+   * by address rather than by this vault's account. Only address-agnostic
+   * adjustments (e.g. a chain-wide native reserve) belong here; account-bound
+   * logic in `fillTokensDetails` must not be applied to other senders.
+   */
+  async fillTokensDetailsBatch({
+    tokensDetailsBatch,
+  }: {
+    tokensDetailsBatch: IFetchTokenDetailBatchResp;
+  }) {
+    return Promise.resolve(tokensDetailsBatch);
+  }
+
+  async verifyMessage(params: IVerifyMessageParams) {
+    return Promise.resolve({
+      valid: false,
+    });
+  }
+
+  // Client-scanned chains return their scheduler/UI contract here;
+  // server-indexed chains return undefined.
+  getLocalWalletCapability(): ILocalWalletCapability | undefined {
+    return undefined;
+  }
+
+  // Whether this chain has a keyring for the wallet that owns `accountId`,
+  // so the UI never offers a control the chain cannot back.
+  supportsAccountWalletType(_params: { accountId: string }): boolean {
+    return true;
   }
 }
 
@@ -356,7 +479,18 @@ export abstract class VaultBase extends VaultBaseChainOnly {
 
   keyring!: KeyringBase;
 
-  abstract keyringMap: Record<IKeyringMapKey, typeof KeyringBase | undefined>;
+  abstract keyringMap: IKeyringMap;
+
+  override supportsAccountWalletType({
+    accountId,
+  }: {
+    accountId: string;
+  }): boolean {
+    return keyringMapSupportsAccount({
+      keyringMap: this.keyringMap,
+      accountId,
+    });
+  }
 
   async init(config: IVaultInitConfig) {
     await this.initKeyring(config);
@@ -384,13 +518,135 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     params: IUpdateUnsignedTxParams,
   ): Promise<IUnsignedTxPro>;
 
+  async prepareSendConfirmation(
+    unsignedTxs: IUnsignedTxPro[],
+    _confirmPrerequisites: boolean,
+  ): Promise<ISendConfirmationPreparation> {
+    return {
+      unsignedTxs,
+    };
+  }
+
+  async getSendPrerequisiteProgress(_txid: string): Promise<{
+    status?: EOnChainHistoryTxStatus;
+  }> {
+    return {};
+  }
+
+  // Override in chain vaults that need to refresh transaction data (e.g. blockhash)
+  // before signing each transaction in a batch send sequence.
+  async refreshUnsignedTxBeforeBatchSign(
+    unsignedTx: IUnsignedTxPro,
+  ): Promise<IUnsignedTxPro> {
+    return unsignedTx;
+  }
+
+  // Override in chain vaults whose tx carries a short-lived field (e.g. the
+  // Solana blockhash) that must be re-stamped right before signing, after
+  // the user confirmed but before hardware PIN/passphrase/confirm can run
+  // the validity window out. Only called for txs the wallet broadcasts.
+  async refreshUnsignedTxBeforeSign(
+    unsignedTx: IUnsignedTxPro,
+  ): Promise<IUnsignedTxPro> {
+    return unsignedTx;
+  }
+
+  // Override in chain vaults that can tell whether a signed payload reached
+  // the network. A retry after an ambiguous broadcast failure (request
+  // timeout, custom RPC accepted but the server record failed) asks this
+  // before signing again: Broadcast replays the landed tx, NotBroadcast signs
+  // a fresh one, Unknown keeps the chain's pre-OK-65147 retry behavior.
+  async checkSignedTxBroadcastStatus(_params: {
+    signedTx: ISignedTxPro;
+    attemptedAt: number;
+    // A node returned a txid for this payload on an earlier attempt.
+    isAcceptedByNode?: boolean;
+  }): Promise<ESignedTxBroadcastStatus> {
+    return ESignedTxBroadcastStatus.Unknown;
+  }
+
+  // Override to recognize broadcast errors that prove the node never
+  // accepted the payload (e.g. a preflight rejection), so a retry can sign
+  // again at once instead of waiting for a chain verdict.
+  async isSignedTxRejectedByBroadcast(
+    _error: unknown,
+    // The route this broadcast took, which the stored custom RPC setting
+    // alone does not tell.
+    _options?: { useDefaultRpc?: boolean },
+  ): Promise<boolean> {
+    return false;
+  }
+
+  // Override in chain vaults that can prove the chain accepts at most one of
+  // an earlier signed payload and the tx about to be signed (same sender
+  // nonce, a shared UTXO input). A retry whose earlier broadcast has no
+  // verdict signs again only when this holds; otherwise the stored payload
+  // is sent again, because a tx built on fresh inputs or a fresh nonce pays
+  // a second time when the first one did land (OK-67090). The default keeps
+  // the earlier retry behavior of chains that have no such proof.
+  // An override throws when neither holds: the tx no longer matches the
+  // stored payload, so sending that again would not do what the caller
+  // shows, and signing it could execute next to the earlier one. The retry
+  // then stops and the record is kept.
+  async isUnsignedTxConflictingWithSignedTx(_params: {
+    unsignedTx: IUnsignedTxPro;
+    signedTx: ISignedTxPro;
+  }): Promise<boolean> {
+    return true;
+  }
+
+  // Shared verdict for chains whose signed tx id is known before broadcast
+  // and whose history API finds a tx by id: a tx the chain has executed has
+  // reached it, whatever its execution result, so its nonce or inputs are
+  // taken. Anything else, a failed lookup included, is no verdict at all,
+  // because an unseen tx may still be in flight or in a private mempool.
+  // A pending answer is no proof either: a lookup that cannot find the tx
+  // may return a pending placeholder that echoes the requested id (custom
+  // networks always do).
+  protected async checkSignedTxBroadcastStatusByTxDetails({
+    signedTx,
+    isAcceptedByNode,
+  }: {
+    signedTx: ISignedTxPro;
+    isAcceptedByNode?: boolean;
+  }): Promise<ESignedTxBroadcastStatus> {
+    const { txid } = signedTx;
+    // A payload the node already took is replayed with or without this
+    // verdict, so the lookup would only cost a request per replayed tx.
+    if (!txid || isAcceptedByNode) {
+      return ESignedTxBroadcastStatus.Unknown;
+    }
+    const txDetails =
+      await this.backgroundApi.serviceHistory.fetchHistoryTxDetails({
+        accountId: this.accountId,
+        networkId: this.networkId,
+        txid,
+      });
+    const onChainTx = txDetails?.data;
+    const isExecuted =
+      onChainTx?.status === EOnChainHistoryTxStatus.Success ||
+      onChainTx?.status === EOnChainHistoryTxStatus.Failed;
+    return isExecuted && onChainTx?.tx?.toLowerCase() === txid.toLowerCase()
+      ? ESignedTxBroadcastStatus.Broadcast
+      : ESignedTxBroadcastStatus.Unknown;
+  }
+
+  async buildBulkSendEncodedTxs(_params: {
+    transfersInfo: ITransferInfo[];
+  }): Promise<{
+    encodedTxs: IEncodedTx[];
+    transfersInfoChunks: ITransferInfo[][];
+    ataCount?: number;
+  }> {
+    throw new NotImplemented();
+  }
+
   async broadcastTransaction(
     params: IBroadcastTransactionParams,
   ): Promise<ISignedTxPro> {
     const { signedTx } = params;
-    const txid = await this.backgroundApi.serviceSend.broadcastTransaction(
-      params,
-    );
+    const txid =
+      await this.backgroundApi.serviceSend.broadcastTransaction(params);
     return {
       ...signedTx,
       txid,
@@ -421,6 +677,12 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return null;
   }
 
+  // The user left the review page without sending. Chains that reserve
+  // inputs while building (Zcash PCZTs) give them back here.
+  async releaseUnsignedTx(_params: { unsignedTx: IUnsignedTxPro }) {
+    return Promise.resolve();
+  }
+
   async precheckUnsignedTx(params: {
     unsignedTx: IUnsignedTxPro;
     precheckTiming: ESendPreCheckTimingEnum;
@@ -428,6 +690,31 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     feeInfo?: IFeeInfoUnit;
   }) {
     return Promise.resolve(true);
+  }
+
+  /**
+   * Extension point for vault implementations to perform preparatory actions
+   * before sending transactions, such as resource rental for Tron.
+   */
+  async preActionsBeforeSending(
+    params: IPreActionsBeforeSendingParams,
+  ): Promise<
+    | {
+        preSendTx?: {
+          txid: string;
+          orderId?: string;
+        };
+        reviewQuoteExpiredBeforeSubmit?: boolean;
+      }
+    | undefined
+  > {
+    return Promise.resolve({});
+  }
+
+  async preActionsBeforeConfirm(params: {
+    unsignedTxs: IUnsignedTxPro[];
+  }): Promise<Partial<ITransferPayload> | undefined> {
+    return Promise.resolve(undefined);
   }
 
   async buildEstimateFeeParams({
@@ -443,15 +730,70 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     });
   }
 
+  async buildParseTransactionParams({
+    encodedTx,
+  }: {
+    encodedTx: IEncodedTx | undefined;
+  }): Promise<{
+    encodedTx: Partial<IEncodedTx> | undefined;
+  }> {
+    return Promise.resolve({
+      encodedTx,
+    });
+  }
+
+  // Watch-only local-wallet scans may need the spend key for follow-up work
+  // (Monero key images); the scheduler asks after each sync turn while unlocked.
+  async localWalletHasPasswordWork(): Promise<boolean> {
+    return false;
+  }
+
+  // Returns whether wallet state changed.
+  async localWalletDoPasswordWork(_params: {
+    password: string;
+  }): Promise<boolean> {
+    return false;
+  }
+
+  // The same follow-up work for a hardware account, done by its device; only
+  // ever on the user's request, never from a background sync turn.
+  async localWalletHasDeviceWork(): Promise<boolean> {
+    return false;
+  }
+
+  // Returns whether wallet state changed.
+  async localWalletDoDeviceWork(_params: {
+    deviceParams: IDeviceSharedCallParams;
+  }): Promise<boolean> {
+    return false;
+  }
+
+  // A defined result replaces the server history query entirely; undefined
+  // means a server-indexed chain.
+  async fetchAccountHistoryFromLocal(_params: {
+    accountId: string;
+    networkId: string;
+    accountAddress: string;
+    xpub?: string;
+    // Pull-to-refresh; a vault may use it to skip incremental shortcuts.
+    isManualRefresh?: boolean;
+  }): Promise<IAccountHistoryTx[] | undefined> {
+    return undefined;
+  }
+
   async buildFetchHistoryListParams(params: {
     accountId: string;
     networkId: string;
     accountAddress: string;
+    // set on history detail requests whose caller already holds the decoded
+    // tx, so overrides (btc find-address) can narrow their extra params
+    txInvolvedAddresses?: string[];
   }) {
     return Promise.resolve({});
   }
 
   async buildHistoryTx(params: {
+    dbAccount?: IDBAccount;
     historyTxToMerge?: IAccountHistoryTx;
     decodedTx: IDecodedTx;
     signedTx?: ISignedTxPro;
@@ -459,16 +801,24 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     isLocalCreated?: boolean;
     accountAddress?: string;
     xpub?: string;
+    $key?: string;
   }): Promise<IAccountHistoryTx> {
-    const { historyTxToMerge, decodedTx, signedTx, isSigner, isLocalCreated } =
-      params;
+    const {
+      historyTxToMerge,
+      decodedTx,
+      signedTx,
+      isSigner,
+      isLocalCreated,
+      dbAccount,
+      $key,
+    } = params;
 
     let accountAddress = params.accountAddress || '';
     let xpub = params.xpub;
 
     const txid: string = signedTx?.txid || decodedTx?.txid || '';
     if (!txid) {
-      throw new Error('buildHistoryTx txid not found');
+      throw new OneKeyLocalError('buildHistoryTx txid not found');
     }
 
     const { accountId, networkId } = decodedTx;
@@ -476,10 +826,12 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     try {
       const [a, x] = await Promise.all([
         this.backgroundApi.serviceAccount.getAccountAddressForApi({
+          dbAccount,
           accountId,
           networkId,
         }),
         this.backgroundApi.serviceAccount.getAccountXpub({
+          dbAccount,
           accountId,
           networkId,
         }),
@@ -503,6 +855,7 @@ export abstract class VaultBase extends VaultBaseChainOnly {
       txid,
       accountAddress,
       xpub,
+      $key,
     });
     const historyTx: IAccountHistoryTx = {
       id: historyId,
@@ -516,32 +869,100 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return Promise.resolve(historyTx);
   }
 
-  async buildOnChainHistoryTx(
-    params: IBuildHistoryTxParams,
-  ): Promise<IAccountHistoryTx | null> {
+  fixOnChainHistoryAccountData(params: {
+    accountId: string;
+    networkId: string;
+    accountAddress: string;
+    xpub: string | undefined;
+    onChainHistoryTx: IOnChainHistoryTx;
+    allNetworkHistoryExtraItems?: IAllNetworkHistoryExtraItem[];
+  }) {
     const {
       accountId: originAccountId,
       networkId: originNetworkId,
-      onChainHistoryTx,
-      tokens,
-      nfts,
       accountAddress: originAccountAddress,
-      xpub,
+      xpub: originXpub,
+      onChainHistoryTx,
       allNetworkHistoryExtraItems,
     } = params;
     let accountId = originAccountId;
     let networkId = originNetworkId;
     let accountAddress = originAccountAddress;
-
+    let xpub = originXpub;
     if (originNetworkId === getNetworkIdsMap().onekeyall) {
-      const allNetworkAccount = allNetworkHistoryExtraItems?.find(
-        (i) => i.networkId === onChainHistoryTx.networkId,
-      );
+      const allNetworkAccount = allNetworkHistoryExtraItems?.find((i) => {
+        const [_, txXpub] = onChainHistoryTx.key.split('_');
+        if (!isNil(i.accountXpub)) {
+          return (
+            i.networkId === onChainHistoryTx.networkId &&
+            i.accountXpub === txXpub
+          );
+        }
+        return i.networkId === onChainHistoryTx.networkId;
+      });
       if (allNetworkAccount) {
         accountId = allNetworkAccount.accountId;
         networkId = allNetworkAccount.networkId;
         accountAddress = allNetworkAccount.accountAddress;
+        xpub = allNetworkAccount.accountXpub;
       }
+    }
+    return {
+      accountId,
+      networkId,
+      accountAddress,
+      xpub,
+    };
+  }
+
+  mutexBuildOnChainHistoryTxGetDBAccount = new Semaphore(1);
+
+  async buildOnChainHistoryTx(
+    params: IBuildHistoryTxParams,
+  ): Promise<IAccountHistoryTx | null> {
+    const {
+      onChainHistoryTx,
+      tokens,
+      nfts,
+      allNetworkHistoryExtraItems,
+      dbAccountCache,
+    } = params;
+
+    const { accountId, networkId, accountAddress, xpub } =
+      this.fixOnChainHistoryAccountData({
+        accountId: params.accountId,
+        networkId: params.networkId,
+        accountAddress: params.accountAddress,
+        xpub: params.xpub,
+        onChainHistoryTx,
+        allNetworkHistoryExtraItems,
+      });
+
+    if (params.accountId !== accountId) {
+      console.log(
+        'buildOnChainHistoryTx accountId mismatch',
+        params.accountId,
+        accountId,
+      );
+    }
+
+    const key = accountId;
+    let dbAccount: IDBAccount | undefined;
+    if (dbAccountCache) {
+      await this.mutexBuildOnChainHistoryTxGetDBAccount.runExclusive(
+        async () => {
+          dbAccount = dbAccountCache?.[key];
+          if (!dbAccount) {
+            dbAccount =
+              await this.backgroundApi.serviceAccount.getDBAccountSafe({
+                accountId,
+              });
+            if (dbAccount) {
+              dbAccountCache[key] = dbAccount;
+            }
+          }
+        },
+      );
     }
 
     const vaultSettings =
@@ -552,6 +973,14 @@ export abstract class VaultBase extends VaultBaseChainOnly {
         tokens,
         nfts,
       });
+      const isPrivateSendHistory =
+        onChainHistoryTx.isPrivateSend === true ||
+        onChainHistoryTx.type === EOnChainHistoryTxType.PrivateSend;
+      // UTXO rows render the server's net `value`; a transfer between the
+      // account's own addresses nets to 0, so resolve the moved amount instead.
+      const historyValue = vaultSettings.isUtxo
+        ? getUtxoHistoryDisplayValue(onChainHistoryTx)
+        : onChainHistoryTx.value;
 
       const decodedTx: IDecodedTx = {
         txid: onChainHistoryTx.tx,
@@ -561,6 +990,11 @@ export abstract class VaultBase extends VaultBaseChainOnly {
         to: onChainHistoryTx.to,
         nonce: onChainHistoryTx.nonce,
         actions: [action],
+
+        riskyLevel: onChainHistoryTx.riskLevel,
+
+        kytRiskLevel: resolveKytDisplayLevel(onChainHistoryTx.kyt),
+        kyt: onChainHistoryTx.kyt,
 
         status: getOnChainHistoryTxStatus(onChainHistoryTx.status),
 
@@ -572,15 +1006,26 @@ export abstract class VaultBase extends VaultBaseChainOnly {
 
         totalFeeFiatValue: onChainHistoryTx.gasFeeFiatValue,
 
-        nativeAmount: vaultSettings.isUtxo ? onChainHistoryTx.value : undefined,
+        ...(onChainHistoryTx.protocolFeeInNative !== undefined
+          ? { protocolFeeInNative: onChainHistoryTx.protocolFeeInNative }
+          : {}),
+
+        nativeAmount: vaultSettings.isUtxo ? historyValue : undefined,
 
         extraInfo: await this.buildOnChainHistoryTxExtraInfo({
           onChainHistoryTx,
         }),
         payload: {
-          type: onChainHistoryTx.type,
-          value: onChainHistoryTx.value,
-          label: onChainHistoryTx.label,
+          type: isPrivateSendHistory
+            ? EOnChainHistoryTxType.PrivateSend
+            : onChainHistoryTx.type,
+          value: historyValue,
+          label: isPrivateSendHistory
+            ? EOnChainHistoryTxType.PrivateSend
+            : onChainHistoryTx.label,
+          ...(onChainHistoryTx.privateSend
+            ? { privateSend: onChainHistoryTx.privateSend }
+            : {}),
         },
       };
 
@@ -592,9 +1037,11 @@ export abstract class VaultBase extends VaultBaseChainOnly {
       decodedTx.isFinal = true;
 
       return await this.buildHistoryTx({
+        dbAccount,
         decodedTx,
         accountAddress,
         xpub,
+        $key: onChainHistoryTx.$key,
       });
     } catch (e) {
       console.log(e);
@@ -854,41 +1301,109 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     const { swapData, swapInfo, swapToAddress } = params;
     const swapSendToken = swapInfo.sender.token;
     const swapReceiveToken = swapInfo.receiver.token;
-    const providerInfo = swapInfo.swapBuildResData.result.info;
+    const providerInfo = swapInfo.swapBuildResData.result?.info;
+    const otherFeeInfos = swapInfo.swapBuildResData.result?.fee?.otherFeeInfos;
+    const otherFeeInfoTransfers: IDecodedTxTransferInfo[] = [];
+    const withDisplayAmount = (
+      transfer: IDecodedTxTransferInfo,
+      balanceMultiplier: string | undefined,
+    ): IDecodedTxTransferInfo => {
+      if (
+        swapInfo.protocol === EProtocolOfExchange.PRIVATE_SEND ||
+        !tokenRebaseUtils.isScalingBalanceMultiplier(balanceMultiplier)
+      ) {
+        return transfer;
+      }
+      return {
+        ...transfer,
+        amount: tokenRebaseUtils.applyBalanceMultiplier({
+          amount: transfer.amount,
+          balanceMultiplier,
+        }),
+        balanceMultiplier,
+      };
+    };
+
+    const transfers: IDecodedTxTransferInfo[] = [
+      {
+        from: swapInfo.accountAddress,
+        to: '',
+        tokenIdOnNetwork: swapSendToken.contractAddress,
+        icon: swapSendToken.logoURI ?? '',
+        name: swapSendToken.name ?? '',
+        symbol: swapSendToken.symbol,
+        amount: swapInfo.sender.amount,
+        isNFT: false,
+        isNative: swapSendToken.isNative,
+        networkId: swapInfo.sender.accountInfo.networkId,
+        price: swapSendToken.price,
+      },
+      {
+        from: '',
+        to: swapInfo.receivingAddress,
+        tokenIdOnNetwork: swapReceiveToken.contractAddress,
+        icon: swapReceiveToken.logoURI ?? '',
+        name: swapReceiveToken.name ?? '',
+        symbol: swapReceiveToken.symbol,
+        amount: swapInfo.receiver.amount,
+        isNFT: false,
+        isNative: swapReceiveToken.isNative,
+        networkId: swapInfo.receiver.accountInfo.networkId,
+        price: swapReceiveToken.price,
+      },
+    ];
+
+    if (otherFeeInfos) {
+      otherFeeInfos.forEach((feeInfo) => {
+        if (
+          equalTokenNoCaseSensitive({
+            token1: feeInfo.token,
+            token2: swapSendToken,
+          })
+        ) {
+          transfers[0].amount = new BigNumber(transfers[0].amount)
+            .plus(feeInfo.amount)
+            .toFixed();
+        } else {
+          otherFeeInfoTransfers.push(
+            withDisplayAmount(
+              {
+                from: swapInfo.accountAddress,
+                to: '',
+                tokenIdOnNetwork: feeInfo.token.contractAddress,
+                icon: feeInfo.token.logoURI ?? '',
+                name: feeInfo.token.name ?? '',
+                symbol: feeInfo.token.symbol,
+                amount: feeInfo.amount,
+                isNFT: false,
+                isNative: feeInfo.token.isNative,
+                networkId: swapInfo.sender.accountInfo.networkId,
+                price: feeInfo.token.price,
+              },
+              feeInfo.token.balanceMultiplier,
+            ),
+          );
+        }
+      });
+    }
+
     const action = await this.buildTxTransferAssetAction({
       from: swapInfo.accountAddress,
       to: swapToAddress ?? '',
       data: swapData,
-      application: {
-        name: providerInfo.providerName,
-        icon: providerInfo.providerLogo ?? '',
-      },
+      application: providerInfo
+        ? {
+            name: providerInfo.providerName,
+            icon: providerInfo.providerLogo ?? '',
+          }
+        : undefined,
       isInternalSwap: true,
       swapReceivedAddress: swapInfo.receivingAddress,
       swapReceivedNetworkId: swapInfo.receiver.token.networkId,
       transfers: [
-        {
-          from: swapInfo.accountAddress,
-          to: '',
-          tokenIdOnNetwork: swapSendToken.contractAddress,
-          icon: swapSendToken.logoURI ?? '',
-          name: swapSendToken.name ?? '',
-          symbol: swapSendToken.symbol,
-          amount: swapInfo.sender.amount,
-          isNFT: false,
-          isNative: swapSendToken.isNative,
-        },
-        {
-          from: '',
-          to: swapInfo.receivingAddress,
-          tokenIdOnNetwork: swapReceiveToken.contractAddress,
-          icon: swapReceiveToken.logoURI ?? '',
-          name: swapReceiveToken.name ?? '',
-          symbol: swapReceiveToken.symbol,
-          amount: swapInfo.receiver.amount,
-          isNFT: false,
-          isNative: swapReceiveToken.isNative,
-        },
+        ...otherFeeInfoTransfers,
+        withDisplayAmount(transfers[0], swapSendToken.balanceMultiplier),
+        withDisplayAmount(transfers[1], swapReceiveToken.balanceMultiplier),
       ],
     });
     return action;
@@ -944,6 +1459,10 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return action;
   }
 
+  getTxDiagnosticContext(unsignedTx: IUnsignedTxPro) {
+    return unsignedTx.solanaTxDiagnostic;
+  }
+
   // DO NOT override this method
   async signTransaction(params: ISignTransactionParams): Promise<ISignedTxPro> {
     const { unsignedTx } = params;
@@ -957,11 +1476,17 @@ export abstract class VaultBase extends VaultBaseChainOnly {
 
   // TODO resetCache after dbAccount and network DB updated
   // TODO add memo
-  async getAccount(): Promise<INetworkAccount> {
-    const account: IDBAccount =
-      await this.backgroundApi.serviceAccount.getDBAccount({
+  async getAccount({
+    dbAccount,
+  }: {
+    dbAccount?: IDBAccount;
+  } = {}): Promise<INetworkAccount> {
+    let account: IDBAccount | undefined = dbAccount;
+    if (!account || account?.id !== this.accountId) {
+      account = await this.backgroundApi.serviceAccount.getDBAccount({
         accountId: this.accountId,
       });
+    }
 
     if (
       !accountUtils.isAccountCompatibleWithNetwork({
@@ -969,7 +1494,7 @@ export abstract class VaultBase extends VaultBaseChainOnly {
         networkId: this.networkId,
       })
     ) {
-      throw new Error(
+      throw new OneKeyLocalError(
         `account impl not matched to network: ${
           this.networkId
         } ${account.id?.slice(0, 30)}`,
@@ -1003,8 +1528,10 @@ export abstract class VaultBase extends VaultBaseChainOnly {
         key: this.networkId,
         fallbackIndex: -1,
       });
+
       if (!externalAccountAddress) {
         const impl = await this.getNetworkImpl();
+
         externalAccountAddress = buildExternalAccountAddress({
           key: impl,
           fallbackIndex: 0,
@@ -1032,8 +1559,11 @@ export abstract class VaultBase extends VaultBaseChainOnly {
       (!address && !addressDetail.allowEmptyAddress) ||
       !addressDetail.isValid
     ) {
-      throw new Error('VaultBase.getAccount ERROR: address is invalid');
+      throw new OneKeyLocalError(
+        'VaultBase.getAccount ERROR: address is invalid',
+      );
     }
+
     return {
       ...account,
       addressDetail,
@@ -1049,8 +1579,13 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return (await this.getAccount()).path;
   }
 
-  async getAccountXpub(): Promise<string | undefined> {
-    const networkAccount = await this.getAccount();
+  async getAccountXpub({
+    dbAccount,
+  }: {
+    dbAccount?: IDBAccount;
+  } = {}): Promise<string | undefined> {
+    const networkAccount = await this.getAccount({ dbAccount });
+
     return this.getXpubFromAccount(networkAccount);
   }
 
@@ -1070,10 +1605,12 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return Promise.resolve(accountDetails);
   }
 
-  async isEarliestLocalPendingTx({
+  async canAccelerateTx({
     encodedTx,
+    txId,
   }: {
     encodedTx: IEncodedTx;
+    txId: string;
   }): Promise<boolean> {
     return true;
   }
@@ -1095,7 +1632,10 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return Promise.resolve(params.encodedTx);
   }
 
-  async activateToken(params: { token: IAccountToken }): Promise<boolean> {
+  async activateToken(params: { token: IAccountToken }): Promise<{
+    token?: IAccountToken;
+    isActivated: boolean;
+  }> {
     throw new NotImplemented();
   }
 
@@ -1106,9 +1646,11 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     return Promise.resolve({});
   }
 
-  // Staking
-  buildStakeEncodedTx(params: IStakeTxResponse): Promise<IEncodedTx> {
-    return Promise.resolve(params as IEncodedTx);
+  // Staking / Swap
+  buildInternalDappEncodedTx(
+    params: IInternalDappTxParams,
+  ): Promise<IEncodedTx> {
+    return Promise.resolve(params.internalDappTx as IEncodedTx);
   }
 
   // Api Request
@@ -1129,7 +1671,7 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     params: IFetchServerAccountDetailsParams,
   ): Promise<IFetchServerAccountDetailsResponse> {
     const queryParams = {
-      ...omit(params, ['accountId', 'signal']),
+      ...omit(params, ['accountId', 'signal', 'queryByAddressOnly']),
     };
 
     const client = await this.backgroundApi.serviceAccountProfile.getClient(
@@ -1159,6 +1701,17 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     throw new NotImplemented();
   }
 
+  /**
+   * Optional non-persistent overlay hook called by `ServiceToken` AFTER public
+   * token data has been persisted to `simpleDb.localTokens`. Used by privacy
+   * chains (e.g. Starknet STRK20) so decrypted private balances only enter the
+   * session-scoped display response and never hit unencrypted disk caches.
+   */
+  overlaySessionTokenListResponse?(
+    response: IFetchServerTokenListResponse,
+    params: IFetchServerTokenListParams,
+  ): Promise<void>;
+
   async fetchTokenList(
     params: IFetchServerTokenListParams,
   ): Promise<IFetchServerTokenListResponse> {
@@ -1176,7 +1729,8 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     params: IFetchServerTokenListParams,
   ): Promise<IFetchServerTokenListResponse> {
     const { serviceToken, serviceAccountProfile } = this.backgroundApi;
-    const { requestApiParams, flag, signal, accountId } = params;
+    const { requestApiParams, flag, signal, accountId, requestCurrency } =
+      params;
     if (requestApiParams.contractList) {
       requestApiParams.contractList = requestApiParams.contractList.filter(
         (contract): contract is string =>
@@ -1184,14 +1738,24 @@ export abstract class VaultBase extends VaultBaseChainOnly {
       );
     }
     const client = await serviceToken.getClient(EServiceEndpointEnum.Wallet);
+    const walletTypeHeader = await serviceAccountProfile._getWalletTypeHeader({
+      accountId,
+    });
+    const headers: Record<string, string> = {
+      ...walletTypeHeader,
+      ...(requestCurrency
+        ? { 'x-onekey-request-currency': requestCurrency }
+        : {}),
+    };
     const resp = await client.post<{
       data: IFetchAccountTokensResp;
     }>(`/wallet/v1/account/token/list?flag=${flag || ''}`, requestApiParams, {
       signal,
-      headers: await serviceAccountProfile._getWalletTypeHeader({
-        accountId,
-      }),
+      headers,
     });
+    tokenRebaseUtils.normalizeAccountTokensRespBalanceMultiplier(
+      resp.data.data,
+    );
     return resp;
   }
 
@@ -1225,8 +1789,10 @@ export abstract class VaultBase extends VaultBaseChainOnly {
       '/wallet/v1/account/estimate-fee',
       rest,
       {
+        // Wallet-type header plus the OneKey ID login token: the Gas Account
+        // quote is bound to the member identity the BFF resolves from it.
         headers:
-          await this.backgroundApi.serviceAccountProfile._getWalletTypeHeader({
+          await this.backgroundApi.serviceGas.getGasAccountRequestHeaders({
             accountId,
           }),
       },
@@ -1256,18 +1822,40 @@ export abstract class VaultBase extends VaultBaseChainOnly {
   async fetchAccountHistoryDetailByApi(
     params: IServerFetchAccountHistoryDetailParams,
   ): Promise<IServerFetchAccountHistoryDetailResp> {
-    const { accountId, ...rest } = params;
+    // Client-side-only fields; the backend never needs them.
+    const {
+      accountId,
+      withUTXOs: _withUTXOs,
+      privacyChainPoolId: _privacyChainPoolId,
+      requestCurrency,
+      ...rest
+    } = params;
     const client = await this.backgroundApi.serviceGas.getClient(
       EServiceEndpointEnum.Wallet,
     );
-    const resp = await client.get<{ data: IFetchHistoryTxDetailsResp }>(
+    // POST so array params (btc find-address accountAddressArray) travel
+    // in the JSON body; the server accepts POST on this endpoint.
+    const resp = await client.post<{ data: IFetchHistoryTxDetailsResp }>(
       '/wallet/v1/account/history/detail',
+      rest,
       {
-        params: rest,
-        headers:
-          await this.backgroundApi.serviceAccountProfile._getWalletTypeHeader({
-            accountId,
-          }),
+        headers: {
+          ...(requestCurrency
+            ? { 'x-onekey-request-currency': requestCurrency }
+            : {}),
+          ...(await this.backgroundApi.serviceAccountProfile._getWalletTypeHeader(
+            {
+              accountId,
+            },
+          )),
+          // Authenticate this request only so the server can attach per-user
+          // KYT risk data, without authenticating the whole shared wallet client.
+          // Watch-only accounts are excluded from KYT: withhold the token so the
+          // server never enrols their addresses (no queue / no data / no push).
+          ...(accountUtils.isWatchingAccount({ accountId })
+            ? {}
+            : await this.backgroundApi.serviceGas.getOneKeyIdAuthHeaders()),
+        },
       },
     );
     return resp;
@@ -1277,5 +1865,66 @@ export abstract class VaultBase extends VaultBaseChainOnly {
     params: IServerFetchAccountHistoryDetailParams,
   ): Promise<IServerFetchAccountHistoryDetailResp> {
     throw new NotImplemented();
+  }
+
+  async buildOkxSwapEncodedTx(
+    params: IBuildOkxSwapEncodedTxParams,
+  ): Promise<IEncodedTx> {
+    throw new NotImplemented();
+  }
+
+  async buildLiquidMeshSwapEncodedTx(
+    params: IBuildLMSwapEncodedTxParams,
+  ): Promise<IEncodedTx> {
+    throw new NotImplemented();
+  }
+
+  async verifyTxId(params: {
+    txid: string;
+    signedTx: ISignedTxPro;
+  }): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+
+  async getPendingTxsToUpdate({
+    pendingTxs,
+  }: {
+    pendingTxs: IAccountHistoryTx[];
+  }): Promise<IAccountHistoryTx[]> {
+    return Promise.resolve([]);
+  }
+
+  // Override in chain vaults where a broadcast tx can expire without ever
+  // landing (e.g. Solana blockhash expiry): return the pending txs that the
+  // chain will never confirm so history marks them dropped instead of
+  // keeping them in the pending bucket until the user clears them.
+  async getDroppedPendingTxs({
+    pendingTxs,
+  }: {
+    pendingTxs: IAccountHistoryTx[];
+  }): Promise<IAccountHistoryTx[]> {
+    return Promise.resolve([]);
+  }
+
+  async checkTxSpeedUpStateEnabled({
+    historyTx,
+  }: {
+    historyTx: IAccountHistoryTx;
+  }): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+
+  async afterSendTxAction(params: IAfterSendTxActionParams) {
+    throw new NotImplemented();
+  }
+
+  async getAddressEncoding(): Promise<EAddressEncodings | undefined> {
+    return undefined;
+  }
+
+  async checkShouldRetryBroadcastTx(
+    error: FailedAttemptError,
+  ): Promise<boolean> {
+    return Promise.resolve(false);
   }
 }

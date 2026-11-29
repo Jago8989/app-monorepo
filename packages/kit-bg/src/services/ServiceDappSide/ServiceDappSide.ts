@@ -3,9 +3,11 @@ import {
   backgroundClass,
   backgroundMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import type {
+  IConnectToWalletOptions,
   IExternalConnectWalletResult,
   IExternalConnectionInfo,
   IExternalConnector,
@@ -27,6 +29,22 @@ type IListAllExternalWalletsResult = {
     [impl: string]: IExternalWalletInfo[];
   };
 };
+
+function getExternalEvmUserAddresses(account: IDBExternalAccount): string[] {
+  const addressValues = [
+    ...Object.values(account.connectedAddresses ?? {}),
+    account.address,
+  ];
+  return Array.from(
+    new Set(
+      addressValues
+        .flatMap((value) => value?.split(',') ?? [])
+        .map((address) => address.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
 @backgroundClass()
 class ServiceDappSide extends ServiceBase {
   constructor({ backgroundApi }: { backgroundApi: any }) {
@@ -58,8 +76,10 @@ class ServiceDappSide extends ServiceBase {
   // @toastIfError() // use Dialog show loading or error
   async connectExternalWallet({
     connectionInfo,
+    connectToWalletOptions,
   }: {
     connectionInfo: IExternalConnectionInfo;
+    connectToWalletOptions?: IConnectToWalletOptions;
   }): Promise<IExternalConnectWalletResult> {
     const ctrl = await externalWalletFactory.getController({
       connectionInfo,
@@ -67,9 +87,11 @@ class ServiceDappSide extends ServiceBase {
     const { connector } = await this.getConnectorCached({
       connectionInfo,
       newConnection: true,
+      connectToWalletOptions,
     });
     const connectResult = await ctrl.connectWallet({
       connector,
+      connectToWalletOptions,
     });
     // reassign connectionInfo from connectResult to connector
     connector.connectionInfo =
@@ -95,6 +117,9 @@ class ServiceDappSide extends ServiceBase {
       (await this.backgroundApi.serviceAccount.getDBAccount({
         accountId: accountId || '',
       }));
+    if (!account) {
+      return;
+    }
     const externalAccount = account as IDBExternalAccount;
 
     const connectionInfo = externalAccount.connectionInfo;
@@ -115,10 +140,18 @@ class ServiceDappSide extends ServiceBase {
       if (shouldDestroyConnector) {
         try {
           await this.destroyConnector({ connectionInfo });
-        } catch (error) {
+        } catch (_error) {
           //
         }
       }
+    }
+
+    if (platformEnv.isWebDappMode) {
+      await this.backgroundApi.serviceAccount.removeHyperLiquidAgentCredentialsByUserAddresses(
+        {
+          userAddresses: getExternalEvmUserAddresses(externalAccount),
+        },
+      );
     }
   }
 
@@ -162,9 +195,11 @@ class ServiceDappSide extends ServiceBase {
   async getConnectorCached({
     connectionInfo,
     newConnection,
+    connectToWalletOptions,
   }: {
     connectionInfo: IExternalConnectionInfo;
     newConnection?: boolean;
+    connectToWalletOptions?: IConnectToWalletOptions;
   }) {
     let accountId: string | undefined = '';
     let cachedKey = '';
@@ -182,9 +217,11 @@ class ServiceDappSide extends ServiceBase {
       this.connectorCache[cachedKey]?.connector;
 
     if (currentConnector && newConnection) {
-      // disconnect first to off events if create new connection
-      await currentConnector.disconnect();
-      await this.destroyConnector({ connectionInfo });
+      if (!connectToWalletOptions?.skipDisconnectConnector) {
+        // disconnect first to off events if create new connection
+        await currentConnector.disconnect();
+      }
+      await this.destroyConnector({ connectionInfo, connectToWalletOptions });
       currentConnector = undefined;
     }
 
@@ -244,20 +281,25 @@ class ServiceDappSide extends ServiceBase {
 
   async destroyConnector({
     connectionInfo,
+    connectToWalletOptions,
   }: {
     connectionInfo: IExternalConnectionInfo;
+    connectToWalletOptions?: IConnectToWalletOptions;
   }) {
     const ctrl = await externalWalletFactory.getController({
       connectionInfo,
     });
     const { connector } = await this.getConnectorCached({
       connectionInfo,
+      connectToWalletOptions,
     });
     const { accountId, cachedKey } = this.buildConnectorCacheKey({
       connectionInfo,
     });
     ctrl.removeEventListeners({ connector, accountId });
-    await connector.disconnect();
+    if (!connectToWalletOptions?.skipDisconnectConnector) {
+      await connector.disconnect();
+    }
     delete this.connectorCache[cachedKey];
   }
 
@@ -290,7 +332,9 @@ class ServiceDappSide extends ServiceBase {
   }) {
     const connectionInfo = account.connectionInfo;
     if (!connectionInfo) {
-      throw new Error('sendTransaction ERROR: connectionInfo not found');
+      throw new OneKeyLocalError(
+        'sendTransaction ERROR: connectionInfo not found',
+      );
     }
     const ctrl = await externalWalletFactory.getController({
       connectionInfo,
@@ -302,6 +346,30 @@ class ServiceDappSide extends ServiceBase {
     return { ctrl, connector };
   }
 
+  async normalizeError<T>(fn: () => Promise<T>) {
+    try {
+      return await fn();
+    } catch (error) {
+      const errorInfo = error as
+        | {
+            code: number;
+            name: string;
+            details: string;
+          }
+        | undefined;
+      if (
+        errorInfo &&
+        errorInfo.code === 4001 &&
+        errorInfo.name === 'UserRejectedRequestError' &&
+        errorInfo.details
+      ) {
+        // convert viem Error to plainError
+        throw new OneKeyLocalError(errorInfo.details);
+      }
+      throw error;
+    }
+  }
+
   async sendTransaction({
     account,
     networkId,
@@ -311,25 +379,27 @@ class ServiceDappSide extends ServiceBase {
     networkId: string;
     params: ISignTransactionParams;
   }): Promise<ISignedTxPro> {
-    const { connector, ctrl } =
-      await this.getExternalAccountControllerAndConnector({
+    return this.normalizeError(async () => {
+      const { connector, ctrl } =
+        await this.getExternalAccountControllerAndConnector({
+          account,
+        });
+
+      await ctrl.checkNetworkOrAddressMatched({
+        networkId,
         account,
+        connector,
       });
 
-    await ctrl.checkNetworkOrAddressMatched({
-      networkId,
-      account,
-      connector,
-    });
+      const result = await ctrl.sendTransaction({
+        account,
+        networkId,
+        params,
+        connector,
+      });
 
-    const result = await ctrl.sendTransaction({
-      account,
-      networkId,
-      params,
-      connector,
+      return result;
     });
-
-    return result;
   }
 
   async signMessage({
@@ -341,25 +411,27 @@ class ServiceDappSide extends ServiceBase {
     account: IDBExternalAccount;
     params: ISignMessageParams;
   }): Promise<ISignedMessagePro> {
-    const { connector, ctrl } =
-      await this.getExternalAccountControllerAndConnector({
+    return this.normalizeError(async () => {
+      const { connector, ctrl } =
+        await this.getExternalAccountControllerAndConnector({
+          account,
+        });
+
+      await ctrl.checkNetworkOrAddressMatched({
+        networkId,
         account,
+        connector,
       });
 
-    await ctrl.checkNetworkOrAddressMatched({
-      networkId,
-      account,
-      connector,
-    });
+      const result = await ctrl.signMessage({
+        account,
+        networkId,
+        params,
+        connector,
+      });
 
-    const result = await ctrl.signMessage({
-      account,
-      networkId,
-      params,
-      connector,
+      return result;
     });
-
-    return result;
   }
 }
 

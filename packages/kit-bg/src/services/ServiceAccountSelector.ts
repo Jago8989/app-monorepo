@@ -1,31 +1,31 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
-import { cloneDeep } from 'lodash';
-
 import type { IAccountSelectorActiveAccountInfo } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
 import {
   backgroundClass,
   backgroundMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
 import {
   WALLET_TYPE_EXTERNAL,
   WALLET_TYPE_IMPORTED,
   WALLET_TYPE_WATCHING,
 } from '@onekeyhq/shared/src/consts/dbConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import accountSelectorUtils from '@onekeyhq/shared/src/utils/accountSelectorUtils';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
-import type { IServerNetwork } from '@onekeyhq/shared/types';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
+import type { IServerNetwork } from '@onekeyhq/shared/types';
 import type { INetworkAccount } from '@onekeyhq/shared/types/account';
 
-import { settingsAtom } from '../states/jotai/atoms';
 import { getVaultSettings } from '../vaults/settings';
 
 import ServiceBase from './ServiceBase';
 
+import type { AccountSelectorPerpsWorth } from './utils/accountSelectorPerpsWorth';
 import type {
   IDBAccount,
   IDBDevice,
@@ -45,10 +45,67 @@ import type {
   IVaultSettings,
 } from '../vaults/types';
 
+function hasStoredAccountAddress(account: IDBAccount): boolean {
+  if (account.address) {
+    return true;
+  }
+
+  const addressMaps = [
+    'addresses' in account ? account.addresses : undefined,
+    'customAddresses' in account ? account.customAddresses : undefined,
+    'findAddresses' in account ? account.findAddresses : undefined,
+    'connectedAddresses' in account ? account.connectedAddresses : undefined,
+  ];
+
+  return addressMaps.some((addressMap) =>
+    Object.values(addressMap ?? {}).some(Boolean),
+  );
+}
+
+function hasSelectedAccountIdentity(
+  selectedAccount: IAccountSelectorSelectedAccount,
+): boolean {
+  return Boolean(
+    selectedAccount.walletId &&
+    (selectedAccount.indexedAccountId || selectedAccount.othersWalletAccountId),
+  );
+}
+
+// A selection that names an account but carries no network cannot be
+// rendered: the single-network branch reports "no address" for an account
+// that exists. Fall back to All Networks, the default for a fresh selection,
+// instead of treating the missing network as a missing account (OK-62137).
+// Discover scenes are the exception: a dApp connection only accepts its own
+// availableNetworkIds and never All Networks (see useAutoSelectNetwork), so
+// their repair is left to the scene's available-network auto-select.
+function resolveSelectedAccountNetworkId({
+  selectedAccount,
+  sceneName,
+}: {
+  selectedAccount: IAccountSelectorSelectedAccount;
+  sceneName: EAccountSelectorSceneName | undefined;
+}): string | undefined {
+  if (selectedAccount.networkId) {
+    return selectedAccount.networkId;
+  }
+  if (sceneName === EAccountSelectorSceneName.discover) {
+    return undefined;
+  }
+  return hasSelectedAccountIdentity(selectedAccount)
+    ? getNetworkIdsMap().onekeyall
+    : undefined;
+}
+
 @backgroundClass()
 class ServiceAccountSelector extends ServiceBase {
   constructor({ backgroundApi }: { backgroundApi: any }) {
     super({ backgroundApi });
+  }
+
+  // Home/swap sync helpers live in a lazily imported module so they stay out
+  // of the native background startup graph (Startup Graph Budget CI check).
+  private async _getHomeSyncUtils() {
+    return import('./utils/accountSelectorHomeSyncUtils');
   }
 
   @backgroundMethod()
@@ -61,34 +118,56 @@ class ServiceAccountSelector extends ServiceBase {
     sceneUrl?: string;
     num: number;
   }) {
-    const syncScenes: {
+    const { shouldSyncWithHomeScene } = await this._getHomeSyncUtils();
+    return shouldSyncWithHomeScene({ scene: { sceneName, sceneUrl, num } });
+  }
+
+  @backgroundMethod()
+  async shouldSyncWithHomeSource(params: {
+    sceneName: EAccountSelectorSceneName;
+    sceneUrl?: string;
+    num: number;
+  }) {
+    const { isAccountSelectorHomeSyncSourceScene } =
+      await this._getHomeSyncUtils();
+    return isAccountSelectorHomeSyncSourceScene(params);
+  }
+
+  @backgroundMethod()
+  async shouldSyncHomeAndSwapSelectedAccount({
+    sourceScene,
+    targetScene,
+  }: {
+    sourceScene: {
       sceneName: EAccountSelectorSceneName;
+      sceneUrl?: string;
       num: number;
-    }[] = [
-      {
-        sceneName: EAccountSelectorSceneName.home,
-        num: 0,
-      },
-      {
-        sceneName: EAccountSelectorSceneName.swap,
-        num: 0,
-      },
-    ];
+    };
+    targetScene: {
+      sceneName: EAccountSelectorSceneName;
+      sceneUrl?: string;
+      num: number;
+    };
+  }) {
+    const { shouldSyncHomeAndSwapScenes } = await this._getHomeSyncUtils();
+    return shouldSyncHomeAndSwapScenes({ sourceScene, targetScene });
+  }
 
-    const { swapToAnotherAccountSwitchOn } = await settingsAtom.get();
-    if (!swapToAnotherAccountSwitchOn) {
-      syncScenes.push({
-        sceneName: EAccountSelectorSceneName.swap,
-        num: 1,
-      });
-    }
-
-    return syncScenes.some((item) =>
-      accountSelectorUtils.isEqualAccountSelectorScene({
-        scene1: item,
-        scene2: { sceneName, sceneUrl, num },
-      }),
-    );
+  @backgroundMethod()
+  public async fixOthersWalletAccountNetworkPair({
+    selectedAccount,
+    source,
+  }: {
+    selectedAccount: IAccountSelectorSelectedAccount;
+    source?: string;
+  }): Promise<IAccountSelectorSelectedAccount> {
+    const { fixOthersWalletAccountNetworkPair } =
+      await this._getHomeSyncUtils();
+    return fixOthersWalletAccountNetworkPair({
+      backgroundApi: this.backgroundApi,
+      selectedAccount,
+      source,
+    });
   }
 
   @backgroundMethod()
@@ -97,181 +176,253 @@ class ServiceAccountSelector extends ServiceBase {
   }: {
     swapMap: IAccountSelectorSelectedAccountsMap | undefined;
   }) {
-    const homeData: IAccountSelectorSelectedAccount | undefined =
-      await this.backgroundApi.simpleDb.accountSelector.getSelectedAccount({
-        sceneName: EAccountSelectorSceneName.home,
-        num: 0,
-      });
-    if (homeData) {
-      // eslint-disable-next-line no-param-reassign
-      swapMap = cloneDeep(swapMap || {});
-
-      const updateSwapMap = (num: number) => {
-        if (!swapMap) {
-          return;
-        }
-        const swapDataMerged = accountSelectorUtils.buildMergedSelectedAccount({
-          data: swapMap[num],
-          mergedByData: homeData,
-        });
-        if (swapDataMerged) {
-          const usedNetworkId =
-            // swapDataMerged.networkId ??
-            // swapMap[num]?.networkId ??
-            homeData?.networkId;
-          swapMap[num] = swapDataMerged;
-          if (swapMap && swapMap[num]) {
-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-            swapMap[num]!.networkId = usedNetworkId;
-          }
-        }
-      };
-
-      updateSwapMap(0);
-
-      const { swapToAnotherAccountSwitchOn } = await settingsAtom.get();
-      if (!swapToAnotherAccountSwitchOn) {
-        updateSwapMap(1);
-      }
-    }
-    return swapMap;
+    const { mergeHomeDataToSwapMap } = await this._getHomeSyncUtils();
+    return mergeHomeDataToSwapMap({
+      backgroundApi: this.backgroundApi,
+      swapMap,
+    });
   }
 
   @backgroundMethod()
   async buildActiveAccountInfoFromSelectedAccount({
     selectedAccount,
+    sceneName,
     nonce,
   }: {
     selectedAccount: IAccountSelectorSelectedAccount;
+    sceneName?: EAccountSelectorSceneName;
     nonce?: number;
   }): Promise<{
     selectedAccount: IAccountSelectorSelectedAccount;
     activeAccount: IAccountSelectorActiveAccountInfo;
     nonce?: number;
+    perfTiming?: {
+      bgTotalMs: number;
+      errorStages: string[];
+      stageMs: Record<string, number>;
+    };
   }> {
-    const {
-      othersWalletAccountId,
-      indexedAccountId,
-      deriveType,
-      networkId,
-      walletId,
-    } = selectedAccount;
+    const stageMs: Record<string, number> = {};
+    const errorStages: string[] = [];
+    const getPerfTimestamp = () =>
+      typeof performance !== 'undefined' && performance.now
+        ? performance.now()
+        : Date.now();
+    const startStage = () => (nonce === undefined ? 0 : getPerfTimestamp());
+    const perfStartedAt = startStage();
+    const finishStage = (stage: string, startedAt: number) => {
+      if (nonce !== undefined) {
+        stageMs[stage] = Math.round(getPerfTimestamp() - startedAt);
+      }
+    };
+    // Together with `deriveType` below this reads exactly the fields in
+    // ACTIVE_ACCOUNT_RELOAD_SELECTION_FIELDS (kit selectedAccountCompare.ts);
+    // its key-set test guards the agreement, since kit-bg cannot import the
+    // constant itself.
+    const { othersWalletAccountId, indexedAccountId, walletId } =
+      selectedAccount;
+    const networkId = resolveSelectedAccountNetworkId({
+      selectedAccount,
+      sceneName,
+    });
+    const recordStageError = (stage: string, error: unknown) => {
+      // Failure logging is deliberately NOT gated by the perf nonce: callers
+      // like ServiceDApp never pass one, and a silently degraded build is the
+      // only bg-side trace of a broken account/network switch. The nonce keeps
+      // gating only the timing stats (stageMs/perfTiming).
+      defaultLogger.accountSelector.failure.buildActiveAccountStageFailed({
+        errorMessage: (error as Error | undefined)?.message,
+        errorName: (error as Error | undefined)?.name,
+        networkId,
+        stage,
+      });
+      if (!errorStages.includes(stage)) {
+        errorStages.push(stage);
+      }
+    };
+    const deriveType = selectedAccount.deriveType;
 
-    defaultLogger.accountSelector.perf.buildActiveAccountInfoFromSelectedAccount(
-      {
-        selectedAccount,
-      },
-    );
+    if (nonce !== undefined) {
+      defaultLogger.accountSelector.perf.buildActiveAccountInfoFromSelectedAccount(
+        {
+          selectedAccount,
+        },
+      );
+    }
 
     let account: INetworkAccount | undefined;
     // NetworkAccount is undefined if others wallet account not compatible with network
     // in this case, we should use dbAccount
-    let dbAccount: IDBAccount | undefined;
     let wallet: IDBWallet | undefined;
     let device: IDBDevice | undefined;
-    let network: IServerNetwork | undefined;
-    let vaultSettings: IVaultSettings | undefined;
     let indexedAccount: IDBIndexedAccount | undefined;
-    let deriveInfo: IAccountDeriveInfo | undefined;
     const { serviceAccount, serviceNetwork } = this.backgroundApi;
+    const isAllNetwork = Boolean(
+      networkId && networkUtils.isAllNetwork({ networkId }),
+    );
 
-    if (walletId) {
-      try {
-        wallet = await serviceAccount.getWallet({
-          walletId,
-        });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    if (indexedAccountId && wallet) {
-      try {
-        indexedAccount = await serviceAccount.getIndexedAccount({
-          id: indexedAccountId,
-        });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    let dbAccountId = othersWalletAccountId || '';
-    if (!dbAccountId && indexedAccountId && networkId && deriveType) {
-      try {
-        dbAccountId =
-          await this.backgroundApi.serviceAccount.getDbAccountIdFromIndexedAccountId(
-            {
+    // The reads below are independent DB lookups; running them sequentially
+    // put 8 round trips between the selector tap and the activeAccount publish
+    // (300-400 ms under load), long enough for the home page to show the
+    // previous account after the selector had closed (OK-63873). Each read
+    // keeps its own failure handling, so a failed lookup degrades exactly as
+    // before.
+    const independentReadsStartedAt = startStage();
+    const shouldResolveDbAccountId = Boolean(
+      !othersWalletAccountId &&
+      indexedAccountId &&
+      networkId &&
+      deriveType &&
+      !isAllNetwork,
+    );
+    const [
+      walletResult,
+      indexedAccountResult,
+      resolvedDbAccountId,
+      networkResult,
+      vaultSettingsResult,
+      deriveInfoResult,
+      deriveInfoItems,
+    ] = await Promise.all([
+      walletId
+        ? serviceAccount.getWallet({ walletId }).catch((error: unknown) => {
+            recordStageError('wallet', error);
+            return undefined;
+          })
+        : Promise.resolve(undefined),
+      indexedAccountId
+        ? serviceAccount
+            .getIndexedAccount({ id: indexedAccountId })
+            .catch((error: unknown) => {
+              recordStageError('indexedAccount', error);
+              return undefined;
+            })
+        : Promise.resolve(undefined),
+      shouldResolveDbAccountId && indexedAccountId && networkId && deriveType
+        ? this.backgroundApi.serviceAccount
+            .getDbAccountIdFromIndexedAccountId({
               indexedAccountId,
               networkId,
               deriveType,
-            },
-          );
-      } catch (error) {
-        //
-      }
-    }
-    if (dbAccountId) {
-      try {
-        const r = await serviceAccount.getDBAccount({
-          accountId: dbAccountId,
-        });
-        dbAccount = r;
-      } catch (e) {
-        console.error(e);
-      }
-    }
+            })
+            .catch((error: unknown) => {
+              recordStageError('dbAccountId', error);
+              return '';
+            })
+        : Promise.resolve(''),
+      networkId
+        ? serviceNetwork.getNetwork({ networkId }).catch((error: unknown) => {
+            recordStageError('network', error);
+            return undefined;
+          })
+        : Promise.resolve(undefined),
+      networkId && !isAllNetwork
+        ? getVaultSettings({ networkId }).catch((error: unknown) => {
+            recordStageError('vaultSettings', error);
+            return undefined;
+          })
+        : Promise.resolve(undefined),
+      networkId && deriveType
+        ? this.backgroundApi.serviceNetwork
+            .getDeriveInfoOfNetwork({ networkId, deriveType })
+            .catch((error: unknown) => {
+              recordStageError('deriveInfo', error);
+              return undefined;
+            })
+        : Promise.resolve(undefined),
+      serviceNetwork
+        .getDeriveInfoItemsOfNetwork({ networkId })
+        .catch((error: unknown): IAccountDeriveInfoItems[] => {
+          recordStageError('deriveInfoItems', error);
+          return [];
+        }),
+    ]);
+    finishStage('independentReads', independentReadsStartedAt);
+    wallet = walletResult;
+    // The indexed account is only meaningful under its wallet.
+    indexedAccount = wallet ? indexedAccountResult : undefined;
+    const network: IServerNetwork | undefined = networkResult;
+    // Vault settings follow the network lookup: no network, no settings.
+    const vaultSettings: IVaultSettings | undefined = network?.id
+      ? vaultSettingsResult
+      : undefined;
+    const deriveInfo: IAccountDeriveInfo | undefined = deriveInfoResult;
+    const dbAccountId = othersWalletAccountId || resolvedDbAccountId || '';
 
-    if (networkId) {
-      try {
-        network = await serviceNetwork.getNetwork({
-          networkId,
-        });
-        try {
-          if (network?.id && !networkUtils.isAllNetwork({ networkId })) {
-            vaultSettings = await getVaultSettings({
-              networkId: network?.id,
-            });
-          }
-        } catch (error) {
-          //
-        }
-      } catch (e) {
-        console.error(e);
-      }
+    // Unusable and legacy others-wallet selections skip the stored-address
+    // check below, so keep their existing aggregate-account behavior.
+    const shouldQueryIndexedAllNetworkAccount = Boolean(
+      wallet &&
+      (accountUtils.isWalletDeprecatedOrMocked(wallet) ||
+        accountUtils.isOthersWallet({ walletId: wallet.id })),
+    );
+    const canQueryIndexedNetworkAccount = Boolean(
+      deriveType &&
+      indexedAccountId &&
+      wallet &&
+      (!isAllNetwork || shouldQueryIndexedAllNetworkAccount),
+    );
+    const canQueryOthersNetworkAccount = Boolean(othersWalletAccountId);
+    const walletIdForDevice = wallet?.id || '';
+    const needsDevice = Boolean(
+      wallet?.associatedDevice &&
+      (accountUtils.isHwWallet({ walletId: walletIdForDevice }) ||
+        accountUtils.isQrWallet({ walletId: walletIdForDevice })),
+    );
+    const accountAndWalletStateStartedAt = startStage();
+    const [accountResult, dbAccountResult, isTempWalletRemoved, deviceResult] =
+      await Promise.all([
+        networkId &&
+        (canQueryIndexedNetworkAccount || canQueryOthersNetworkAccount)
+          ? serviceAccount
+              .getNetworkAccount({
+                indexedAccountId,
+                accountId: othersWalletAccountId,
+                deriveType: deriveType || 'default',
+                networkId,
+              })
+              .catch((error: unknown) => {
+                // account may not compatible with network
+                recordStageError('networkAccount', error);
+                return undefined;
+              })
+          : Promise.resolve(undefined),
+        dbAccountId && (!isAllNetwork || othersWalletAccountId)
+          ? serviceAccount
+              .getDBAccount({ accountId: dbAccountId })
+              .catch((error: unknown) => {
+                recordStageError('dbAccount', error);
+                return undefined;
+              })
+          : Promise.resolve(undefined),
+        wallet
+          ? serviceAccount
+              .isTempWalletRemoved({ wallet })
+              .catch((error: unknown) => {
+                recordStageError('tempWalletState', error);
+                throw error;
+              })
+          : Promise.resolve(false),
+        needsDevice && wallet?.associatedDevice
+          ? serviceAccount
+              .getDevice({ dbDeviceId: wallet.associatedDevice })
+              .catch((error: unknown) => {
+                recordStageError('device', error);
+                return undefined;
+              })
+          : Promise.resolve(undefined),
+      ]);
+    account = accountResult;
+    const dbAccount: IDBAccount | undefined = dbAccountResult;
+    device = deviceResult;
 
-      if ((indexedAccountId && wallet) || othersWalletAccountId) {
-        try {
-          const r = await serviceAccount.getNetworkAccount({
-            indexedAccountId,
-            accountId: othersWalletAccountId,
-            deriveType,
-            networkId,
-          });
-          account = r;
-        } catch (e) {
-          // account may not compatible with network
-          console.error(e);
-        }
-      }
-
-      if (deriveType) {
-        try {
-          deriveInfo =
-            await this.backgroundApi.serviceNetwork.getDeriveInfoOfNetwork({
-              networkId,
-              deriveType,
-            });
-        } catch (error) {
-          //
-        }
-      }
-    }
-
-    if (wallet && (await serviceAccount.isTempWalletRemoved({ wallet }))) {
+    if (wallet && isTempWalletRemoved) {
       wallet = undefined;
       account = undefined;
       indexedAccount = undefined;
+      device = undefined;
     }
+    finishStage('accountAndWalletState', accountAndWalletStateStartedAt);
 
     const isOthersWallet =
       accountUtils.isOthersWallet({
@@ -279,15 +430,9 @@ class ServiceAccountSelector extends ServiceBase {
       }) || Boolean(account && !indexedAccountId);
     const isQrWallet = Boolean(
       wallet?.id &&
-        accountUtils.isQrWallet({
-          walletId: wallet?.id || '',
-        }),
-    );
-    const isHwWallet = Boolean(
-      wallet?.id &&
-        accountUtils.isHwWallet({
-          walletId: wallet?.id || '',
-        }),
+      accountUtils.isQrWallet({
+        walletId: wallet?.id || '',
+      }),
     );
     const universalAccountName = (() => {
       // hd account or others account
@@ -306,61 +451,66 @@ class ServiceAccountSelector extends ServiceBase {
       return '';
     })();
 
-    if ((isHwWallet || isQrWallet) && wallet?.associatedDevice) {
-      try {
-        device = await serviceAccount.getDevice({
-          dbDeviceId: wallet?.associatedDevice,
-        });
-      } catch (e) {
-        //
-      }
-    }
-    let allNetworkDbAccounts: IDBAccount[] | undefined;
+    const deviceAndAllNetworkStartedAt = startStage();
+    // Mocked/deprecated wallets are "zombie" records still in DB but no
+    // longer user-facing (e.g. HW wallet removed via isRemoveToMocked).
+    // Creating addresses on them silently fails, so gate every canCreate
+    // path (OK-51091). `hasNoUsableWallet` in accountUtils gives the same
+    // guarantee for the UI surface; this is defense-in-depth for any code
+    // path that reads canCreateAddress directly.
+    const isWalletUnusable = accountUtils.isWalletDeprecatedOrMocked(wallet);
     let canCreateAddress = false;
-    const isAllNetwork = networkId && networkUtils.isAllNetwork({ networkId });
-    // isAllNetwork
-    if (isAllNetwork) {
-      try {
-        allNetworkDbAccounts =
-          await this.backgroundApi.serviceAllNetwork.getAllNetworkDbAccounts({
-            networkId,
-            singleNetworkDeriveType: undefined,
-            indexedAccountId,
-            othersWalletAccountId,
-          });
-      } catch (error) {
-        //
-      }
-
-      // build mocked networkAccount of all network
-      if (!isOthersWallet && indexedAccountId) {
-        const updateCanCreateAddressForAllNetwork = async () => {
-          account = undefined;
-          canCreateAddress = true;
-        };
-        if (allNetworkDbAccounts?.length) {
-          try {
-            account =
-              await this.backgroundApi.serviceAccount.getMockedAllNetworkAccount(
+    if (isAllNetwork && networkId) {
+      // Only expose the aggregate mock account after a real chain address exists.
+      if (!isOthersWallet && indexedAccountId && !isWalletUnusable) {
+        try {
+          const { accounts } =
+            await this.backgroundApi.serviceAccount.getAccountsInSameIndexedAccountId(
+              {
+                indexedAccountId,
+              },
+            );
+          // Persisted addresses define whether an account has been created.
+          // Runtime derivation here would turn skipped creation into existence.
+          account = accounts.some(hasStoredAccountAddress)
+            ? await this.backgroundApi.serviceAccount.getMockedAllNetworkAccount(
                 {
                   indexedAccountId,
                 },
-              );
-            canCreateAddress = false;
-          } catch (error) {
-            await updateCanCreateAddressForAllNetwork();
-          }
-        } else {
-          await updateCanCreateAddressForAllNetwork();
+              )
+            : undefined;
+          canCreateAddress = true;
+        } catch (error) {
+          account = undefined;
+          canCreateAddress = true;
+          recordStageError('allNetworkMockAccount', error);
+        }
+      } else if (
+        !isOthersWallet &&
+        wallet &&
+        !isWalletUnusable &&
+        !indexedAccountId
+      ) {
+        // When all accounts are deleted, allow creating the first account
+        // for HD wallets, HW wallets, and QR wallets.
+        const isHdOrHwOrQrWallet =
+          accountUtils.isHdWallet({ walletId: wallet.id }) ||
+          accountUtils.isHwWallet({ walletId: wallet.id }) ||
+          accountUtils.isQrWallet({ walletId: wallet.id });
+        if (isHdOrHwOrQrWallet) {
+          canCreateAddress = true;
         }
       }
     } else {
       // single network
-      canCreateAddress = !isOthersWallet && !account?.address;
+      canCreateAddress =
+        !isOthersWallet && !isWalletUnusable && !account?.address;
       if (isQrWallet && vaultSettings) {
-        canCreateAddress = !!vaultSettings.qrAccountEnabled;
+        canCreateAddress =
+          !isWalletUnusable && !!vaultSettings.qrAccountEnabled;
       }
     }
+    finishStage('deviceAndAllNetwork', deviceAndAllNetworkStartedAt);
 
     const isNetworkNotMatched = (() => {
       if (!account && !indexedAccount) {
@@ -375,18 +525,9 @@ class ServiceAccountSelector extends ServiceBase {
       }
       return false;
     })();
-    let deriveInfoItems: IAccountDeriveInfoItems[] = [];
-    try {
-      deriveInfoItems = await serviceNetwork.getDeriveInfoItemsOfNetwork({
-        networkId,
-      });
-    } catch (error) {
-      //
-    }
     const activeAccount: IAccountSelectorActiveAccountInfo = {
       account,
       dbAccount,
-      allNetworkDbAccounts,
       indexedAccount,
       accountName: universalAccountName,
       wallet,
@@ -418,7 +559,7 @@ class ServiceAccountSelector extends ServiceBase {
 
     const selectedAccountFixed: IAccountSelectorSelectedAccount = {
       othersWalletAccountId: isOthersWallet
-        ? activeAccount?.account?.id
+        ? activeAccount?.account?.id || activeAccount?.dbAccount?.id
         : undefined,
       indexedAccountId: activeAccount?.indexedAccount?.id,
       deriveType: activeAccount?.deriveType,
@@ -427,8 +568,21 @@ class ServiceAccountSelector extends ServiceBase {
       focusedWallet: activeAccount?.wallet?.id,
     };
 
-    // throw new Error('Method not implemented.');
-    return { activeAccount, selectedAccount: selectedAccountFixed, nonce };
+    // throw new OneKeyLocalError('Method not implemented.');
+    return {
+      activeAccount,
+      selectedAccount: selectedAccountFixed,
+      nonce,
+      ...(nonce === undefined
+        ? {}
+        : {
+            perfTiming: {
+              bgTotalMs: Math.round(getPerfTimestamp() - perfStartedAt),
+              errorStages,
+              stageMs,
+            },
+          }),
+    };
   }
 
   @backgroundMethod()
@@ -482,6 +636,13 @@ class ServiceAccountSelector extends ServiceBase {
     if (!(await this.shouldUseGlobalDeriveType({ sceneName }))) {
       return;
     }
+    if (
+      !accountSelectorUtils.isSceneAutoSaveToGlobalDeriveType({
+        sceneName,
+      })
+    ) {
+      return;
+    }
     const { serviceNetwork } = this.backgroundApi;
     // TODO add whitelist
     const { networkId, deriveType, walletId } = selectedAccount;
@@ -507,10 +668,10 @@ class ServiceAccountSelector extends ServiceBase {
           eventEmitDisabled,
         });
       } else {
-        console.log('syncDeriveType currentGlobalDeriveType !== deriveType', {
-          currentGlobalDeriveType,
-          deriveType,
-        });
+        // console.log('syncDeriveType currentGlobalDeriveType !== deriveType', {
+        //   currentGlobalDeriveType,
+        //   deriveType,
+        // });
       }
     }
   }
@@ -530,6 +691,13 @@ class ServiceAccountSelector extends ServiceBase {
         async (item: [string, IAccountSelectorSelectedAccount | undefined]) => {
           // TODO add whitelist
           const [num, v] = item;
+          if (v && !v.networkId) {
+            // Repair a persisted account selection that lost its network.
+            v.networkId = resolveSelectedAccountNetworkId({
+              selectedAccount: v,
+              sceneName,
+            });
+          }
           if (v && v.networkId) {
             const globalDeriveType = await this.getGlobalDeriveType({
               selectedAccount: v,
@@ -538,6 +706,14 @@ class ServiceAccountSelector extends ServiceBase {
             const deriveType: IAccountDeriveTypes =
               globalDeriveType || v.deriveType || 'default';
             v.deriveType = deriveType;
+
+            defaultLogger.accountSelector.listData.fixDeriveTypesForInitAccountSelectorMap(
+              {
+                selectedAccount: v,
+                globalDeriveType,
+                fixedDeriveType: deriveType,
+              },
+            );
 
             if (
               v.walletId &&
@@ -558,15 +734,20 @@ class ServiceAccountSelector extends ServiceBase {
     othersNetworkId,
     linkedNetworkId,
     deriveType,
+    keepAllOtherAccounts,
   }: {
     focusedWallet: IAccountSelectorFocusedWallet;
     othersNetworkId?: string;
     linkedNetworkId?: string;
     deriveType: IAccountDeriveTypes;
+    keepAllOtherAccounts?: boolean;
   }): Promise<Array<IAccountSelectorAccountsListSectionData>> {
     // await timerUtils.wait(1000);
     const { serviceAccount } = this.backgroundApi;
     if (!focusedWallet) {
+      defaultLogger.accountSelector.listData.focusedWalletMissing({
+        focusedWallet,
+      });
       return [];
     }
     const buildAccountsData = ({
@@ -578,6 +759,12 @@ class ServiceAccountSelector extends ServiceBase {
       walletId: string;
       title?: string;
     }): IAccountSelectorAccountsListSectionData => {
+      defaultLogger.accountSelector.listData.buildAccountsData({
+        accountsLength: accounts.length,
+        walletId,
+        title,
+      });
+
       if (walletId === WALLET_TYPE_WATCHING) {
         return {
           title:
@@ -671,9 +858,11 @@ class ServiceAccountSelector extends ServiceBase {
     // make sure wallet exists
     try {
       await serviceAccount.getWallet({ walletId });
-    } catch (error) {
+    } catch {
       // wallet may be removed
-      console.error(error);
+      defaultLogger.accountSelector.perf.trace('walletLookupFailed', {
+        phase: 'buildAccountsData',
+      });
       return [];
     }
 
@@ -683,7 +872,7 @@ class ServiceAccountSelector extends ServiceBase {
         walletId: walletId as any,
         activeNetworkId: othersNetworkId,
       });
-      if (linkedNetworkId) {
+      if (linkedNetworkId && !keepAllOtherAccounts) {
         accounts = accounts
           .filter((account) => {
             try {
@@ -710,6 +899,10 @@ class ServiceAccountSelector extends ServiceBase {
     const { accounts } = await serviceAccount.getIndexedAccountsOfWallet({
       walletId,
     });
+    defaultLogger.accountSelector.listData.getIndexedAccountsOfWallet({
+      accountsLength: accounts.length,
+      walletId,
+    });
     if (linkedNetworkId) {
       await Promise.all(
         accounts.map(async (indexedAccount: IDBIndexedAccount) => {
@@ -722,7 +915,7 @@ class ServiceAccountSelector extends ServiceBase {
             });
             indexedAccount.associateAccount = realAccount;
           } catch (e) {
-            //
+            indexedAccount.associateAccount = undefined;
           }
         }),
       );
@@ -751,7 +944,7 @@ class ServiceAccountSelector extends ServiceBase {
     const isHd = accountUtils.isHdWallet({
       walletId: focusedWallet,
     });
-    const isHw = accountUtils.isHwWallet({
+    const isHwOrQr = accountUtils.isHwOrQrWallet({
       walletId: focusedWallet,
     });
     try {
@@ -760,8 +953,9 @@ class ServiceAccountSelector extends ServiceBase {
       });
 
       let device: IDBDevice | undefined;
-      if (isHw) {
+      if (isHwOrQr) {
         device = await this.backgroundApi.serviceAccount.getWalletDeviceSafe({
+          dbWallet: wallet,
           walletId: focusedWallet,
         });
       }
@@ -770,9 +964,11 @@ class ServiceAccountSelector extends ServiceBase {
         wallet,
         device,
       };
-    } catch (error) {
+    } catch {
       // wallet may be removed
-      console.error(error);
+      defaultLogger.accountSelector.perf.trace('walletLookupFailed', {
+        phase: 'buildWalletData',
+      });
       return undefined;
     }
   }
@@ -782,12 +978,16 @@ class ServiceAccountSelector extends ServiceBase {
     focusedWallet,
     othersNetworkId,
     linkedNetworkId,
+    selectedNetworkId,
     deriveType,
+    keepAllOtherAccounts,
   }: {
     focusedWallet: IAccountSelectorFocusedWallet;
     othersNetworkId?: string;
     linkedNetworkId?: string;
+    selectedNetworkId?: string;
     deriveType: IAccountDeriveTypes;
+    keepAllOtherAccounts?: boolean;
   }) {
     defaultLogger.accountSelector.perf.buildAccountSelectorAccountsListData({
       focusedWallet,
@@ -796,11 +996,21 @@ class ServiceAccountSelector extends ServiceBase {
       deriveType,
     });
 
+    defaultLogger.accountSelector.listData.buildAccountsListData({
+      focusedWallet,
+      othersNetworkId,
+      linkedNetworkId,
+      selectedNetworkId,
+      deriveType,
+      keepAllOtherAccounts,
+    });
+
     const sectionData = await this.getAccountSelectorAccountsListSectionData({
       focusedWallet,
       othersNetworkId,
       linkedNetworkId,
       deriveType,
+      keepAllOtherAccounts,
     });
 
     let focusedWalletInfo:
@@ -818,42 +1028,58 @@ class ServiceAccountSelector extends ServiceBase {
     }
 
     let accountsCount = 0;
-    let accountsValue: {
+
+    let mergeDeriveAssetsEnabled = false;
+    if (selectedNetworkId) {
+      mergeDeriveAssetsEnabled =
+        (
+          await this.backgroundApi.serviceNetwork.getVaultSettings({
+            networkId: selectedNetworkId,
+          })
+        )?.mergeDeriveAssetsEnabled ?? false;
+    }
+
+    const accountsForValuesQuery: {
       accountId: string;
-      value: Record<string, string> | string | undefined;
-      currency: string | undefined;
+      networkId: string;
+      indexedAccountId?: string;
+      accountAddress?: string;
+      xpub?: string;
     }[] = [];
 
     try {
-      const accountsForValuesQuery: {
-        accountId: string;
-      }[] = [];
-
       sectionData?.forEach?.((s) => {
         s?.data?.forEach?.((account) => {
           accountsCount += 1;
+          const accountAddress =
+            (account as IDBAccount).address ||
+            (account as IDBIndexedAccount).associateAccount?.address ||
+            '';
+          const xpub =
+            ('xpub' in account &&
+              ((account.xpubSegwit || account.xpub) ?? '')) ||
+            ('associateAccount' in account &&
+              account.associateAccount &&
+              'xpub' in account.associateAccount &&
+              ((account.associateAccount.xpubSegwit ||
+                account.associateAccount.xpub) ??
+                '')) ||
+            '';
           accountsForValuesQuery.push({
             accountId: account.id,
+            networkId:
+              (account as IDBAccount).createAtNetwork ||
+              selectedNetworkId ||
+              '',
+            indexedAccountId: accountUtils.buildIndexedAccountId({
+              walletId: (account as IDBIndexedAccount).walletId ?? '',
+              index: (account as IDBIndexedAccount).index,
+            }),
+            accountAddress,
+            xpub,
           });
         });
       });
-      if (
-        accountUtils.isOthersWallet({
-          walletId: focusedWallet ?? '',
-        })
-      ) {
-        accountsValue =
-          await this.backgroundApi.serviceAccountProfile.getAccountsValue({
-            accounts: accountsForValuesQuery,
-          });
-      } else {
-        accountsValue =
-          await this.backgroundApi.serviceAccountProfile.getAllNetworkAccountsValue(
-            {
-              accounts: accountsForValuesQuery,
-            },
-          );
-      }
     } catch (error) {
       //
     }
@@ -862,8 +1088,120 @@ class ServiceAccountSelector extends ServiceBase {
       sectionData,
       focusedWalletInfo,
       accountsCount,
-      accountsValue,
+      mergeDeriveAssetsEnabled,
+      accountsForValuesQuery,
     };
+  }
+
+  @backgroundMethod()
+  async buildAccountAddressMap({
+    focusedWallet,
+    indexedAccountIds,
+  }: {
+    focusedWallet: IAccountSelectorFocusedWallet;
+    indexedAccountIds: string[];
+  }): Promise<Record<string, string[]> | undefined> {
+    if (
+      !accountUtils.isIndexedAccountWallet({ walletId: focusedWallet }) ||
+      !indexedAccountIds.length
+    ) {
+      return undefined;
+    }
+
+    try {
+      const relevantIds = new Set(indexedAccountIds);
+      const { allDbAccounts } =
+        await this.backgroundApi.serviceAccount.getAccountsInSameIndexedAccountId(
+          { indexedAccountId: indexedAccountIds[0] },
+        );
+      const accountAddressMap: Record<string, string[]> = {};
+      for (const dbAccount of allDbAccounts) {
+        const key = dbAccount.indexedAccountId;
+        if (key && relevantIds.has(key) && dbAccount.address) {
+          const addr = dbAccount.address.toLowerCase();
+          accountAddressMap[key] ??= [];
+          if (!accountAddressMap[key].includes(addr)) {
+            accountAddressMap[key].push(addr);
+          }
+        }
+      }
+      return accountAddressMap;
+    } catch (error) {
+      // silently fail — address search degrades to name-only
+      return {};
+    }
+  }
+
+  @backgroundMethod()
+  async buildAccountSelectorAccountsValuesData({
+    accounts,
+    linkedNetworkId,
+  }: {
+    accounts: {
+      accountId: string;
+      networkId: string;
+      indexedAccountId?: string;
+      accountAddress?: string;
+      xpub?: string;
+    }[];
+    linkedNetworkId?: string;
+  }) {
+    const accountsDeFiOverviewRaw =
+      await this.backgroundApi.serviceDeFi.getAccountsLocalDeFiOverview({
+        accounts,
+      });
+    // Compound-key shape consumed by `calculateAccountTotalValue`; the
+    // per-address `getAllNetworkAccountsValue` would yield Record<networkId,
+    // worth> and silently miss every compound-key lookup downstream. The
+    // batched form folds N storage reads into one (the SimpleDb entity has
+    // caching disabled, so the per-account form paid a fresh
+    // deserialization per row — a 50-row selector batch turned into 50
+    // reads). Extra fields on the account objects are ignored by the callee.
+    const accountsValue =
+      await this.backgroundApi.serviceAccountProfile.getAllNetworkAccountsValueByAccountIdBatch(
+        { accounts },
+      );
+    // Perps worth is additive display data — a failed lazy-module load must
+    // never break this batch's tokens/DeFi values, so fall back to the raw
+    // overview on any load error.
+    const accountsDeFiOverview = await this._getPerpsWorth()
+      .then((perpsWorth) =>
+        perpsWorth.buildDeFiOverviewWithPerps({
+          accounts,
+          linkedNetworkId,
+          accountsDeFiOverview: accountsDeFiOverviewRaw,
+        }),
+      )
+      .catch(() => accountsDeFiOverviewRaw);
+    return {
+      accountsValue,
+      accountsDeFiOverview,
+    };
+  }
+
+  // Loaded on first use: perps-worth resolution is selector-open code and
+  // its dependency chain (homeWalletTabSupportUtils, perps consts/utils)
+  // must stay out of the native background startup graph, which the Startup
+  // Graph Budget CI check enforces — keep this a dynamic import.
+  private _perpsWorthPromise: Promise<AccountSelectorPerpsWorth> | undefined;
+
+  private async _getPerpsWorth(): Promise<AccountSelectorPerpsWorth> {
+    if (!this._perpsWorthPromise) {
+      this._perpsWorthPromise = import('./utils/accountSelectorPerpsWorth')
+        .then(
+          (m) =>
+            new m.AccountSelectorPerpsWorth({
+              backgroundApi: this.backgroundApi,
+            }),
+        )
+        .catch((error) => {
+          // Drop the failed load so the next call retries, instead of pinning
+          // the rejection on this bg singleton for the rest of the session.
+          this._perpsWorthPromise = undefined;
+          throw error;
+        });
+    }
+    return this._perpsWorthPromise;
   }
 }
 

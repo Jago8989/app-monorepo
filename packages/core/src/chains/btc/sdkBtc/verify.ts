@@ -1,5 +1,6 @@
-import { isEqual } from 'lodash';
+import { isEqual, isEqualWith } from 'lodash';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
 
@@ -14,7 +15,7 @@ export function verifyBtcSignedPsbtMatched({
 }) {
   if (!unsignedPsbt || !signedPsbt) {
     // psbt not found
-    throw new Error(
+    throw new OneKeyLocalError(
       appLocale.intl.formatMessage({
         id: ETranslations.feedback_psbt_not_found,
       }),
@@ -23,7 +24,7 @@ export function verifyBtcSignedPsbtMatched({
   const isEqualFn = isEqual;
   if (!isEqualFn(unsignedPsbt.txInputs, signedPsbt.txInputs)) {
     // psbt inputs not matched
-    throw new Error(
+    throw new OneKeyLocalError(
       appLocale.intl.formatMessage({
         id: ETranslations.feedback_psbt_inputs_mismatch,
       }),
@@ -31,15 +32,33 @@ export function verifyBtcSignedPsbtMatched({
   }
   if (!isEqualFn(unsignedPsbt.txOutputs, signedPsbt.txOutputs)) {
     // psbt outputs not matched
-    throw new Error(
+    throw new OneKeyLocalError(
       appLocale.intl.formatMessage({
         id: ETranslations.feedback_psbt_outputs_mismatch,
       }),
     );
   }
-  if (!isEqualFn(unsignedPsbt.data.globalMap, signedPsbt.data.globalMap)) {
+  if (
+    !isEqualWith(
+      unsignedPsbt.data.globalMap,
+      signedPsbt.data.globalMap,
+      (value1, value2) => {
+        if (
+          (value1 instanceof Uint8Array || value1 instanceof Buffer) &&
+          (value2 instanceof Uint8Array || value2 instanceof Buffer)
+        ) {
+          const buffer1 = Buffer.from(value1).toString('hex');
+          const buffer2 = Buffer.from(value2).toString('hex');
+          if (buffer1 && buffer2) {
+            return buffer1 === buffer2;
+          }
+        }
+        return undefined;
+      },
+    )
+  ) {
     // psbt uuid not matched
-    throw new Error(
+    throw new OneKeyLocalError(
       appLocale.intl.formatMessage({
         id: ETranslations.feedback_psbt_uuid_mismatch,
       }),

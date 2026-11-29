@@ -36,8 +36,15 @@ function getTxActionFunctionCallInfo(props: ITxActionProps) {
 }
 
 function TxActionFunctionCallListView(props: ITxActionProps) {
-  const { tableLayout, decodedTx, componentProps, showIcon, replaceType } =
-    props;
+  const {
+    tableLayout,
+    decodedTx,
+    componentProps,
+    showIcon,
+    replaceType,
+    displayStatus,
+    compact,
+  } = props;
   const { txFee, txFeeFiatValue, txFeeSymbol, hideFeeInfo } =
     useFeeInfoInDecodedTx({
       decodedTx,
@@ -53,6 +60,7 @@ function TxActionFunctionCallListView(props: ITxActionProps) {
   };
   const description = {
     children: accountUtils.shortenAddress({ address: functionTo }),
+    originalAddress: functionTo,
   };
 
   return (
@@ -68,9 +76,11 @@ function TxActionFunctionCallListView(props: ITxActionProps) {
       feeSymbol={txFeeSymbol}
       hideFeeInfo={hideFeeInfo}
       replaceType={replaceType}
-      status={decodedTx.status}
+      status={displayStatus ?? decodedTx.status}
       networkId={decodedTx.networkId}
       networkLogoURI={decodedTx.networkLogoURI}
+      riskyLevel={decodedTx.riskyLevel}
+      compact={compact}
       {...componentProps}
     />
   );
@@ -87,7 +97,7 @@ function TxActionFunctionCallDetailView(props: ITxActionProps) {
       networkId={decodedTx.networkId}
       overview={{
         title: intl.formatMessage({
-          id: ETranslations.transaction__contract_interaction,
+          id: ETranslations.global_estimated_results,
         }),
         content: functionName,
         avatar: {

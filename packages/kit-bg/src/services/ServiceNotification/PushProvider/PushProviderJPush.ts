@@ -2,6 +2,7 @@ import JPush from 'jpush-react-native';
 import { isString } from 'lodash';
 
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import LaunchOptionsManager from '@onekeyhq/shared/src/modules/LaunchOptionsManager';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type {
   IJPushNotificationLocalEvent,
@@ -18,7 +19,13 @@ import type { IPushProviderBaseProps } from './PushProviderBase';
 // expo-notifications
 // jpush
 
+const JPUSH_REGISTER_ID_RETRY_DELAYS_MS = [1000, 3000, 10_000, 30_000];
+
 export class PushProviderJPush extends PushProviderBase {
+  private loggedRegisterID = '';
+
+  private connectedRegisterID = '';
+
   constructor(props: IPushProviderBaseProps) {
     super(props);
     this.initJPush();
@@ -31,19 +38,17 @@ export class PushProviderJPush extends PushProviderBase {
       channel: process.env.JPUSH_CHANNEL || 'prod',
       production: true,
     };
-    if (process.env.NODE_ENV !== 'production') {
-      JPush.setLoggerEnable(true);
-      defaultLogger.notification.jpush.consoleLog(
-        'JPush setLoggerEnable',
-        true,
-      );
-    }
+    defaultLogger.notification.jpush.consoleLog('JPush setLoggerEnable', true);
+    void LaunchOptionsManager.registerDeviceToken();
     JPush.init(options);
     defaultLogger.notification.jpush.consoleLog(
       'JPush 极光推送初始化完成',
       options,
     );
     this.addListeners();
+    void this.resolveRegisterID({
+      source: 'startup',
+    });
   }
 
   private addListeners() {
@@ -83,18 +88,77 @@ export class PushProviderJPush extends PushProviderBase {
     JPush.removeListener(this.handleLocalNotification);
   }
 
-  private handleConnect = (result: { connectEnable: boolean }) => {
-    defaultLogger.notification.jpush.consoleLog('JPush 连接状态:', result);
-    if (result.connectEnable) {
-      JPush.getRegistrationID(async ({ registerID }) => {
-        defaultLogger.notification.jpush.consoleLog(
-          'JPush registerID:',
-          result,
-          registerID,
+  private getRegistrationID() {
+    return new Promise<string>((resolve) => {
+      try {
+        JPush.getRegistrationID(({ registerID }) => {
+          resolve(registerID || '');
+        });
+      } catch (error) {
+        defaultLogger.notification.jpush.consoleError(
+          'JPush getRegistrationID Error >>>>> ',
+          error,
         );
+        resolve('');
+      }
+    });
+  }
+
+  private logRegisterIDToLocal(registerID: string) {
+    defaultLogger.notification.jpush.logRegisterRidToLocal(registerID);
+  }
+
+  private async resolveRegisterID({
+    source,
+    shouldEmitConnected = true,
+    attempt = 0,
+  }: {
+    source: string;
+    shouldEmitConnected?: boolean;
+    attempt?: number;
+  }) {
+    const registerID = await this.getRegistrationID();
+    if (registerID) {
+      defaultLogger.notification.jpush.consoleLog(
+        'JPush registerID:',
+        {
+          source,
+          attempt,
+        },
+        registerID,
+      );
+
+      if (this.loggedRegisterID !== registerID) {
+        this.loggedRegisterID = registerID;
+        this.logRegisterIDToLocal(registerID);
+      }
+
+      if (shouldEmitConnected && this.connectedRegisterID !== registerID) {
+        this.connectedRegisterID = registerID;
         this.eventEmitter.emit(EPushProviderEventNames.jpush_connected, {
           jpushId: registerID,
         });
+      }
+      return;
+    }
+
+    const retryDelay = JPUSH_REGISTER_ID_RETRY_DELAYS_MS[attempt];
+    if (retryDelay) {
+      setTimeout(() => {
+        void this.resolveRegisterID({
+          source,
+          shouldEmitConnected,
+          attempt: attempt + 1,
+        });
+      }, retryDelay);
+    }
+  }
+
+  private handleConnect = (result: { connectEnable: boolean }) => {
+    defaultLogger.notification.jpush.consoleLog('JPush 连接状态:', result);
+    if (result.connectEnable) {
+      void this.resolveRegisterID({
+        source: 'connect',
       });
     }
   };
@@ -115,7 +179,7 @@ export class PushProviderJPush extends PushProviderBase {
           if (notification.extras) {
             notification.extras.params = extraParams as any;
           }
-        } catch (error) {
+        } catch (_error) {
           //
         }
       }

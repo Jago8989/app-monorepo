@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
@@ -29,10 +29,12 @@ import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
 import { usePrevious } from '../../hooks/usePrevious';
 import { usePromiseResult } from '../../hooks/usePromiseResult';
 import {
-  useAccountSelectorActions,
   useAccountSelectorStorageReadyAtom,
   useActiveAccount,
 } from '../../states/jotai/contexts/accountSelector';
+import { useAccountSelectorActions } from '../../states/jotai/contexts/accountSelector/actions';
+
+import { AccountSelectorTestIDs } from './testIDs';
 
 import type { GestureResponderEvent } from 'react-native';
 
@@ -111,7 +113,7 @@ function DeriveTypeSelectorTriggerBaseView({
       {() => (
         <Select
           offset={offset}
-          testID={testID}
+          testID={testID ?? AccountSelectorTestIDs.deriveTypeSelect}
           items={items}
           floatingPanelProps={{
             width: '$78',
@@ -185,15 +187,18 @@ export function DeriveTypeSelectorTrigger({
       key={`${deriveType || ''}-${networkId || ''}-${
         deriveInfo?.template || ''
       }`}
-      testID={`derive-type-selector-trigger-${accountUtils.beautifyPathTemplate(
-        { template: deriveInfo?.template || '' },
-      )}`}
+      testID={AccountSelectorTestIDs.deriveTypeSelectorTrigger(
+        accountUtils.beautifyPathTemplate({
+          template: deriveInfo?.template || '',
+        }),
+      )}
       value={deriveType}
       items={options}
       onChange={async (type) => {
         await actions.current.updateSelectedAccountDeriveType({
           num,
           deriveType: type,
+          reason: 'userSelectDeriveType',
         });
       }}
       renderTrigger={renderTrigger}
@@ -202,14 +207,20 @@ export function DeriveTypeSelectorTrigger({
   );
 }
 
-function DeriveTypeSelectorTriggerIconRenderer({
+export function DeriveTypeSelectorTriggerIconRenderer({
   label,
   autoShowLabel,
   onPress,
+  iconProps,
+  labelProps,
+  containerProps,
 }: {
   label?: string | undefined;
   autoShowLabel?: boolean;
   onPress?: (event: GestureResponderEvent) => void;
+  iconProps?: ComponentProps<typeof Icon>;
+  labelProps?: ComponentProps<typeof SizableText>;
+  containerProps?: ComponentProps<typeof XStack>;
 }) {
   const media = useMedia();
   const hitSlop = platformEnv.isNative
@@ -221,7 +232,7 @@ function DeriveTypeSelectorTriggerIconRenderer({
     : undefined;
   return (
     <XStack
-      testID="wallet-derivation-path-selector-trigger"
+      testID={AccountSelectorTestIDs.walletDerivationPathTrigger}
       role="button"
       borderRadius="$2"
       userSelect="none"
@@ -243,10 +254,22 @@ function DeriveTypeSelectorTriggerIconRenderer({
       hitSlop={hitSlop}
       onPress={onPress}
       focusable
+      {...containerProps}
     >
-      <Icon name="BranchesOutline" color="$iconSubdued" size="$4.5" />
+      <Icon
+        name="BranchesOutline"
+        color="$iconSubdued"
+        size="$4.5"
+        {...iconProps}
+      />
       {media.gtSm && autoShowLabel ? (
-        <SizableText pl="$2" pr="$1" size="$bodyMd" color="$textSubdued">
+        <SizableText
+          pl="$2"
+          pr="$1"
+          size="$bodyMd"
+          color="$textSubdued"
+          {...labelProps}
+        >
           {label}
         </SizableText>
       ) : null}
@@ -269,6 +292,27 @@ export function DeriveTypeSelectorTriggerForHome({ num }: { num: number }) {
   );
 }
 
+export function DeriveTypeSelectorTriggerForSwap({ num }: { num: number }) {
+  return (
+    <DeriveTypeSelectorTrigger
+      renderTrigger={({ label, onPress }) => (
+        <DeriveTypeSelectorTriggerIconRenderer
+          label={label}
+          autoShowLabel={false}
+          onPress={onPress}
+          iconProps={{
+            size: '$4',
+          }}
+          labelProps={{
+            pl: '$1',
+          }}
+        />
+      )}
+      num={num}
+    />
+  );
+}
+
 export function DeriveTypeSelectorTriggerForDapp({
   num,
   focusedWalletId,
@@ -279,8 +323,9 @@ export function DeriveTypeSelectorTriggerForDapp({
   return (
     <DeriveTypeSelectorTrigger
       placement="bottom-end"
-      renderTrigger={({ label, onPress }) => (
+      renderTrigger={({ onPress }) => (
         <IconButton
+          testID={AccountSelectorTestIDs.deriveTypeButton}
           onPress={onPress}
           icon="BranchesOutline"
           variant="tertiary"
@@ -297,8 +342,16 @@ export function DeriveTypeSelectorTriggerGlobalStandAlone({
   renderTrigger,
   placement,
   offset,
+  onChange,
 }: {
   networkId: string;
+  onChange?: ({
+    type,
+    originalDeriveType,
+  }: {
+    type: IAccountDeriveTypes;
+    originalDeriveType: IAccountDeriveTypes | undefined;
+  }) => void;
 } & IDeriveTypeSelectorTriggerPropsBase) {
   const [deriveTypeChangedTs, setDeriveTypeChangedTs] = useState(0);
   const { result: options = [] } = usePromiseResult(
@@ -322,6 +375,10 @@ export function DeriveTypeSelectorTriggerGlobalStandAlone({
       value={deriveType}
       items={options}
       onChange={async (type) => {
+        onChange?.({
+          type,
+          originalDeriveType: deriveType,
+        });
         await backgroundApiProxy.serviceNetwork.saveGlobalDeriveTypeForNetwork({
           networkId: networkId || '',
           deriveType: type,
@@ -337,42 +394,58 @@ export function DeriveTypeSelectorTriggerGlobalStandAlone({
 export function DeriveTypeSelectorFormInput(
   props: Omit<IDeriveTypeSelectorTriggerProps, 'items'> & {
     enabledItems?: IAccountDeriveInfo[];
+    preloadedItems?: IAccountDeriveInfoItems[];
     networkId: string;
     onItemsChange?: (items: IAccountDeriveInfoItems[]) => void;
+    onUserSelect?: (type: IAccountDeriveTypes) => void;
     hideIfItemsLTEOne?: boolean; // <=1
+    undefinedResultIfReRun?: boolean;
   },
 ) {
   const {
     hideIfItemsLTEOne,
     enabledItems,
+    preloadedItems,
     networkId,
     value: deriveType,
     onChange: onDeriveTypeChange,
     onItemsChange,
+    onUserSelect,
+    undefinedResultIfReRun = true,
     ...others
   } = props;
   const intl = useIntl();
-  const { result: viewItems } = usePromiseResult(async () => {
-    const selectItems =
-      await backgroundApiProxy.serviceNetwork.getDeriveInfoItemsOfNetwork({
-        networkId,
-        enabledItems,
-      });
-    return selectItems;
-  }, [enabledItems, networkId]);
+
+  const { result: viewItems } = usePromiseResult(
+    async () => {
+      const selectItems =
+        preloadedItems ??
+        (await backgroundApiProxy.serviceNetwork.getDeriveInfoItemsOfNetwork({
+          networkId,
+          enabledItems,
+        }));
+      return { items: selectItems, networkId };
+    },
+    [enabledItems, networkId, preloadedItems],
+    {
+      undefinedResultIfReRun,
+    },
+  );
   const options = useMemo(
     () =>
-      viewItems?.map(({ value, label, item, description, descI18n }) => ({
-        value,
-        label: item.labelKey
-          ? intl.formatMessage({ id: item.labelKey })
-          : label,
-        description: descI18n
-          ? intl.formatMessage({ id: descI18n?.id }, descI18n?.data)
-          : description,
-        item,
-      })) || [],
-    [intl, viewItems],
+      viewItems?.items?.map(
+        ({ value, label, item, description, descI18n }) => ({
+          value,
+          label: item.labelKey
+            ? intl.formatMessage({ id: item.labelKey })
+            : label,
+          description: descI18n
+            ? intl.formatMessage({ id: descI18n?.id }, descI18n?.data)
+            : description,
+          item,
+        }),
+      ) || [],
+    [intl, viewItems?.items],
   );
 
   const prevDeriveType = usePrevious(deriveType);
@@ -391,30 +464,55 @@ export function DeriveTypeSelectorFormInput(
 
   // autofix derivetype when it's not in the list or not set value yet
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       if (
         shouldResetDeriveTypeWhenNetworkChanged.current ||
         !deriveType ||
-        (viewItems?.length &&
-          !viewItems.find((item) => item.value === deriveType))
+        (viewItems?.items?.length &&
+          !viewItems.items.find((item) => item.value === deriveType))
       ) {
+        if (
+          networkId &&
+          viewItems?.networkId &&
+          viewItems?.networkId !== networkId
+        ) {
+          return;
+        }
+
         const defaultDeriveType =
           await backgroundApiProxy.serviceNetwork.getGlobalDeriveTypeOfNetwork({
             networkId,
           });
-        let fixedValue = viewItems?.[0].value as IAccountDeriveTypes;
+        if (cancelled) return;
+        let fixedValue = viewItems?.items?.[0]?.value as
+          | IAccountDeriveTypes
+          | undefined;
         if (
           defaultDeriveType &&
-          viewItems?.length &&
-          viewItems.find((item) => item.value === defaultDeriveType)
+          viewItems?.items?.length &&
+          viewItems.items.find((item) => item.value === defaultDeriveType)
         ) {
           fixedValue = defaultDeriveType;
         }
         shouldResetDeriveTypeWhenNetworkChanged.current = false;
-        onDeriveTypeChange?.(fixedValue);
+        if (fixedValue) {
+          onDeriveTypeChange?.(fixedValue);
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [deriveType, networkId, onDeriveTypeChange, viewItems]);
+
+  const handleUserSelect = useCallback(
+    (type: IAccountDeriveTypes) => {
+      onDeriveTypeChange?.(type);
+      onUserSelect?.(type);
+    },
+    [onDeriveTypeChange, onUserSelect],
+  );
 
   onItemsChange?.(options);
 
@@ -428,7 +526,7 @@ export function DeriveTypeSelectorFormInput(
       items={options}
       networkId={networkId}
       value={deriveType}
-      onChange={onDeriveTypeChange}
+      onChange={onUserSelect ? handleUserSelect : onDeriveTypeChange}
       {...others}
       renderTrigger={
         hideIfItemsLTEOne && options.length <= 1

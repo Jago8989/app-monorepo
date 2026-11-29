@@ -1,8 +1,10 @@
+import { useIntl } from 'react-intl';
+
 import {
   Icon,
-  Input,
   SizableText,
   Stack,
+  Tooltip,
   XStack,
   useMedia,
 } from '@onekeyhq/components';
@@ -10,8 +12,14 @@ import {
   HeaderButtonGroup,
   HeaderIconButton,
 } from '@onekeyhq/components/src/layouts/Navigation/Header';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { EShortcutEvents } from '@onekeyhq/shared/src/shortcuts/shortcuts.enum';
 
-import { formatHiddenHttpsUrl } from '../../utils/explorerUtils';
+import { useUrlRiskConfig } from '../../hooks/useUrlRiskConfig';
+import { DiscoveryTestIDs } from '../../testIDs';
+
+import HeaderLeftToolBarInput from './HeaderLeftToolBarInput';
 
 function HeaderLeftToolBar({
   url,
@@ -27,6 +35,10 @@ function HeaderLeftToolBar({
   onBookmarkPress,
   isPinned,
   onPinnedPress,
+  isTranslated,
+  onTranslate,
+  onRetranslate,
+  onTestAITranslateError,
 }: {
   url: string;
   canGoBack?: boolean;
@@ -41,9 +53,15 @@ function HeaderLeftToolBar({
   onBookmarkPress?: (bookmark: boolean) => void;
   isPinned?: boolean;
   onPinnedPress?: (pinned: boolean) => void;
+  isTranslated?: boolean;
+  onTranslate?: () => void;
+  onRetranslate?: () => void;
+  onTestAITranslateError?: (testFlag: string) => void;
 }) {
+  const { hostSecurity, iconConfig } = useUrlRiskConfig(url);
+  const intl = useIntl();
   const media = useMedia();
-  const { isHttpsUrl, hiddenHttpsUrl } = formatHiddenHttpsUrl(url);
+
   if (media.md) {
     return (
       <Stack
@@ -62,8 +80,8 @@ function HeaderLeftToolBar({
       >
         <Icon
           size="$5"
-          color="$iconSubdued"
-          name={isHttpsUrl ? 'LockSolid' : 'SearchSolid'}
+          color={iconConfig.iconColor}
+          name={iconConfig.iconName}
         />
         <SizableText size="$bodyLg" flex={1} numberOfLines={1} ml="$2">
           {url}
@@ -71,60 +89,71 @@ function HeaderLeftToolBar({
       </Stack>
     );
   }
-  const inputProps = {
-    onPress: () => {
-      onSearch?.(url);
-    },
-  };
+
   return (
-    <XStack alignItems="center" justifyContent="center" pl="$2">
+    <XStack
+      alignItems="center"
+      justifyContent="center"
+      pl="$2"
+      {...(platformEnv.isDesktop ? { flex: 1, minWidth: 0 } : undefined)}
+    >
       <HeaderButtonGroup>
         <HeaderIconButton
+          title={
+            <Tooltip.Text shortcutKey={EShortcutEvents.GoBackHistory}>
+              {intl.formatMessage({ id: ETranslations.shortcut_go_back })}
+            </Tooltip.Text>
+          }
+          titlePlacement="bottom"
           icon="ChevronLeftOutline"
           disabled={!canGoBack}
           onPress={goBack}
-          testID="browser-bar-go-back"
+          testID={DiscoveryTestIDs.browserBackButton}
         />
         <HeaderIconButton
+          title={
+            <Tooltip.Text shortcutKey={EShortcutEvents.GoForwardHistory}>
+              {intl.formatMessage({ id: ETranslations.shortcut_go_forward })}
+            </Tooltip.Text>
+          }
+          titlePlacement="bottom"
           icon="ChevronRightOutline"
           disabled={!canGoForward}
           onPress={goForward}
-          testID="browser-bar-go-forward"
+          testID={DiscoveryTestIDs.browserForwardButton}
         />
         <HeaderIconButton
+          title={
+            <Tooltip.Text shortcutKey={EShortcutEvents.Refresh}>
+              {intl.formatMessage({ id: ETranslations.global_refresh })}
+            </Tooltip.Text>
+          }
+          titlePlacement="bottom"
           icon={loading ? 'CrossedLargeOutline' : 'RotateClockwiseOutline'}
           onPress={loading ? stopLoading : reload}
-          testID={`action-header-item-${loading ? 'stop-loading' : 'reload'}`}
+          testID={
+            loading
+              ? 'action-header-item-stop-loading'
+              : DiscoveryTestIDs.browserRefreshButton
+          }
         />
       </HeaderButtonGroup>
-      <Input
-        containerProps={{ ml: '$6', w: '$80' } as any}
-        size="small"
-        leftIconName={isHttpsUrl ? 'LockSolid' : 'SearchSolid'}
-        value={hiddenHttpsUrl}
-        selectTextOnFocus
-        testID="explore-index-search-input"
-        addOns={[
-          {
-            iconName: isBookmark ? 'StarSolid' : 'StarOutline',
-            onPress: () => onBookmarkPress?.(!isBookmark),
-            testID: `action-header-item-${
-              !isBookmark ? 'bookmark' : 'remove-bookmark'
-            }`,
-            ...(isBookmark && {
-              iconColor: '$icon',
-            }),
-          },
-          {
-            iconName: isPinned ? 'ThumbtackSolid' : 'ThumbtackOutline',
-            onPress: () => onPinnedPress?.(!isPinned),
-            testID: `action-header-item-${!isPinned ? 'pin' : 'un-pin'}`,
-            ...(isPinned && {
-              iconColor: '$icon',
-            }),
-          },
-        ]}
-        {...(inputProps as any)}
+      <HeaderLeftToolBarInput
+        url={url}
+        hostSecurity={hostSecurity}
+        iconConfig={iconConfig}
+        inputProps={{
+          onPress: !platformEnv.isDesktop ? () => onSearch?.(url) : undefined,
+        }}
+        isBookmark={isBookmark}
+        isPinned={isPinned}
+        isLoading={loading}
+        onBookmarkPress={onBookmarkPress}
+        onPinnedPress={onPinnedPress}
+        isTranslated={isTranslated}
+        onTranslate={onTranslate}
+        onRetranslate={onRetranslate}
+        onTestAITranslateError={onTestAITranslateError}
       />
     </XStack>
   );

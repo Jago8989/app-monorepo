@@ -5,6 +5,7 @@ import { keccak256 } from 'viem';
 
 import type { IEncodedTxScdo } from '@onekeyhq/core/src/chains/scdo/types';
 import { secp256k1 } from '@onekeyhq/core/src/secret';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
 
@@ -55,13 +56,13 @@ export function serializeSignedTransaction(
 }
 
 export function publicKeyToAddress(publicKey: Buffer) {
-  let publicKeyBytes = Buffer.alloc(0);
+  let publicKeyBytes: Buffer = Buffer.alloc(0);
   if (publicKey.length === 33) {
     publicKeyBytes = secp256k1.transformPublicKey(publicKey).subarray(1);
   } else if (publicKey.length === 65) {
     publicKeyBytes = publicKey.subarray(1);
   } else {
-    throw new Error('Invalid public key');
+    throw new OneKeyLocalError('Invalid public key');
   }
   const shard = 1;
   const pubkey = RLP.encode(publicKeyBytes);
@@ -96,9 +97,9 @@ export function decodeTransferPayload(payload: string):
       address: (address as string)
         .toLowerCase()
         .replace(/^0x/, `${addressBytes[0]}S`),
-      amount: new BigNumber((amount as BigNumber).toString()).toFixed(),
+      amount: new BigNumber((amount as BigNumber).toFixed()).toFixed(),
     };
-  } catch (error) {
+  } catch (_error) {
     return undefined;
   }
 }

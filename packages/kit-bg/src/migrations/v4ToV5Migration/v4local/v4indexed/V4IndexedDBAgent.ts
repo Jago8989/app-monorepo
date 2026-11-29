@@ -1,6 +1,8 @@
 import { isNil, isNumber } from 'lodash';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import errorUtils from '@onekeyhq/shared/src/errors/utils/errorUtils';
+import storageChecker from '@onekeyhq/shared/src/storageChecker/storageChecker';
 import { noopObject } from '@onekeyhq/shared/src/utils/miscUtils';
 
 import { V4LocalDbAgentBase } from '../V4LocalDbAgentBase';
@@ -97,6 +99,10 @@ export class V4IndexedDBAgent
     alwaysCreate: boolean;
   }) {
     if (!this.txPair || alwaysCreate) {
+      // Raw readwrite path (bypasses IndexedDBPromised): keep the disk-full
+      // guard the IndexedDB shim used to apply here before it became
+      // measurement-only.
+      storageChecker.checkIfDiskIsFullSync();
       const dbTx = db.transaction(V4_ALL_LOCAL_DB_STORE_NAMES, 'readwrite');
 
       const contextStore = this._getOrCreateObjectStore(
@@ -161,7 +167,7 @@ export class V4IndexedDBAgent
   ): IV4LocalDBTransactionStores[T] {
     const store = tx.stores?.[storeName];
     if (!store) {
-      throw new Error(`indexedDB store not found: ${storeName}`);
+      throw new OneKeyLocalError(`indexedDB store not found: ${storeName}`);
     }
     return store;
   }
@@ -274,6 +280,7 @@ export class V4IndexedDBAgent
             .openCursor(null, 'prev');
 
           let skipped = 0;
+          // oxlint-disable-next-line no-unmodified-loop-condition -- IDB cursor is advanced via cursor.continue()
           while (cursor) {
             if (skipped < offset) {
               skipped += 1;
@@ -385,7 +392,9 @@ export class V4IndexedDBAgent
       pairs.map(async (pair) => {
         const recordId = pair[0]?.id;
         if (isNil(recordId)) {
-          throw new Error('dbRemoveRecord ERROR: recordId not found');
+          throw new OneKeyLocalError(
+            'dbRemoveRecord ERROR: recordId not found',
+          );
         }
         return store.delete(recordId);
       }),

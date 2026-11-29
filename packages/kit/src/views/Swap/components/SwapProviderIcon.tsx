@@ -17,16 +17,38 @@ export function SwapProviderIcon({
   const intl = useIntl();
   return (
     <>
-      <Image size="$10" borderRadius="$2" delayMs={1000} {...props}>
-        <Image.Source src={providerLogo} />
-        <Image.Fallback
-          alignItems="center"
-          justifyContent="center"
-          bg="$bgStrong"
-        >
-          <Icon name="Image2MountainsSolid" color="$iconDisabled" />
-        </Image.Fallback>
-      </Image>
+      <Stack position="relative" width="$10" height="$10">
+        <Image
+          src={providerLogo}
+          size="$10"
+          borderRadius="$2"
+          {...props}
+          fallback={
+            <Image.Fallback
+              alignItems="center"
+              justifyContent="center"
+              bg="$bgStrong"
+            >
+              <Icon
+                name="Image2MountainsSolid"
+                color="$iconDisabled"
+                size="$10"
+              />
+            </Image.Fallback>
+          }
+        />
+        <Stack
+          position="absolute"
+          top={0}
+          left={0}
+          right={0}
+          bottom={0}
+          borderRadius="$2"
+          borderWidth="$px"
+          borderColor="$borderSubdued"
+          pointerEvents="none"
+        />
+      </Stack>
       {lock ? (
         <Tooltip
           renderTrigger={

@@ -1,20 +1,27 @@
 import {
   backgroundClass,
   backgroundMethod,
-  toastIfError,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
-import { EServiceEndpointEnum } from '@onekeyhq/shared/types/endpoint';
-import type {
-  IAccountToken,
-  IFetchTokenDetailItem,
+import {
+  ECustomTokenStatus,
+  type IAccountToken,
+  type ICloudSyncCustomToken,
 } from '@onekeyhq/shared/types/token';
 
+import { type IDBCloudSyncItem } from '../dbs/local/types';
 import { vaultFactory } from '../vaults/factory';
 
 import ServiceBase from './ServiceBase';
 
 import type { IAllNetworkAccountsParamsForApi } from './ServiceAllNetwork/ServiceAllNetwork';
+import type { ICustomTokenDBStruct } from '../dbs/simple/entity/SimpleDbEntityCustomTokens';
+
+export type ICustomTokenAccountNetworkPair = {
+  accountId: string;
+  networkId: string;
+  accountXpubOrAddress?: string | null;
+};
 
 @backgroundClass()
 class ServiceCustomToken extends ServiceBase {
@@ -22,55 +29,252 @@ class ServiceCustomToken extends ServiceBase {
     super({ backgroundApi });
   }
 
-  @backgroundMethod()
-  public async addCustomToken({ token }: { token: IAccountToken }) {
-    return this.backgroundApi.simpleDb.customTokens.addCustomToken({ token });
+  async buildCustomTokenSyncItems({
+    customTokens,
+    isDeleted,
+  }: {
+    customTokens: ICloudSyncCustomToken[];
+    isDeleted: boolean;
+  }) {
+    const syncManagers = this.backgroundApi.servicePrimeCloudSync.syncManagers;
+    const syncCredential =
+      await this.backgroundApi.servicePrimeCloudSync.getSyncCredentialSafe();
+
+    const syncItems = (
+      await Promise.all(
+        customTokens.map(async (customToken) => {
+          return syncManagers.customToken.buildSyncItemByDBQuery({
+            syncCredential,
+            dbRecord: customToken,
+            dataTime: undefined,
+            isDeleted,
+          });
+        }),
+      )
+    ).filter(Boolean);
+    return syncItems;
   }
 
-  @backgroundMethod()
-  public async addCustomTokenBatch({ tokens }: { tokens: IAccountToken[] }) {
-    return this.backgroundApi.simpleDb.customTokens.addCustomTokensBatch({
-      tokens,
+  async withCustomTokenCloudSync({
+    fn,
+    customTokens,
+    isDeleted,
+    skipSaveLocalSyncItem,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    skipEventEmit,
+  }: {
+    fn: () => Promise<void>;
+    customTokens: ICloudSyncCustomToken[];
+    isDeleted: boolean;
+    skipSaveLocalSyncItem?: boolean;
+    skipEventEmit?: boolean;
+  }) {
+    let syncItems: IDBCloudSyncItem[] = [];
+    if (!skipSaveLocalSyncItem) {
+      syncItems = await this.buildCustomTokenSyncItems({
+        customTokens,
+        isDeleted,
+      });
+    }
+    await this.backgroundApi.localDb.addAndUpdateSyncItems({
+      items: syncItems,
+      fn,
     });
   }
 
   @backgroundMethod()
-  public async hideToken({ token }: { token: IAccountToken }) {
-    return this.backgroundApi.simpleDb.customTokens.hideToken({ token });
+  public async addCustomToken({
+    token,
+    skipSaveLocalSyncItem,
+    skipEventEmit,
+  }: {
+    token: ICloudSyncCustomToken;
+    skipSaveLocalSyncItem?: boolean;
+    skipEventEmit?: boolean;
+  }) {
+    return this.addCustomTokenBatch({
+      tokens: [token],
+      skipSaveLocalSyncItem,
+      skipEventEmit,
+    });
+  }
+
+  @backgroundMethod()
+  public async addCustomTokenBatch({
+    tokens,
+    skipSaveLocalSyncItem,
+    skipEventEmit,
+  }: {
+    tokens: ICloudSyncCustomToken[];
+    skipSaveLocalSyncItem?: boolean;
+    skipEventEmit?: boolean;
+  }) {
+    return this.withCustomTokenCloudSync({
+      fn: () =>
+        this.backgroundApi.simpleDb.customTokens.addCustomTokensBatch({
+          tokens,
+        }),
+      customTokens: [...tokens].map((item) => {
+        const newItem: ICloudSyncCustomToken = {
+          ...item,
+        };
+        newItem.tokenStatus = ECustomTokenStatus.Custom;
+        return newItem;
+      }),
+      isDeleted: false,
+      skipSaveLocalSyncItem,
+      skipEventEmit,
+    });
+  }
+
+  @backgroundMethod()
+  public async hideToken({
+    token,
+    skipSaveLocalSyncItem,
+    skipEventEmit,
+  }: {
+    token: ICloudSyncCustomToken;
+    skipSaveLocalSyncItem?: boolean;
+    skipEventEmit?: boolean;
+  }) {
+    return this.withCustomTokenCloudSync({
+      fn: () =>
+        this.backgroundApi.simpleDb.customTokens.hideToken({
+          token,
+        }),
+      customTokens: [token].map((item) => {
+        const newItem: ICloudSyncCustomToken = {
+          ...item,
+        };
+        newItem.tokenStatus = ECustomTokenStatus.Hidden;
+        return newItem;
+      }),
+      isDeleted: false,
+      skipSaveLocalSyncItem,
+      skipEventEmit,
+    });
   }
 
   @backgroundMethod()
   public async getCustomTokens({
+    accountXpubOrAddress,
     accountId,
     networkId,
-    allNetworkAccountId,
+    customTokensRawData,
   }: {
+    accountXpubOrAddress?: string | null;
     accountId: string;
     networkId: string;
-    allNetworkAccountId?: string;
+    customTokensRawData?: ICustomTokenDBStruct;
   }) {
     return this.backgroundApi.simpleDb.customTokens.getCustomTokens({
+      accountXpubOrAddress,
       accountId,
       networkId,
-      allNetworkAccountId,
+      customTokensRawData,
     });
   }
 
   @backgroundMethod()
   public async getHiddenTokens({
+    accountXpubOrAddress,
     accountId,
     networkId,
-    allNetworkAccountId,
+    customTokensRawData,
   }: {
+    accountXpubOrAddress?: string | null;
     accountId: string;
     networkId: string;
-    allNetworkAccountId?: string;
+    customTokensRawData?: ICustomTokenDBStruct;
   }) {
     return this.backgroundApi.simpleDb.customTokens.getHiddenTokens({
+      accountXpubOrAddress,
       accountId,
       networkId,
-      allNetworkAccountId,
+      customTokensRawData,
     });
+  }
+
+  // One bridge round-trip for every account/network pair. The per-pair
+  // getters only read simpleDb, so an all-networks caller otherwise pays a
+  // request per network for no background work.
+  @backgroundMethod()
+  public async getCustomTokensBatch({
+    pairs,
+  }: {
+    pairs: ICustomTokenAccountNetworkPair[];
+  }) {
+    const customTokensRawData =
+      (await this.backgroundApi.simpleDb.customTokens.getRawData()) ??
+      undefined;
+    const tokens = await Promise.all(
+      pairs.map((pair) =>
+        this.backgroundApi.simpleDb.customTokens.getCustomTokens({
+          ...pair,
+          customTokensRawData,
+        }),
+      ),
+    );
+    return tokens.flat();
+  }
+
+  @backgroundMethod()
+  public async getHiddenTokensBatch({
+    pairs,
+  }: {
+    pairs: ICustomTokenAccountNetworkPair[];
+  }) {
+    const customTokensRawData =
+      (await this.backgroundApi.simpleDb.customTokens.getRawData()) ??
+      undefined;
+    const tokens = await Promise.all(
+      pairs.map((pair) =>
+        this.backgroundApi.simpleDb.customTokens.getHiddenTokens({
+          ...pair,
+          customTokensRawData,
+        }),
+      ),
+    );
+    return tokens.flat();
+  }
+
+  async getAllCustomTokensByStatus(
+    tokenStatusMap: 'customMap' | 'hiddenMap',
+  ): Promise<ICloudSyncCustomToken[]> {
+    const data = await this.backgroundApi.simpleDb.customTokens.getRawData();
+    const tokens: ICloudSyncCustomToken[] = [];
+    const tokensMap = data?.tokens || {};
+    const customMap = data?.[tokenStatusMap] || {};
+    Object.entries(customMap).forEach(([accountKey, tokenMap]) => {
+      Object.entries(tokenMap).forEach(([tokenKey]) => {
+        const token = tokensMap[tokenKey];
+        const accountXpubOrAddress =
+          this.backgroundApi.simpleDb.customTokens.getXpubOrAddressFromAccountKey(
+            accountKey,
+          );
+        if (token && accountXpubOrAddress) {
+          const tokenStatus =
+            tokenStatusMap === 'hiddenMap'
+              ? ECustomTokenStatus.Hidden
+              : ECustomTokenStatus.Custom;
+          tokens.push({
+            ...token,
+            accountXpubOrAddress,
+            tokenStatus,
+          });
+        }
+      });
+    });
+    return tokens;
+  }
+
+  @backgroundMethod()
+  async getAllCustomTokens(): Promise<ICloudSyncCustomToken[]> {
+    return this.getAllCustomTokensByStatus('customMap');
+  }
+
+  async getAllHiddenTokens(): Promise<ICloudSyncCustomToken[]> {
+    return this.getAllCustomTokensByStatus('hiddenMap');
   }
 
   @backgroundMethod()
@@ -95,6 +299,7 @@ class ServiceCustomToken extends ServiceBase {
           {
             accountId,
             networkId,
+            excludeIncompatibleWithWalletAccounts: true,
           },
         );
       allNetworkAccounts = allNetworkAccountsWithAccountId.map((i) => ({
@@ -156,7 +361,6 @@ class ServiceCustomToken extends ServiceBase {
   }
 
   @backgroundMethod()
-  @toastIfError()
   async activateToken({
     accountId,
     networkId,
@@ -165,10 +369,11 @@ class ServiceCustomToken extends ServiceBase {
     accountId: string;
     networkId: string;
     token: IAccountToken;
-  }): Promise<boolean> {
+  }) {
     const vaultSetting =
       await this.backgroundApi.serviceNetwork.getVaultSettings({ networkId });
-    if (!vaultSetting.activateTokenRequired) return true;
+    if (!vaultSetting.activateTokenRequired)
+      return { token, isActivated: true };
     const vault = await vaultFactory.getVault({
       accountId,
       networkId,

@@ -5,9 +5,8 @@ import { Layout } from './utils/Layout';
 
 const CurrencyGallery = () => (
   <Layout
-    description=".."
-    suggestions={['...']}
-    boundaryConditions={['...']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="Currency"
     elements={[
       {
         title: 'default targetCurrency',

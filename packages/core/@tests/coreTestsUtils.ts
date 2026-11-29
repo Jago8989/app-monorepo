@@ -2,7 +2,7 @@ import { omit, range } from 'lodash';
 
 import {
   decryptRevealableSeed,
-  decryptString,
+  decryptStringAsync,
   encryptImportedCredential,
   mnemonicToRevealableSeed,
 } from '../src/secret';
@@ -30,16 +30,18 @@ function expectAccountEqual(
     address: a.address,
     path: a.path,
     publicKey: a.publicKey,
+    __hwExtraInfo__: a.__hwExtraInfo__,
   };
   const b1: ICoreApiGetAddressItem = {
     address: b.address,
     path: b.path,
     publicKey: b.publicKey,
+    __hwExtraInfo__: b.__hwExtraInfo__,
   };
   expect(a1).toEqual(b1);
 }
 
-function expectMnemonicValid({
+async function expectMnemonicValid({
   hdCredential,
 }: {
   hdCredential: ICoreTestsHdCredential;
@@ -47,7 +49,7 @@ function expectMnemonicValid({
   const { password } = hdCredential;
   const rsDecrypt2 = mnemonicToRevealableSeed(hdCredential.mnemonic);
 
-  const rsDecrypt = decryptRevealableSeed({
+  const rsDecrypt = await decryptRevealableSeed({
     rs: hdCredential.hdCredentialHex,
     password,
   });
@@ -136,7 +138,10 @@ async function expectGetAddressFromHdOk({
     addressEncoding,
   });
   for (let i = 0; i < hdAccounts.length; i += 1) {
-    expectAccountEqual(addresses.addresses[i], hdAccounts[i]);
+    expectAccountEqual(addresses.addresses[i], {
+      ...hdAccounts[i],
+      __hwExtraInfo__: undefined,
+    });
   }
 }
 
@@ -145,11 +150,13 @@ async function expectGetPrivateKeysHdOk({
   networkInfo,
   hdAccounts,
   hdCredential,
+  addressEncoding,
 }: {
   coreApi: CoreChainApiBase;
   networkInfo: ICoreApiNetworkInfo;
   hdAccounts: IPrepareCoreChainTestsFixturesOptions['hdAccounts'];
   hdCredential: ICoreTestsHdCredential;
+  addressEncoding?: EAddressEncodings;
 }) {
   const { password } = hdCredential;
   for (const account of hdAccounts) {
@@ -161,6 +168,7 @@ async function expectGetPrivateKeysHdOk({
       },
       networkInfo,
       relPaths: account.relPaths,
+      addressEncoding,
     });
     let encryptKey = keys[account.path];
     if (!encryptKey && account.relPaths?.[0]) {
@@ -170,7 +178,7 @@ async function expectGetPrivateKeysHdOk({
     // c1c3e59db78da160261befeef577daa7b54cd756e48601473cfe98d012b3ccfca240a8a3e1a328ee7611ba2688f3fadf1d7c61d36c379c0ced0eec0b66ff9ecd635a8dbfcae4cce36c15c64a79d5873d1d26cbf6c90a36034f96077d66cef413
     expect(encryptKey).toBeTruthy();
     // 105434ca932be16664cb5e44e5b006728577dd757440d068e6d15ef52c15a82f
-    const privateKey = decryptString({
+    const privateKey = await decryptStringAsync({
       password,
       data: encryptKey,
     });
@@ -216,7 +224,7 @@ async function expectSignTransactionOk({
     const resultImported = await coreApi.signTransaction({
       ...signTxPayload,
       credentials: {
-        imported: encryptImportedCredential({
+        imported: await encryptImportedCredential({
           password,
           credential: { privateKey: account.xpvtRaw || account.privateKeyRaw },
         }),
@@ -258,7 +266,7 @@ async function expectSignMessageOk({
     const resultImported = await coreApi.signMessage({
       ...signMsgPayload,
       credentials: {
-        imported: encryptImportedCredential({
+        imported: await encryptImportedCredential({
           password,
           credential: { privateKey: account.privateKeyRaw },
         }),

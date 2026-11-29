@@ -1,22 +1,27 @@
+/* eslint-disable @typescript-eslint/no-unused-vars */
+import crypto from 'crypto';
+
+import { sha256 as _sha256 } from '@noble/hashes/sha256';
 import {
   address as BitcoinJsAddress,
-  crypto as BitcoinJsCrypto,
   Transaction as BitcoinJsTransaction,
   Psbt,
   payments,
 } from 'bitcoinjs-lib';
-import { isTaprootInput } from 'bitcoinjs-lib/src/psbt/bip371';
 import bitcoinMessage from 'bitcoinjs-message';
 import bs58check from 'bs58check';
 import { encode as VaruintBitCoinEncode } from 'varuint-bitcoin';
 
 import { presetNetworksMap } from '@onekeyhq/shared/src/config/presetNetworks';
+import { BTC_FIRST_TAPROOT_PATH } from '@onekeyhq/shared/src/consts/chainConsts';
 import { IMPL_TBTC } from '@onekeyhq/shared/src/engine/engineConsts';
 import {
   AddressNotSupportSignMethodError,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
@@ -29,12 +34,13 @@ import { EMessageTypesBtc } from '@onekeyhq/shared/types/message';
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
 import {
   BaseBip32KeyDeriver,
-  batchGetPublicKeysAsync,
-  decrypt,
-  encrypt,
-  mnemonicFromEntropyAsync,
+  batchGetPrivateKeys,
+  batchGetPublicKeys,
+  decryptAsync,
+  encryptAsync,
   mnemonicToSeedAsync,
   secp256k1,
+  seedFromHdCredentialAsync,
   verify,
 } from '../../secret';
 import { EAddressEncodings, ECoreApiExportedSecretKeyType } from '../../types';
@@ -43,6 +49,7 @@ import { slicePathTemplate } from '../../utils';
 import {
   btcForkVersionBytesToBuffer,
   buildBtcXpubSegwitAsync,
+  findBtcSighashNoneInput,
   getAddressFromXpub,
   getBitcoinBip32,
   getBitcoinECPair,
@@ -57,7 +64,14 @@ import {
   validateBtcXprvt,
   validateBtcXpub,
 } from './sdkBtc';
+import { isTaprootInput } from './sdkBtc/bip371';
+import {
+  DERIVE_CONTEXT_HASH_BIP32_PATH,
+  deriveContextHash,
+  parseHexContext,
+} from './sdkBtc/deriveContextHash';
 import { buildPsbt } from './sdkBtc/providerUtils';
+import { findBtcPsbtSignPolicyViolation } from './sdkBtc/psbtAuthorization';
 
 import type { IGetAddressFromXpubResult } from './sdkBtc';
 import type { IBtcForkNetwork, IEncodedTxBtc } from './types';
@@ -77,26 +91,36 @@ import type {
   ICoreApiSignTxPayload,
   ICoreApiValidateXprvtParams,
   ICoreApiValidateXpubParams,
+  ICoreCredentialsInfo,
   ICurveName,
   IEncodedTx,
   ISignedTxPro,
   ITxInputToSign,
   IUnsignedMessageBtc,
 } from '../../types';
-import type { PsbtInput } from 'bip174/src/lib/interfaces';
+import type { PsbtInput } from 'bip174';
 import type { Signer, networks } from 'bitcoinjs-lib';
 
 const curveName: ICurveName = 'secp256k1';
 // const a  = tweakSigner()
 
 const validator = (
-  pubkey: Buffer,
-  msghash: Buffer,
-  signature: Buffer,
-): boolean => verify(curveName, pubkey, msghash, signature);
+  pubkey: Uint8Array,
+  msghash: Uint8Array,
+  signature: Uint8Array,
+): boolean => {
+  const pubkeyBuffer = Buffer.from(pubkey);
+  const msghashBuffer = Buffer.from(msghash);
+  const signatureBuffer = Buffer.from(signature);
+
+  return verify(curveName, pubkeyBuffer, msghashBuffer, signatureBuffer);
+};
+
+export function sha256(buffer: Buffer): Buffer {
+  return Buffer.from(_sha256(Uint8Array.from(buffer)));
+}
 
 const bip0322Hash = (message: string) => {
-  const { sha256 } = BitcoinJsCrypto;
   const tag = 'BIP0322-signed-message';
   const tagHash = sha256(Buffer.from(tag));
   const result = sha256(
@@ -105,8 +129,10 @@ const bip0322Hash = (message: string) => {
   return result.toString('hex');
 };
 
-const encodeVarString = (buffer: Buffer) =>
-  Buffer.concat([VaruintBitCoinEncode(buffer.byteLength), buffer]);
+const encodeVarString = (buffer: Buffer) => {
+  const lengthBytes = VaruintBitCoinEncode(buffer.byteLength);
+  return Buffer.concat([Buffer.from(lengthBytes.buffer), buffer]);
+};
 
 export default class CoreChainSoftwareBtc extends CoreChainApiBase {
   async getCoinName({ network }: { network: IServerNetwork }) {
@@ -204,16 +230,16 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
 
     if (keyType === ECoreApiExportedSecretKeyType.xprvt) {
       if (credentials.hd) {
         if (!addressEncoding) {
-          throw new Error('addressEncoding is required');
+          throw new OneKeyLocalError('addressEncoding is required');
         }
         if (!account.xpub) {
-          throw new Error('xpub is required');
+          throw new OneKeyLocalError('xpub is required');
         }
         const network = getBtcForkNetwork(networkInfo?.networkChainCode);
 
@@ -224,7 +250,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
 
         const xprvVersionBytes = versionByte.private;
         if (!xprvVersionBytes) {
-          throw new Error('xprvVersionBytes not found');
+          throw new OneKeyLocalError('xprvVersionBytes not found');
         }
         return bs58check.encode(
           Buffer.from(bs58check.decode(account.xpub))
@@ -236,7 +262,12 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
             .fill(
               Buffer.concat([
                 Buffer.from([0]),
-                decrypt(password, privateKeyRaw),
+                await decryptAsync({
+                  password,
+                  data: privateKeyRaw,
+                  kdfBackend: query.kdfBackend,
+                  enablePbkdf2Cache: query.enablePbkdf2Cache,
+                }),
               ]),
               45,
               78,
@@ -244,10 +275,17 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
         );
       }
       if (credentials.imported) {
-        return bs58check.encode(decrypt(password, privateKeyRaw));
+        return bs58check.encode(
+          await decryptAsync({
+            password,
+            data: privateKeyRaw,
+            kdfBackend: query.kdfBackend,
+            enablePbkdf2Cache: query.enablePbkdf2Cache,
+          }),
+        );
       }
     }
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 
   override async getAddressFromPublic(
@@ -273,6 +311,53 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       xpub,
       xpubSegwit,
       addresses,
+      __hwExtraInfo__: undefined,
+    };
+  }
+
+  // TODO use generateRootFingerprintHexAsync() instead
+  // root fingerprint
+  async buildXfpFromMnemonic({ mnemonic }: { mnemonic: string }) {
+    const seed = await mnemonicToSeedAsync({ mnemonic });
+    return this.buildXfpFromSeed({ seed });
+  }
+
+  async buildXfpFromSeed({ seed }: { seed: Buffer | string }) {
+    const seedBuffer = bufferUtils.toBuffer(seed);
+    const bip32 = getBitcoinBip32();
+    const root = bip32.fromSeed(seedBuffer, getBtcForkNetwork('btc'));
+
+    // const child = root.deriveHardened(0);  // derive path m/0'
+    const child = root;
+
+    const pubkey = child.publicKey;
+
+    const sha256Buf = crypto.createHash('sha256').update(pubkey).digest();
+    const ripemd160Buf = crypto
+      .createHash('ripemd160')
+      .update(sha256Buf)
+      .digest();
+
+    // 4236794462
+    const fingerprintBuf = ripemd160Buf.slice(0, 4);
+    const fingerprintHex = bufferUtils.bytesToHex(fingerprintBuf);
+
+    const taprootChild = root.derivePath(BTC_FIRST_TAPROOT_PATH);
+    const firstTaprootXpub = taprootChild.neutered().toBase58();
+
+    const fullXfp = accountUtils.buildFullXfp({
+      xfp: fingerprintHex,
+      firstTaprootXpub,
+    });
+
+    if (!fullXfp) {
+      throw new OneKeyLocalError('fulXfp build failed');
+    }
+
+    return {
+      // xfp: fingerprintHex,
+      fullXfp,
+      firstTaprootXpub,
     };
   }
 
@@ -313,7 +398,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     for (const [fullPath, privateKey] of Object.entries(privateKeys)) {
       const address = pathToAddresses?.[fullPath]?.address;
       if (!address) {
-        throw new Error(
+        throw new OneKeyLocalError(
           'getSignersMap ERROR: address is required, is privateKeys including fullPath?',
         );
       }
@@ -344,28 +429,39 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     network,
     signer,
     input,
+    disableTweakSigner,
+    useTweakedSigner,
   }: {
     network: IBtcForkNetwork;
     signer: ISigner;
     input: PsbtInput;
+    disableTweakSigner?: boolean;
+    useTweakedSigner?: boolean;
   }): Promise<Signer> {
     const publicKey = await signer.getPubkey(true);
 
     // P2TR taproot
     if (isTaprootInput(input)) {
-      let needTweak = true;
-      // script path spend
-      if (
-        input.tapLeafScript &&
-        input.tapLeafScript?.length > 0 &&
-        !input.tapMerkleRoot
-      ) {
-        input.tapLeafScript.forEach((e) => {
-          if (e.controlBlock && e.script) {
-            needTweak = false;
-          }
-        });
+      let needTweak =
+        typeof useTweakedSigner === 'boolean' ? useTweakedSigner : true;
+
+      if (!disableTweakSigner) {
+        // script path spend
+        if (
+          input.tapLeafScript &&
+          input.tapLeafScript?.length > 0 &&
+          !input.tapMerkleRoot
+        ) {
+          input.tapLeafScript.forEach((e) => {
+            if (e.controlBlock && e.script) {
+              needTweak = false;
+            }
+          });
+        }
+      } else {
+        needTweak = false;
       }
+
       if (input.tapInternalKey) {
         const privateKey = await signer.getPrvkey();
         const tweakedSigner = tweakSigner(privateKey, publicKey, {
@@ -411,15 +507,19 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     return psbt;
   }
 
-  private appendImportedRelPathPrivateKeys({
+  private async appendImportedRelPathPrivateKeys({
     privateKeys,
     password,
     relPaths,
+    kdfBackend,
+    enablePbkdf2Cache,
   }: {
     privateKeys: ICoreApiPrivateKeysMap;
     password: string;
     relPaths?: string[];
-  }): ICoreApiPrivateKeysMap {
+    kdfBackend?: ICoreApiSignBasePayload['kdfBackend'];
+    enablePbkdf2Cache?: ICoreApiSignBasePayload['enablePbkdf2Cache'];
+  }): Promise<ICoreApiPrivateKeysMap> {
     const deriver = new BaseBip32KeyDeriver(
       Buffer.from('Bitcoin seed'),
       secp256k1,
@@ -427,20 +527,28 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
 
     // imported account return "" key as root privateKey
     const privateKey = privateKeys[''];
-    const xprv = decrypt(password, bufferUtils.toBuffer(privateKey));
-    const startKey = {
+    const xprv: Buffer = await decryptAsync({
+      password,
+      data: bufferUtils.toBuffer(privateKey),
+      kdfBackend,
+      enablePbkdf2Cache,
+    });
+    const startKey: {
+      chainCode: Buffer;
+      key: Buffer;
+    } = {
       chainCode: xprv.slice(13, 45),
       key: xprv.slice(46, 78),
     };
 
     const cache: Record<string, IBip32ExtendedKey> = {};
 
-    relPaths?.forEach((relPath) => {
+    for (const relPath of relPaths ?? []) {
       const pathComponents = relPath.split('/');
 
       let currentPath = '';
       let parent = startKey;
-      pathComponents.forEach((pathComponent) => {
+      for (const pathComponent of pathComponents) {
         currentPath =
           currentPath.length > 0
             ? `${currentPath}/${pathComponent}`
@@ -453,13 +561,18 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
           cache[currentPath] = thisPrivKey;
         }
         parent = cache[currentPath];
-      });
+      }
 
       // TODO use dbAccountAddresses save fullPath/relPath key
       privateKeys[relPath] = bufferUtils.bytesToHex(
-        encrypt(password, cache[relPath].key),
+        await encryptAsync({
+          password,
+          data: cache[relPath].key,
+          kdfBackend,
+          enablePbkdf2Cache,
+        }),
       );
-    });
+    }
     return privateKeys;
   }
 
@@ -500,11 +613,15 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       // TODO generate address from privateKey, and check if matched with utxo address
       const addressFromPrivateKey = address;
       if (addressFromPrivateKey !== address) {
-        throw new Error('addressFromPrivateKey and utxoAddress not matched');
+        throw new OneKeyLocalError(
+          'addressFromPrivateKey and utxoAddress not matched',
+        );
       }
 
       if (!privateKey) {
-        throw new Error(`privateKey not found: ${address} ${fullPath}`);
+        throw new OneKeyLocalError(
+          `privateKey not found: ${address} ${fullPath}`,
+        );
       }
 
       ret[fullPath] = privateKey;
@@ -534,7 +651,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     });
 
     if (!addressInfo.isValid) {
-      throw new Error('Invalid address');
+      throw new OneKeyLocalError('Invalid address');
     }
 
     const supportedTypes = [EAddressEncodings.P2WPKH, EAddressEncodings.P2TR];
@@ -542,7 +659,11 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       !addressInfo.encoding ||
       (addressInfo.encoding && !supportedTypes.includes(addressInfo.encoding))
     ) {
-      throw new AddressNotSupportSignMethodError();
+      throw new AddressNotSupportSignMethodError({
+        info: {
+          type: 'Native Segwit, Taproot',
+        },
+      });
     }
 
     const outputScript = BitcoinJsAddress.toOutputScript(
@@ -564,7 +685,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     const txToSpend = new BitcoinJsTransaction();
     txToSpend.version = 0;
     txToSpend.addInput(prevoutHash, prevoutIndex, sequence, scriptSig);
-    txToSpend.addOutput(outputScript, 0);
+    txToSpend.addOutput(outputScript, BigInt(0));
 
     const psbtToSign = new Psbt();
     psbtToSign.setVersion(0);
@@ -574,10 +695,13 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       sequence: 0,
       witnessUtxo: {
         script: outputScript,
-        value: 0,
+        value: BigInt(0),
       },
     });
-    psbtToSign.addOutput({ script: Buffer.from('6a', 'hex'), value: 0 });
+    psbtToSign.addOutput({
+      script: Buffer.from('6a', 'hex'),
+      value: BigInt(0),
+    });
 
     const inputsToSign = getInputsToSignFromPsbt({
       psbt: psbtToSign,
@@ -602,8 +726,8 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
 
     const len = VaruintBitCoinEncode(txToSign.ins[0].witness.length);
     const signature = Buffer.concat([
-      len,
-      ...txToSign.ins[0].witness.map((w) => encodeVarString(w)),
+      Buffer.from(len.buffer),
+      ...txToSign.ins[0].witness.map((w) => encodeVarString(Buffer.from(w))),
     ]);
 
     return signature;
@@ -624,6 +748,27 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     inputsToSign: ITxInputToSign[];
     signOnly?: boolean;
   }) {
+    const sighashNoneInput = findBtcSighashNoneInput({
+      psbt,
+      inputsToSign,
+    });
+    if (sighashNoneInput) {
+      throw new OneKeyLocalError(
+        `SIGHASH_NONE is not supported for input ${sighashNoneInput.index}`,
+      );
+    }
+    // Last line before the key is used. The signer has no account context, so
+    // only the sighash rules are checked here; the account-aware check runs
+    // where the PSBT is accepted and decoded.
+    const policyViolation = findBtcPsbtSignPolicyViolation({
+      psbt,
+      psbtNetwork: network,
+      inputsToSign,
+    });
+    if (policyViolation) {
+      throw new OneKeyLocalError(policyViolation.message);
+    }
+
     for (let i = 0, len = inputsToSign.length; i < len; i += 1) {
       const input = inputsToSign[i];
       const signer = this.pickSigner(signers, input.address);
@@ -631,17 +776,28 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
         network,
         signer,
         input: psbt.data.inputs[input.index],
+        disableTweakSigner: input.disableTweakSigner,
+        useTweakedSigner: input.useTweakedSigner,
       });
       await psbt.signInputAsync(input.index, bitcoinSigner, input.sighashTypes);
     }
 
     let rawTx = '';
-    const finalizedPsbt = Psbt.fromHex(psbt.toHex(), { network });
-    inputsToSign.forEach((v) => {
-      finalizedPsbt.finalizeInput(v.index);
-    });
-    if (!signOnly) {
-      rawTx = finalizedPsbt.extractTransaction().toHex();
+    let finalizedPsbtHex = '';
+    try {
+      const finalizedPsbt = Psbt.fromHex(psbt.toHex(), { network });
+      inputsToSign.forEach((v) => {
+        finalizedPsbt.finalizeInput(v.index);
+      });
+
+      if (!signOnly) {
+        rawTx = finalizedPsbt.extractTransaction().toHex();
+      }
+      finalizedPsbtHex = finalizedPsbt.toHex();
+    } catch (error) {
+      console.error('Failed to finalize PSBT:', error);
+      // if can't finalize, use original psbt
+      finalizedPsbtHex = psbt.toHex();
     }
 
     return {
@@ -649,27 +805,85 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       txid: '',
       rawTx,
       psbtHex: psbt.toHex(),
-      finalizedPsbtHex: finalizedPsbt.toHex(),
+      finalizedPsbtHex,
     };
   }
 
   override async getPrivateKeys(
     payload: ICoreApiSignBasePayload,
   ): Promise<ICoreApiPrivateKeysMap> {
-    const { password, relPaths } = payload;
+    const { password, relPaths, kdfBackend, enablePbkdf2Cache } = payload;
     const isImported = !!payload.credentials.imported;
     const privateKeys = await this.baseGetPrivateKeys({
       payload,
       curve: curveName,
     });
     if (isImported) {
-      this.appendImportedRelPathPrivateKeys({
+      await this.appendImportedRelPathPrivateKeys({
         privateKeys,
         password,
         relPaths,
+        kdfBackend,
+        enablePbkdf2Cache,
       });
     }
     return privateKeys;
+  }
+
+  async deriveContextHashBtc(payload: {
+    credentials: ICoreCredentialsInfo;
+    password: string;
+    appName: string;
+    canonicalNetworkName: string;
+    connectedPubkey: string;
+    context: string;
+  }): Promise<string> {
+    const {
+      credentials,
+      password,
+      appName,
+      canonicalNetworkName,
+      connectedPubkey,
+      context,
+    } = payload;
+    if (!credentials.hd) {
+      throw new OneKeyLocalError('deriveContextHash requires an HD credential');
+    }
+    if (connectedPubkey.length !== 66 || !/^[0-9a-f]+$/.test(connectedPubkey)) {
+      throw new OneKeyLocalError(
+        'connectedPubkey must be a 66-char lowercase hex compressed SEC1 pubkey',
+      );
+    }
+    const pathComponents = DERIVE_CONTEXT_HASH_BIP32_PATH.split('/');
+    const relPath = pathComponents.pop() as string;
+    const prefix = pathComponents.join('/');
+    const keys = await batchGetPrivateKeys(
+      curveName,
+      credentials.hd,
+      password,
+      prefix,
+      [relPath],
+    );
+    const encryptedKey = keys[0]?.extendedKey.key;
+    if (!encryptedKey) {
+      throw new OneKeyLocalError('BIP-32 derivation produced no private key');
+    }
+    const ikmBuf = await decryptAsync({ password, data: encryptedKey });
+    const ikm = new Uint8Array(ikmBuf);
+    const pubkeyBytes = Uint8Array.from(Buffer.from(connectedPubkey, 'hex'));
+    const contextBytes = parseHexContext(context);
+    try {
+      return deriveContextHash(
+        ikm,
+        appName,
+        canonicalNetworkName,
+        pubkeyBytes,
+        contextBytes,
+      );
+    } finally {
+      ikm.fill(0);
+      ikmBuf.fill(0);
+    }
   }
 
   override async getAddressFromPrivate(
@@ -718,6 +932,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       relPath: firstAddressRelPath,
       address,
       addresses,
+      __hwExtraInfo__: undefined,
     });
   }
 
@@ -733,12 +948,17 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       indexes,
       networkInfo: { networkChainCode },
       addressEncoding,
+      hdCredentialCacheScopeId,
+      kdfBackend,
+      enablePbkdf2Cache,
     } = query;
 
     // template:  "m/49'/0'/$$INDEX$$'/0/0"
     // { pathPrefix: "m/49'/0'", pathSuffix: "{index}'/0/0" }
     const { pathPrefix } = slicePathTemplate(template);
 
+    // 0 -> 0'
+    // 1 -> 1'
     // relPaths:  ["0'", "1'"]
     const relPaths: string[] = indexes.map(
       (index) => `${index.toString()}'`, // btc
@@ -748,12 +968,15 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     defaultLogger.account.accountCreatePerf.batchGetPublicKeysBtc();
     // pubkeyInfos.map(i=>i.path)
     //    ["m/49'/0'/0'", "m/49'/0'/1'"]
-    const pubkeyInfos = await batchGetPublicKeysAsync({
+    const pubkeyInfos = await batchGetPublicKeys({
       curveName,
       hdCredential,
       password,
       prefix: pathPrefix, // m/49'/0'
       relPaths, // 0'   1'
+      hdCredentialCacheScopeId,
+      kdfBackend,
+      enablePbkdf2Cache,
     });
     defaultLogger.account.accountCreatePerf.batchGetPublicKeysBtcDone();
 
@@ -762,7 +985,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     }
 
     if (!networkChainCode) {
-      throw new Error('networkChainCode is required');
+      throw new OneKeyLocalError('networkChainCode is required');
     }
 
     const network = getBtcForkNetwork(networkChainCode);
@@ -773,18 +996,24 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       ] as typeof network.bip32) || network.bip32;
 
     defaultLogger.account.accountCreatePerf.mnemonicFromEntropy();
-    const mnemonic = await mnemonicFromEntropyAsync({
+    const seed = await seedFromHdCredentialAsync({
       hdCredential,
       password,
+      hdCredentialCacheScopeId,
+      kdfBackend,
+      enablePbkdf2Cache,
     });
     defaultLogger.account.accountCreatePerf.mnemonicFromEntropyDone();
 
-    defaultLogger.account.accountCreatePerf.mnemonicToSeed();
-    const seed = await mnemonicToSeedAsync({ mnemonic });
-    defaultLogger.account.accountCreatePerf.mnemonicToSeedDone();
-
     defaultLogger.account.accountCreatePerf.seedToRootBip32();
     const root = getBitcoinBip32().fromSeed(seed);
+    const rootFingerprintHex = bufferUtils.bytesToHex(
+      crypto
+        .createHash('ripemd160')
+        .update(crypto.createHash('sha256').update(root.publicKey).digest())
+        .digest()
+        .slice(0, 4),
+    );
     defaultLogger.account.accountCreatePerf.seedToRootBip32Done();
 
     const xpubBuffers = [
@@ -823,6 +1052,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
         const relativePaths = [firstAddressRelPath];
 
         defaultLogger.account.accountCreatePerf.xpubToAddress();
+        // eslint-disable-next-line prefer-const
         let { addresses: addressesMap, xpubSegwit } =
           await this.getAddressFromXpub({
             network,
@@ -844,6 +1074,10 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
             hdCredential,
             password,
             path,
+            hdCredentialCacheScopeId,
+            kdfBackend,
+            enablePbkdf2Cache,
+            rootFingerprintHex,
           },
         });
         defaultLogger.account.accountCreatePerf.xpubToSegwitDone();
@@ -856,6 +1090,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
           xpub,
           xpubSegwit,
           addresses: { [firstAddressRelPath]: address },
+          __hwExtraInfo__: undefined,
         };
 
         return addressItem;
@@ -879,7 +1114,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     const { psbtHex, inputsToSign } = encodedTx;
 
     if (!relPaths?.length) {
-      throw new Error('BTC sign transaction need relPaths');
+      throw new OneKeyLocalError('BTC sign transaction need relPaths');
     }
 
     const network = getBtcForkNetwork(networkChainCode);
@@ -905,35 +1140,45 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       let pubkeyStr5;
       try {
         const r1 = paymentsFn.p2tr({ output: b2, network });
-        pubkeyStr1 = r1?.pubkey?.toString('hex');
+        pubkeyStr1 = r1?.pubkey
+          ? Buffer.from(r1.pubkey).toString('hex')
+          : undefined;
       } catch (error) {
         // Handle the error here
       }
 
       try {
         const r2 = payments.p2pkh({ output: b2, network });
-        pubkeyStr2 = r2?.pubkey?.toString('hex');
+        pubkeyStr2 = r2?.pubkey
+          ? Buffer.from(r2.pubkey).toString('hex')
+          : undefined;
       } catch (error) {
         // Handle the error here
       }
 
       try {
         const r3 = payments.p2sh({ output: b2, network });
-        pubkeyStr3 = r3?.pubkey?.toString('hex');
+        pubkeyStr3 = r3?.pubkey
+          ? Buffer.from(r3.pubkey).toString('hex')
+          : undefined;
       } catch (error) {
         // Handle the error here
       }
 
       try {
         const r4 = payments.p2wpkh({ output: b2, network });
-        pubkeyStr4 = r4?.pubkey?.toString('hex');
+        pubkeyStr4 = r4?.pubkey
+          ? Buffer.from(r4.pubkey).toString('hex')
+          : undefined;
       } catch (error) {
         // Handle the error here
       }
 
       try {
         const r5 = payments.p2wsh({ output: b2, network });
-        pubkeyStr5 = r5?.pubkey?.toString('hex');
+        pubkeyStr5 = r5?.pubkey
+          ? Buffer.from(r5.pubkey).toString('hex')
+          : undefined;
       } catch (error) {
         // Handle the error here
       }
@@ -954,11 +1199,6 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
       signers,
       payload,
     });
-
-    if (process.env.NODE_ENV !== 'production') {
-      const buildPsbtHex = psbt.toHex();
-      console.log('BTC buildPsbtHex:', buildPsbtHex);
-    }
 
     // eslint-disable-next-line no-plusplus
     for (let i = 0; i < encodedTx.inputs.length; ++i) {
@@ -1008,7 +1248,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
   ) {
     const signer = signers[address];
     if (!signer) {
-      throw new Error(`BTC signer not found: ${address}`);
+      throw new OneKeyLocalError(`BTC signer not found: ${address}`);
     }
     return signer;
   }
@@ -1021,7 +1261,7 @@ export default class CoreChainSoftwareBtc extends CoreChainApiBase {
     } = payload;
 
     if (!relPaths?.length) {
-      throw new Error('BTC sign message need relPaths');
+      throw new OneKeyLocalError('BTC sign message need relPaths');
     }
 
     const unsignedMsg = payload.unsignedMsg as IUnsignedMessageBtc;

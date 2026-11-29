@@ -1,24 +1,48 @@
 import BigNumber from 'bignumber.js';
 
 import { DUST_AMOUNT } from '@onekeyhq/core/src/chains/kaspa/sdkKaspa';
-import { ECoreApiExportedSecretKeyType } from '@onekeyhq/core/src/types';
+import {
+  EAddressEncodings,
+  ECoreApiExportedSecretKeyType,
+} from '@onekeyhq/core/src/types';
 import {
   COINTYPE_KASPA,
   IMPL_KASPA,
   INDEX_PLACEHOLDER,
 } from '@onekeyhq/shared/src/engine/engineConsts';
-import { ETranslations } from '@onekeyhq/shared/src/locale';
 
 import { EDBAccountType } from '../../../dbs/local/consts';
 
-import type { IAccountDeriveInfoMapBase, IVaultSettings } from '../../types';
+import type {
+  IAccountDeriveInfo,
+  IAccountDeriveInfoMapBase,
+  IVaultSettings,
+} from '../../types';
 
-const accountDeriveInfo: IAccountDeriveInfoMapBase = {
+export type IAccountDeriveInfoMapKaspa = IAccountDeriveInfoMapBase & {
+  default: IAccountDeriveInfo;
+  kaspaOfficial: IAccountDeriveInfo;
+};
+export type IAccountDeriveTypesKaspa = keyof IAccountDeriveInfoMapKaspa;
+
+const accountDeriveInfo: IAccountDeriveInfoMapKaspa = {
   default: {
     namePrefix: 'KASPA',
-    labelKey: ETranslations.bip44__standard,
+    label: 'OneKey Extended',
     template: `m/44'/${COINTYPE_KASPA}'/0'/0/${INDEX_PLACEHOLDER}`,
     coinType: COINTYPE_KASPA,
+    desc: 'OneKey Extended address',
+    useAddressEncodingDerive: true,
+  },
+  kaspaOfficial: {
+    namePrefix: 'KASPA Official',
+    label: 'Kaspa Official',
+    template: `m/44'/${COINTYPE_KASPA}'/0'/0/${INDEX_PLACEHOLDER}`,
+    coinType: COINTYPE_KASPA,
+    addressEncoding: EAddressEncodings.KASPA_ORG,
+    idSuffix: EAddressEncodings.KASPA_ORG,
+    desc: 'Kaspa Official address',
+    useAddressEncodingDerive: true,
   },
 };
 
@@ -37,16 +61,18 @@ const settings: IVaultSettings = {
     // ECoreApiExportedSecretKeyType.publicKey,
   ],
 
-  defaultFeePresetIndex: 0,
+  defaultFeePresetIndex: 1,
 
   isUtxo: false,
-  isSingleToken: true,
+  isSingleToken: false,
   NFTEnabled: false,
   nonceRequired: false,
   feeUTXORequired: false,
   editFeeEnabled: true,
   replaceTxEnabled: false,
   estimatedFeePollingInterval: 300,
+
+  customRpcEnabled: true,
 
   accountDeriveInfo,
   networkInfo: {
@@ -56,8 +82,10 @@ const settings: IVaultSettings = {
     },
   },
 
-  minTransferAmount: new BigNumber(DUST_AMOUNT).shiftedBy(-8).toString(),
-  isNativeTokenContractAddressEmpty: true,
+  nativeMinTransferAmount: new BigNumber(DUST_AMOUNT).shiftedBy(-8).toFixed(),
+  isNativeTokenContractAddressEmpty: false,
+
+  afterSendTxActionEnabled: true,
 };
 
 export default Object.freeze(settings);

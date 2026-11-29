@@ -8,7 +8,6 @@ import {
   Toast,
   XStack,
   YStack,
-  useTheme,
   useThemeName,
 } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
@@ -33,9 +32,8 @@ const PasswordDemoGallery = () => {
   };
   return (
     <Layout
-      description=""
-      suggestions={['']}
-      boundaryConditions={['']}
+      getFilePath={() => __CURRENT_FILE_PATH__}
+      componentName="Password"
       elements={[
         {
           title: 'Native',
@@ -114,7 +112,7 @@ const PasswordDemoGallery = () => {
                   try {
                     const res = await verifiedPasswordWebAuth();
                     Toast.success({ title: res ? '解锁成功' : '请输入密码' });
-                  } catch (e) {
+                  } catch (_e) {
                     Toast.error({ title: '请输入密码' });
                   }
                 }}

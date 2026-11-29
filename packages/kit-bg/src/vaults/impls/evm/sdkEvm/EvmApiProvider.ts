@@ -5,13 +5,18 @@ import { defaultAbiCoder } from 'ethers/lib/utils';
 import { ethers } from 'ethersV6';
 import { isNil, keyBy, orderBy, pick, uniq } from 'lodash';
 
-import { validateEvmAddress } from '@onekeyhq/core/src/chains/evm/sdkEvm';
+import {
+  getEvmAccessListForChain,
+  validateEvmAddress,
+} from '@onekeyhq/core/src/chains/evm/sdkEvm';
 import type { IEncodedTxEvm } from '@onekeyhq/core/src/chains/evm/types';
 import type { IEncodedTx } from '@onekeyhq/core/src/types';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import type {
   IJsonRpcBatchParams,
   IJsonRpcParams,
 } from '@onekeyhq/shared/src/request/JsonRPCRequest';
+import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 import type {
   IFetchServerAccountDetailsParams,
@@ -52,7 +57,7 @@ import {
 import type { BigNumber } from 'bignumber.js';
 
 export enum EVMMethodIds {
-  // eslint-disable-next-line spellcheck/spell-checker
+  // oxlint-disable-next-line @cspell/spellchecker
   Allowance = '0xdd62ed3e', // keccak256(Buffer.from('Allowance(address,address)')).toString('hex') => 0xdd62ed3e7e1f3d1f3f6
   balanceOf = '0x70a08231', // keccak256(Buffer.from('balanceOf(address)')).toString('hex') => 0x70a082310
   resolver = '0x0178b8bf', // keccak256(Buffer.from('resolver(byte32)')).toString('hex') => 0x70a082310
@@ -141,7 +146,7 @@ class EvmApiProvider extends BaseApiProvider {
       params.address,
     );
     if (!isValid) {
-      throw new Error('Invalid address');
+      throw new OneKeyLocalError('Invalid address');
     }
     return normalizedAddress;
   }
@@ -208,7 +213,7 @@ class EvmApiProvider extends BaseApiProvider {
       const price = token.price;
       const price24h = token.price24h;
       if (!info?.decimals) {
-        throw new Error('decimals is undefined');
+        throw new OneKeyLocalError('decimals is undefined');
       }
       const balanceParsed = balance.shiftedBy(-info.decimals);
 
@@ -216,9 +221,9 @@ class EvmApiProvider extends BaseApiProvider {
 
       return {
         info,
-        balance: balance.toString(),
-        balanceParsed: balanceParsed.toString(),
-        fiatValue: safeNumberString(fiatValue.toString()),
+        balance: balance.toFixed(),
+        balanceParsed: balanceParsed.toFixed(),
+        fiatValue: safeNumberString(fiatValue.toFixed()),
         price,
         price24h,
       };
@@ -326,7 +331,7 @@ class EvmApiProvider extends BaseApiProvider {
       ]);
 
     if (!gasFeeInfo.baseFee) {
-      throw new Error('baseFee is undefined');
+      throw new OneKeyLocalError('baseFee is undefined');
     }
 
     const res = {
@@ -340,7 +345,7 @@ class EvmApiProvider extends BaseApiProvider {
       feeDecimals: network.feeMeta?.decimals,
       baseFee: new B(gasFeeInfo.baseFee)
         .shiftedBy(-network.feeMeta.decimals)
-        .toString(),
+        .toFixed(),
       isEIP1559: gasPriceInfo.isEIP1559,
       gas: gasPriceInfo.gas,
       gasEIP1559: gasPriceInfo.gasEIP1559,
@@ -387,8 +392,19 @@ class EvmApiProvider extends BaseApiProvider {
       networkId: params.networkId,
     });
     if (network.feeMeta.isEIP1559FeeEnabled) {
-      return this.getGasPriceEIP1559({ network });
+      const gasPriceEIP1559 = await this.getGasPriceEIP1559({ network });
+      if (gasPriceEIP1559.gasEIP1559?.length) {
+        return gasPriceEIP1559;
+      }
     }
+
+    return this.getGasPriceLegacy({ network });
+  }
+
+  protected async getGasPriceLegacy(params: {
+    network: IServerNetwork;
+  }): Promise<IServerGasPriceResponse> {
+    const { network } = params;
     const [gasPrice] = await this.client.batchCall<[string, string, any]>([
       ['eth_gasPrice', []],
     ]);
@@ -396,8 +412,9 @@ class EvmApiProvider extends BaseApiProvider {
     const gas = this.defaultFeeRates.map((rate) => ({
       gasPrice: new B(gasPrice)
         .multipliedBy(rate)
+        .decimalPlaces(0)
         .shiftedBy(-network.feeMeta.decimals)
-        .toString(),
+        .toFixed(),
     }));
 
     return {
@@ -413,15 +430,28 @@ class EvmApiProvider extends BaseApiProvider {
     let maxPriorityFeePerGas: string;
     let baseFeePerGas: BigNumber;
     try {
-      const [maxPriorityFeePerGasResult, hexBlock] =
-        await this.client.batchCall<[string, any]>([
-          ['eth_maxPriorityFeePerGas', []],
-          ['eth_getBlockByNumber', ['latest', false]],
-        ]);
+      const hexBlock = await this.client.call<any>('eth_getBlockByNumber', [
+        'latest',
+        false,
+      ]);
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
       baseFeePerGas = new B(hexBlock.baseFeePerGas);
       isEIP1559 = !(baseFeePerGas.isNaN() || baseFeePerGas.isEqualTo(0)); // 0 also means not 1559
-      maxPriorityFeePerGas = maxPriorityFeePerGasResult;
+      if (isEIP1559) {
+        try {
+          maxPriorityFeePerGas = await this.client.call<string>(
+            'eth_maxPriorityFeePerGas',
+            [],
+          );
+        } catch (_error) {
+          // if native method is not available, use fallback estimate method
+          maxPriorityFeePerGas =
+            await this.fallbackEstimateMaxPriorityFeePerGas();
+          console.log(
+            `[ProviderEVMFork.getGasPriceEIP1559] fallbackEstimateMaxPriorityFeePerGas: ${maxPriorityFeePerGas}`,
+          );
+        }
+      }
     } catch (error) {
       console.error(
         `[ProviderEVMFork.getGasPriceEIP1559] get maxPriorityFeePerGas error: ${
@@ -445,13 +475,15 @@ class EvmApiProvider extends BaseApiProvider {
         return {
           baseFeePerGas: baseFeePerGas
             .shiftedBy(-params.network.feeMeta.decimals)
-            .toString(),
+            .toFixed(),
           maxFeePerGas: maxFeePerGasEach
+            .decimalPlaces(0)
             .shiftedBy(-params.network.feeMeta.decimals)
-            .toString(),
+            .toFixed(),
           maxPriorityFeePerGas: maxPriorityFeePerGasEach
+            .decimalPlaces(0)
             .shiftedBy(-params.network.feeMeta.decimals)
-            .toString(),
+            .toFixed(),
         };
       });
     }
@@ -460,6 +492,52 @@ class EvmApiProvider extends BaseApiProvider {
       isEIP1559,
       gasEIP1559,
     };
+  }
+
+  protected async fallbackEstimateMaxPriorityFeePerGas(): Promise<string> {
+    const BLOCK_COUNT = 3;
+    const PRIORITY_FEE_RATIO = 0.25; // use 25% of base fee as priority fee
+
+    try {
+      // get latest block
+      const latestBlock = await this.client.call<any>('eth_getBlockByNumber', [
+        'latest',
+        false,
+      ]);
+      const latestNumber = parseInt(latestBlock.number, 16);
+
+      // get recent blocks
+      const blockPromises = Array.from({ length: BLOCK_COUNT }, (_, i) => {
+        const blockNumber = `0x${(latestNumber - i).toString(16)}`;
+        return this.client.call<any>('eth_getBlockByNumber', [
+          blockNumber,
+          false,
+        ]);
+      });
+
+      const blocks = await Promise.all(blockPromises);
+
+      // calculate max base fee
+      const baseFees = blocks
+        .map((block) => new B(block.baseFeePerGas))
+        .filter((fee) => !fee.isNaN());
+
+      if (baseFees.length === 0) {
+        throw new OneKeyLocalError('No valid base fees found in recent blocks');
+      }
+
+      const maxBaseFee = B.max(...baseFees);
+
+      // calculate suggested priority fee
+      return maxBaseFee.multipliedBy(PRIORITY_FEE_RATIO).toFixed(0);
+    } catch (error) {
+      console.error(
+        `[ProviderEVMFork.estimateMaxPriorityFeePerGas] error: ${
+          (error as Error).message
+        }`,
+      );
+      throw error;
+    }
   }
 
   override async getGasFee(
@@ -485,6 +563,14 @@ class EvmApiProvider extends BaseApiProvider {
       // type: encodedTx.type,
       to: encodedTx.to,
       data: encodedTx.data,
+      // The L1 data fee is charged on the serialized bytes, which include
+      // the access list.
+      accessList: getEvmAccessListForChain({
+        accessList: encodedTx.accessList,
+        chainId: networkUtils.getNetworkChainId({
+          networkId: params.networkId,
+        }),
+      }),
       value: encodedTx.value,
       gasLimit: encodedTx.gasLimit,
       nonce: Number(encodedTx.nonce ?? 1), // all >0 have the same effect
@@ -510,15 +596,25 @@ class EvmApiProvider extends BaseApiProvider {
   override async getGasLimit(
     params: IServerGasLimitParams,
   ): Promise<IServerGasLimitResponse> {
+    const encodedTx = params.encodedTx as IEncodedTxEvm;
+    const accessList = getEvmAccessListForChain({
+      accessList: encodedTx?.accessList,
+      chainId: networkUtils.getNetworkChainId({ networkId: params.networkId }),
+    });
     const estimateGasLimitRes = await this.client.call<string>(
       'eth_estimateGas',
-      [pick(params.encodedTx, 'from', 'to', 'value', 'data')],
+      [
+        {
+          ...pick(encodedTx, 'from', 'to', 'value', 'data'),
+          ...(accessList ? { accessList } : {}),
+        },
+      ],
     );
 
     const estimateGasLimit = Number(estimateGasLimitRes);
 
     const gasLimit =
-      (params.encodedTx as IEncodedTxEvm)?.data === EMPTY_DATA
+      encodedTx?.data === EMPTY_DATA
         ? estimateGasLimit
         : estimateGasLimit * GAS_LIMIT_RATE;
 
@@ -543,7 +639,7 @@ class EvmApiProvider extends BaseApiProvider {
     const receipt = res[1];
 
     if (!tx || !receipt) {
-      throw new Error(
+      throw new OneKeyLocalError(
         `[ProviderEVMFork.getHistoryDetail] Can not find transaction by hash: ${txid}`,
       );
     }
@@ -551,7 +647,7 @@ class EvmApiProvider extends BaseApiProvider {
     const nativeToken = await this.getNativeToken();
 
     if (!nativeToken.info?.decimals) {
-      throw new Error('decimals is undefined');
+      throw new OneKeyLocalError('decimals is undefined');
     }
 
     const gasFee = new B(receipt?.effectiveGasPrice ?? 0)
@@ -565,7 +661,7 @@ class EvmApiProvider extends BaseApiProvider {
         label: 'Transfer',
         from: tx?.from,
         to: tx?.to,
-        amount: value.toString(),
+        amount: value.toFixed(),
         token: this.nativeTokenAddress,
       } as IOnChainHistoryTxTransfer,
     ];
@@ -608,13 +704,12 @@ class EvmApiProvider extends BaseApiProvider {
         block: safeNumber(receipt?.blockNumber),
         // @ts-expect-error
         timestamp: undefined,
-        gasFee: gasFee.toString(),
+        gasFee: gasFee.toFixed(),
         gasFeeFiatValue: safeNumberString(
           gasFee.multipliedBy(nativeToken.price),
         ),
-        // @ts-expect-error
         nonce: safeNumber(tx?.nonce),
-        value: value.toString(),
+        value: value.toFixed(),
       },
     };
   }

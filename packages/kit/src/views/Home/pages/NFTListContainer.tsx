@@ -1,10 +1,17 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { isEmpty, uniqBy } from 'lodash';
 
-import { useTabIsRefreshingFocused } from '@onekeyhq/components';
-import type { ITabPageProps } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import type { IDBAccount } from '@onekeyhq/kit-bg/src/dbs/local/types';
+import type { IAllNetworkAccountInfo } from '@onekeyhq/kit-bg/src/services/ServiceAllNetwork/ServiceAllNetwork';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
 import {
   POLLING_DEBOUNCE_INTERVAL,
@@ -22,33 +29,75 @@ import type {
 
 import { useAllNetworkRequests } from '../../../hooks/useAllNetwork';
 import { usePromiseResult } from '../../../hooks/usePromiseResult';
+import { useAccountOverviewActions } from '../../../states/jotai/contexts/accountOverview';
 import { useActiveAccount } from '../../../states/jotai/contexts/accountSelector';
 import {
   useNFTListActions,
   withNFTListProvider,
 } from '../../../states/jotai/contexts/nftList';
 import { NFTListView } from '../components/NFTListView';
+import { onHomePageRefresh } from '../components/PullToRefresh';
+import { useTabIsRefreshingFocused } from '../hooks/useHomeTab';
 
 const networkIdsMap = getNetworkIdsMap();
 
-function NFTListContainer(props: ITabPageProps) {
+function NFTListContainer() {
   const { isFocused, isHeaderRefreshing, setIsHeaderRefreshing } =
     useTabIsRefreshingFocused();
+  const { updateAllNetworksState } = useAccountOverviewActions().current;
   const { updateSearchKey } = useNFTListActions().current;
   const [nftListState, setNftListState] = useState({
     initialized: false,
     isRefreshing: false,
   });
   const [nftList, setNftList] = useState<IAccountNFT[]>([]);
+
   const {
     activeAccount: { account, network, wallet },
   } = useActiveAccount({ num: 0 });
+
+  // When this list survives an account switch, drop the
+  // previous owner's rows in the same commit the owner changes (layout effect,
+  // before paint) and let every async writer bail when its captured owner is
+  // no longer current, otherwise a slow read/fetch for the old owner would
+  // land on the new one.
+  const ownerKey = `${account?.id ?? ''}|${network?.id ?? ''}|${
+    wallet?.id ?? ''
+  }`;
+  const ownerKeyRef = useRef(ownerKey);
+  ownerKeyRef.current = ownerKey;
+  const prevOwnerKeyRef = useRef(ownerKey);
+  useLayoutEffect(() => {
+    if (prevOwnerKeyRef.current === ownerKey) {
+      return;
+    }
+    prevOwnerKeyRef.current = ownerKey;
+    setNftList([]);
+    setNftListState({
+      initialized: false,
+      isRefreshing: true,
+    });
+  }, [ownerKey]);
+  // The All Networks callbacks below only know the account and network of the
+  // run they belong to. After a switch the previous owner's fan-out keeps
+  // running (the new owner's run queues behind it), so they check the live
+  // owner before writing.
+  const activeOwnerRef = useRef<{ accountId?: string; networkId?: string }>({});
+  activeOwnerRef.current = { accountId: account?.id, networkId: network?.id };
+  const isActiveOwner = useCallback(
+    (accountId?: string, networkId?: string) =>
+      activeOwnerRef.current.accountId === accountId &&
+      activeOwnerRef.current.networkId === networkId,
+    [],
+  );
 
   const { run } = usePromiseResult(
     async () => {
       if (!account || !network) return;
 
       if (network.isAllNetworks) return;
+
+      const capturedOwnerKey = ownerKeyRef.current;
 
       appEventBus.emit(EAppEventBusNames.TabListStateUpdate, {
         isRefreshing: true,
@@ -63,6 +112,10 @@ function NFTListContainer(props: ITabPageProps) {
         networkId: network.id,
         saveToLocal: true,
       });
+
+      if (ownerKeyRef.current !== capturedOwnerKey) {
+        return r.data;
+      }
 
       setNftListState({
         initialized: true,
@@ -95,12 +148,17 @@ function NFTListContainer(props: ITabPageProps) {
       accountId,
       networkId,
       allNetworkDataInit,
+      dbAccount,
+      isRunCurrent,
     }: {
       accountId: string;
       networkId: string;
       allNetworkDataInit?: boolean;
+      dbAccount?: IDBAccount;
+      isRunCurrent?: () => boolean;
     }) => {
       const r = await backgroundApiProxy.serviceNFT.fetchAccountNFTs({
+        dbAccount,
         accountId,
         networkId,
         isAllNetworks: true,
@@ -109,6 +167,19 @@ function NFTListContainer(props: ITabPageProps) {
         allNetworksNetworkId: network?.id,
         saveToLocal: true,
       });
+      // A fan-out superseded by an enabled-network change writes nothing; the
+      // run that replaced it reads the manual-refresh flag for its own requests.
+      if (isRunCurrent?.() === false) {
+        return r;
+      }
+      // Neither does the previous owner's fan-out after a switch: its
+      // `isSameAllNetworksAccountData` compares against the owner the request
+      // started for, so it still passes. Its manual refresh is spent, though:
+      // the next owner's queued run must not inherit a forced fetch.
+      if (!isActiveOwner(account?.id, network?.id)) {
+        isAllNetworkManualRefresh.current = false;
+        return r;
+      }
       if (
         !allNetworkDataInit &&
         r.networkId === networkIdsMap.onekeyall &&
@@ -129,11 +200,17 @@ function NFTListContainer(props: ITabPageProps) {
       isAllNetworkManualRefresh.current = false;
       return r;
     },
-    [account?.id, network?.id],
+    [account?.id, isActiveOwner, network?.id],
   );
 
   const handleAllNetworkRequestsFinished = useCallback(
-    ({ accountId, networkId }: { accountId?: string; networkId?: string }) => {
+    async ({
+      accountId,
+      networkId,
+    }: {
+      accountId?: string;
+      networkId?: string;
+    }) => {
       appEventBus.emit(EAppEventBusNames.TabListStateUpdate, {
         isRefreshing: false,
         type: EHomeTab.NFT,
@@ -145,7 +222,13 @@ function NFTListContainer(props: ITabPageProps) {
   );
 
   const handleAllNetworkRequestsStarted = useCallback(
-    ({ accountId, networkId }: { accountId?: string; networkId?: string }) => {
+    async ({
+      accountId,
+      networkId,
+    }: {
+      accountId?: string;
+      networkId?: string;
+    }) => {
       appEventBus.emit(EAppEventBusNames.TabListStateUpdate, {
         isRefreshing: true,
         type: EHomeTab.NFT,
@@ -160,14 +243,17 @@ function NFTListContainer(props: ITabPageProps) {
 
   const handleAllNetworkCacheRequests = useCallback(
     async ({
+      dbAccount,
       accountId,
       networkId,
     }: {
+      dbAccount?: IDBAccount;
       accountId: string;
       networkId: string;
     }) => {
       const localNFTs = await backgroundApiProxy.serviceNFT.getAccountLocalNFTs(
         {
+          dbAccount,
           accountId,
           networkId,
         },
@@ -181,7 +267,18 @@ function NFTListContainer(props: ITabPageProps) {
   );
 
   const handleAllNetworkCacheData = useCallback(
-    ({ data }: { data: IAccountNFT[] }) => {
+    async ({
+      data,
+      accountId,
+      networkId,
+    }: {
+      data: IAccountNFT[];
+      accountId: string;
+      networkId: string;
+    }) => {
+      if (!isActiveOwner(accountId, networkId)) {
+        return;
+      }
       const allNFTs = data.flat();
       if (!isEmpty(allNFTs)) {
         setNftList(allNFTs);
@@ -191,20 +288,32 @@ function NFTListContainer(props: ITabPageProps) {
         });
       }
     },
-    [],
+    [isActiveOwner],
   );
+
+  const handleAllNetworkAccountsData = useCallback(
+    ({ allAccounts }: { allAccounts: IAllNetworkAccountInfo[] }) => {
+      updateAllNetworksState({
+        visibleCount: uniqBy(allAccounts, 'networkId').length,
+      });
+    },
+    [updateAllNetworksState],
+  );
+
   const {
     run: runAllNetworkRequests,
     result: allNetworksResult,
     isEmptyAccount,
   } = useAllNetworkRequests<IFetchAccountNFTsResp>({
-    account,
-    network,
-    wallet,
+    accountId: account?.id,
+    networkId: network?.id,
+    walletId: wallet?.id,
+    isAllNetworks: network?.isAllNetworks,
     allNetworkRequests: handleAllNetworkRequests,
     allNetworkCacheRequests: handleAllNetworkCacheRequests,
     allNetworkCacheData: handleAllNetworkCacheData,
     clearAllNetworkData: handleClearAllNetworkData,
+    allNetworkAccountsData: handleAllNetworkAccountsData,
     isNFTRequests: true,
     onStarted: handleAllNetworkRequestsStarted,
     onFinished: handleAllNetworkRequestsFinished,
@@ -232,12 +341,27 @@ function NFTListContainer(props: ITabPageProps) {
 
   useEffect(() => {
     const initNFTsState = async (accountId: string, networkId: string) => {
+      updateSearchKey('');
+      void backgroundApiProxy.serviceNFT.updateCurrentAccount({
+        networkId,
+        accountId,
+      });
+
+      if (network?.isAllNetworks) {
+        return;
+      }
+
+      const capturedOwnerKey = ownerKeyRef.current;
       const localNFTs = await backgroundApiProxy.serviceNFT.getAccountLocalNFTs(
         {
           accountId,
           networkId,
         },
       );
+      // A faster owner switch took over during the read.
+      if (ownerKeyRef.current !== capturedOwnerKey) {
+        return;
+      }
 
       if (!isEmpty(localNFTs)) {
         setNftList(localNFTs);
@@ -251,17 +375,17 @@ function NFTListContainer(props: ITabPageProps) {
           isRefreshing: true,
         });
       }
-
-      updateSearchKey('');
-      void backgroundApiProxy.serviceNFT.updateCurrentAccount({
-        networkId,
-        accountId,
-      });
     };
     if (account?.id && network?.id && wallet?.id) {
       void initNFTsState(account.id, network.id);
     }
-  }, [account?.id, network?.id, updateSearchKey, wallet?.id]);
+  }, [
+    account?.id,
+    network?.id,
+    network?.isAllNetworks,
+    updateSearchKey,
+    wallet?.id,
+  ]);
 
   useEffect(() => {
     if (isHeaderRefreshing) {
@@ -294,14 +418,16 @@ function NFTListContainer(props: ITabPageProps) {
       }
     };
     appEventBus.on(EAppEventBusNames.AccountDataUpdate, fn);
+    appEventBus.on(EAppEventBusNames.NetworkDeriveTypeChanged, fn);
     return () => {
       appEventBus.off(EAppEventBusNames.AccountDataUpdate, fn);
+      appEventBus.off(EAppEventBusNames.NetworkDeriveTypeChanged, fn);
     };
   }, [handleRefreshAllNetworkData, isFocused, network?.isAllNetworks, run]);
 
   return (
     <NFTListView
-      inTabList
+      onRefresh={onHomePageRefresh}
       data={nftList ?? []}
       isLoading={nftListState.isRefreshing}
       initialized={nftListState.initialized}
@@ -313,5 +439,6 @@ function NFTListContainer(props: ITabPageProps) {
 const NFTListContainerWithProvider = memo(
   withNFTListProvider(NFTListContainer),
 );
+NFTListContainerWithProvider.displayName = 'NFTListContainerWithProvider';
 
 export { NFTListContainerWithProvider };

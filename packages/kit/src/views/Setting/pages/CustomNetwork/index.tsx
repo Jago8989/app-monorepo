@@ -1,6 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { useRoute } from '@react-navigation/core';
+import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
 
 import {
@@ -11,8 +12,8 @@ import {
   Input,
   Page,
   Toast,
-  useForm,
 } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import useDappApproveAction from '@onekeyhq/kit/src/hooks/useDappApproveAction';
@@ -22,21 +23,41 @@ import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import type {
   EChainSelectorPages,
+  EModalSettingRoutes,
   IChainSelectorParamList,
+  IModalSettingParamList,
 } from '@onekeyhq/shared/src/routes';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import uriUtils from '@onekeyhq/shared/src/utils/uriUtils';
 
 import { useDappCloseHandler } from '../../../DAppConnection/pages/DappOpenModalPage';
+import { SETTINGS_PAGE_CONTENT_PADDING_X } from '../Tab/settingsSurface';
 
 import type { RouteProp } from '@react-navigation/core';
+
+const parseChainId = (chainId: string | number): string => {
+  if (typeof chainId === 'number') {
+    return chainId.toString();
+  }
+  if (typeof chainId === 'string') {
+    if (chainId.startsWith('0x')) {
+      return parseInt(chainId, 16).toString();
+    }
+    return chainId;
+  }
+  return '';
+};
 
 function AddCustomNetwork() {
   const intl = useIntl();
   const navigation = useAppNavigation();
   const route =
     useRoute<
-      RouteProp<IChainSelectorParamList, EChainSelectorPages.AddCustomNetwork>
+      RouteProp<
+        IChainSelectorParamList & IModalSettingParamList,
+        | EChainSelectorPages.AddCustomNetwork
+        | EModalSettingRoutes.SettingCustomNetwork
+      >
     >();
   const {
     state,
@@ -50,6 +71,8 @@ function AddCustomNetwork() {
     blockExplorerUrl: routeBlockExplorerUrl,
   } = route.params ?? {};
 
+  const isEditMode = state === 'edit' || !!routeNetworkId;
+
   const { $sourceInfo, networkInfo } = useDappQuery<{
     networkInfo: IAddEthereumChainParameter;
   }>();
@@ -57,10 +80,21 @@ function AddCustomNetwork() {
     id: $sourceInfo?.id ?? '',
     closeWindowAfterResolved: true,
   });
+
+  const getInitialChainId = () => {
+    if (routeChainId) {
+      return String(routeChainId);
+    }
+    if (networkInfo?.chainId) {
+      return parseChainId(networkInfo.chainId);
+    }
+    return '';
+  };
+
   const form = useForm<{
     networkName: string;
     rpcUrl: string;
-    chainId: number;
+    chainId: string;
     symbol: string;
     blockExplorerUrl: string;
   }>({
@@ -68,9 +102,7 @@ function AddCustomNetwork() {
     defaultValues: {
       networkName: routeNetworkName ?? networkInfo?.chainName ?? '',
       rpcUrl: routeRpcUrl ?? networkInfo?.rpcUrls?.[0] ?? '',
-      chainId:
-        routeChainId ??
-        (networkInfo?.chainId ? Number(networkInfo?.chainId) : undefined),
+      chainId: getInitialChainId(),
       symbol: routeSymbol ?? networkInfo?.nativeCurrency?.symbol ?? '',
       blockExplorerUrl:
         routeBlockExplorerUrl ?? networkInfo?.blockExplorerUrls?.[0] ?? '',
@@ -87,11 +119,10 @@ function AddCustomNetwork() {
             rpcUrl,
           });
         if (chainId) {
-          form.setValue('chainId', chainId);
+          form.setValue('chainId', parseChainId(chainId));
         }
         return chainId;
       } catch (error) {
-        // @ts-expect-error
         form.setValue('chainId', '');
         throw error;
       } finally {
@@ -101,19 +132,62 @@ function AddCustomNetwork() {
     [form],
   );
 
+  const [symbolDescription, setSymbolDescription] = useState('');
+  const observedChainId = form.watch('chainId');
+  useEffect(() => {
+    async function searchChainDataFromServer() {
+      const chainId = new BigNumber(observedChainId);
+      if (!chainId.isInteger()) {
+        return;
+      }
+      const chainInfo =
+        await backgroundApiProxy.serviceCustomRpc.searchCustomNetworkByChainList(
+          {
+            chainId: chainId.toFixed(),
+          },
+        );
+      if (!chainInfo) {
+        return;
+      }
+      const currentSymbol = form.getValues('symbol');
+      if (
+        chainInfo.nativeCurrency?.symbol &&
+        chainInfo.nativeCurrency.symbol !== currentSymbol
+      ) {
+        setSymbolDescription(
+          intl.formatMessage(
+            {
+              id: ETranslations.form_symbol_recommend_text,
+            },
+            {
+              chainID: chainId.toFixed(),
+              symbol: chainInfo.nativeCurrency?.symbol,
+            },
+          ),
+        );
+        console.log(
+          'chainInfo.nativeCurrency?.symbol: ',
+          chainInfo.nativeCurrency?.symbol,
+          currentSymbol,
+        );
+      }
+    }
+    void searchChainDataFromServer();
+  }, [observedChainId, form, intl]);
+
   const [isLoading, setIsLoading] = useState(false);
   const onSubmit = useCallback(async () => {
     try {
-      setIsLoading(true);
       const isValid = await form.trigger();
       if (!isValid) {
         return;
       }
+      setIsLoading(true);
 
       const { networkName, rpcUrl, chainId, symbol, blockExplorerUrl } =
         form.getValues();
 
-      let finalChainId = chainId;
+      let finalChainId = parseInt(chainId, 10);
       try {
         if (!finalChainId) {
           const chainIdFromRpc = await getChainId(rpcUrl);
@@ -169,13 +243,26 @@ function AddCustomNetwork() {
       void dappApprove.resolve({ result: network });
       setTimeout(() => {
         onSuccess?.(network);
-        defaultLogger.account.wallet.customNetworkAdded({
-          chainID: String(finalChainId),
-        });
+        // Skip add-analytics for edit saves only (`state === 'edit'`).
+        // ChainList pre-fills `chainId`, so we must not use it as the edit signal.
+        if (!isEditMode) {
+          let source: 'manual' | 'chainList' | 'dapp' = 'manual';
+          if ($sourceInfo?.id) {
+            source = 'dapp';
+          } else if (routeNetworkName) {
+            source = 'chainList';
+          }
+          defaultLogger.account.wallet.customNetworkAdded({
+            chainID: String(finalChainId),
+            source,
+          });
+        }
       }, 500);
       Toast.success({
         title: intl.formatMessage({
-          id: ETranslations.custom_network_add_custom_network_successfully_toast_text,
+          id: isEditMode
+            ? ETranslations.feedback_change_saved
+            : ETranslations.custom_network_add_custom_network_successfully_toast_text,
         }),
       });
       navigation.pop();
@@ -189,7 +276,17 @@ function AddCustomNetwork() {
     } finally {
       setIsLoading(false);
     }
-  }, [form, dappApprove, intl, navigation, getChainId, onSuccess]);
+  }, [
+    form,
+    dappApprove,
+    intl,
+    navigation,
+    getChainId,
+    onSuccess,
+    isEditMode,
+    $sourceInfo?.id,
+    routeNetworkName,
+  ]);
 
   const onDelete = useCallback(async () => {
     if (!routeNetworkId) {
@@ -213,6 +310,9 @@ function AddCustomNetwork() {
         await backgroundApiProxy.serviceCustomRpc.deleteCustomNetwork({
           networkId: routeNetworkId,
         });
+        await backgroundApiProxy.serviceNetwork.deleteRecentNetwork({
+          networkId: routeNetworkId,
+        });
         Toast.success({
           title: intl.formatMessage({
             id: ETranslations.explore_removed_success,
@@ -231,6 +331,7 @@ function AddCustomNetwork() {
     }
     return (
       <IconButton
+        testID="setting-header-right-icon-btn"
         title={intl.formatMessage({ id: ETranslations.global_remove })}
         icon="DeleteOutline"
         variant="tertiary"
@@ -246,11 +347,11 @@ function AddCustomNetwork() {
     <Page scrollEnabled onClose={handleOnClose}>
       <Page.Header
         title={intl.formatMessage({
-          id: ETranslations.custom_network_add_network_action_text,
+          id: ETranslations.custom_network_network_details,
         })}
         headerRight={headerRight}
       />
-      <Page.Body px="$5" gap="$5">
+      <Page.Body px={SETTINGS_PAGE_CONTENT_PADDING_X} gap="$5">
         <Alert
           icon="ErrorOutline"
           type="warning"
@@ -274,6 +375,7 @@ function AddCustomNetwork() {
             }}
           >
             <Input
+              testID="setting-input"
               size="large"
               $gtMd={{
                 size: 'medium',
@@ -309,7 +411,7 @@ function AddCustomNetwork() {
                       id: ETranslations.form_rpc_url_invalid,
                     });
                   }
-                } catch (error) {
+                } catch (_error) {
                   return intl.formatMessage({
                     id: ETranslations.form_rpc_url_invalid,
                   });
@@ -319,6 +421,7 @@ function AddCustomNetwork() {
             }}
           >
             <Input
+              testID="setting-chain-id-input"
               size="large"
               $gtMd={{
                 size: 'medium',
@@ -328,6 +431,7 @@ function AddCustomNetwork() {
           </Form.Field>
           <Form.Field name="chainId" label="Chain ID" disabled>
             <Input
+              testID="setting-chain-id-input"
               size="large"
               $gtMd={{
                 size: 'medium',
@@ -340,6 +444,7 @@ function AddCustomNetwork() {
             label={intl.formatMessage({
               id: ETranslations.manage_token_custom_token_symbol,
             })}
+            description={symbolDescription}
             rules={{
               required: {
                 value: true,
@@ -350,6 +455,7 @@ function AddCustomNetwork() {
             }}
           >
             <Input
+              testID="setting-input"
               size="large"
               $gtMd={{
                 size: 'medium',
@@ -380,6 +486,7 @@ function AddCustomNetwork() {
             }}
           >
             <Input
+              testID="setting-input"
               size="large"
               $gtMd={{
                 size: 'medium',

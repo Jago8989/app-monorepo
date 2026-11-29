@@ -1,4 +1,13 @@
-import { NumberSizeableText, SizableText, Stack } from '@onekeyhq/components';
+import {
+  Badge,
+  NumberSizeableText,
+  PulseContainer,
+  SizableText,
+  Stack,
+  XStack,
+  YStack,
+} from '@onekeyhq/components';
+import type { IStackProps } from '@onekeyhq/components';
 import type { IListItemProps } from '@onekeyhq/kit/src/components/ListItem';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
 import type { IFuseResultMatch } from '@onekeyhq/shared/src/modules3rdParty/fuse';
@@ -14,17 +23,23 @@ export type ITokenListItemProps = {
   tokenContrastAddress?: string;
   balance?: string;
   isSearch?: boolean;
+  isLoading?: boolean;
   valueProps?: { value: string; currency?: string };
   disabled?: boolean;
   titleMatchStr?: IFuseResultMatch;
   moreComponent?: React.ReactNode;
-} & IListItemProps;
+  tokenSymbolAccessory?: React.ReactNode;
+  badgeText?: string;
+  tokenSize?: 'xxs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+} & IListItemProps &
+  IStackProps;
 
 export function TokenListItem({
   tokenImageSrc,
   networkImageSrc,
   tokenName,
   isSearch,
+  isLoading,
   tokenSymbol,
   tokenContrastAddress,
   balance,
@@ -32,8 +47,33 @@ export function TokenListItem({
   disabled,
   titleMatchStr,
   moreComponent,
+  tokenSymbolAccessory,
+  badgeText,
+  tokenSize,
   ...rest
 }: ITokenListItemProps) {
+  const primaryContent =
+    badgeText || tokenSymbolAccessory ? (
+      <XStack alignItems="center" gap="$1" minWidth={0}>
+        <SizableText
+          size="$bodyLgMedium"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          flexShrink={1}
+        >
+          {tokenSymbol}
+        </SizableText>
+        {badgeText ? (
+          <Badge badgeType="success" badgeSize="sm">
+            {badgeText}
+          </Badge>
+        ) : null}
+        {tokenSymbolAccessory}
+      </XStack>
+    ) : (
+      tokenSymbol
+    );
+
   return (
     <ListItem
       userSelect="none"
@@ -44,19 +84,23 @@ export function TokenListItem({
       })}
       {...rest}
     >
-      <Token
+      <YStack
         {...(disabled && {
           opacity: 0.5,
         })}
-        tokenImageUri={tokenImageSrc}
-        networkImageUri={networkImageSrc}
-      />
+      >
+        <Token
+          size={tokenSize}
+          tokenImageUri={tokenImageSrc}
+          networkImageUri={networkImageSrc}
+        />
+      </YStack>
       <ListItem.Text
         {...(disabled && {
           opacity: 0.5,
         })}
         flex={1}
-        primary={tokenSymbol}
+        primary={primaryContent}
         primaryMatch={titleMatchStr}
         primaryTextProps={{
           numberOfLines: 1,
@@ -80,7 +124,7 @@ export function TokenListItem({
               </SizableText>
             </Stack>
           ) : (
-            tokenName ?? ''
+            (tokenName ?? '')
           )
         }
       />
@@ -90,27 +134,31 @@ export function TokenListItem({
         })}
         align="right"
         primary={
-          <NumberSizeableText
-            textAlign="right"
-            color="$text"
-            formatter="balance"
-            size="$bodyLgMedium"
-          >
-            {balance}
-          </NumberSizeableText>
-        }
-        secondary={
-          valueProps?.value ? (
+          <PulseContainer isActive={isLoading}>
             <NumberSizeableText
               textAlign="right"
-              size="$bodyMd"
-              formatter="value"
-              color="$textSubdued"
-              formatterOptions={{ currency: valueProps?.currency ?? '$' }}
+              color="$text"
+              formatter="balance"
+              size="$bodyLgMedium"
             >
-              {valueProps.value}
+              {balance}
             </NumberSizeableText>
-          ) : null
+          </PulseContainer>
+        }
+        secondary={
+          <PulseContainer isActive={isLoading}>
+            {valueProps?.value ? (
+              <NumberSizeableText
+                textAlign="right"
+                size="$bodyMd"
+                formatter="value"
+                color="$textSubdued"
+                formatterOptions={{ currency: valueProps?.currency ?? '$' }}
+              >
+                {valueProps.value}
+              </NumberSizeableText>
+            ) : null}
+          </PulseContainer>
         }
       />
       {moreComponent}

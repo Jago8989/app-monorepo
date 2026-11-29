@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import BigNumber from 'bignumber.js';
 import { useDebouncedCallback } from 'use-debounce';
 
-import { useForm } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import type { IAccountDeriveTypes } from '@onekeyhq/kit-bg/src/vaults/types';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
@@ -44,7 +44,7 @@ export function useAddTokenForm({
       networkId: getDefaultNetwork(),
       contractAddress: token?.address || '',
       symbol: token?.symbol || '',
-      decimals: token?.decimals ? new BigNumber(token.decimals).toString() : '',
+      decimals: token?.decimals ? new BigNumber(token.decimals).toFixed() : '',
     },
     mode: 'onChange',
     reValidateMode: 'onBlur',
@@ -54,6 +54,7 @@ export function useAddTokenForm({
   const symbolValue = form.watch('symbol');
   const decimalsValue = form.watch('decimals');
   const [isEmptyContract, setIsEmptyContract] = useState(false);
+  const [isSymbolEditable, setIsSymbolEditable] = useState(false);
 
   const firstRenderRef = useRef(true);
   const setIsEmptyContractState = useCallback(
@@ -85,6 +86,8 @@ export function useAddTokenForm({
     contractAddressValue,
     symbolValue,
     decimalsValue,
+    isSymbolEditable,
+    setIsSymbolEditable,
   };
 }
 
@@ -96,6 +99,7 @@ export function useAddToken({
   selectedNetworkIdValue,
   contractAddressValue,
   setIsEmptyContractState,
+  setIsSymbolEditable,
 }: {
   token?: IAccountToken;
   walletId: string;
@@ -104,6 +108,7 @@ export function useAddToken({
   selectedNetworkIdValue: string;
   contractAddressValue: string;
   setIsEmptyContractState: (value: boolean) => void;
+  setIsSymbolEditable: (value: boolean) => void;
   checkAccountIsExist: () => Promise<{
     hasExistAccountFlag: boolean;
     accountIdForNetwork: string;
@@ -128,47 +133,65 @@ export function useAddToken({
     };
   }, [networkId, token?.networkId]);
 
-  const searchedTokenRef = useRef<IToken>();
+  const [isSearching, setIsSearching] = useState(false);
+  const searchedTokenRef = useRef<IToken>(undefined);
   const fetchContractList = useDebouncedCallback(
     async (params: { value: string; networkId: string }) => {
-      if (!token && !params.value.trim()) {
-        form.setValue('symbol', '');
-        form.setValue('decimals', '');
-        setIsEmptyContractState(true);
-        return;
-      }
-      const searchResult =
-        await backgroundApiProxy.serviceCustomToken.searchTokenByContractAddress(
-          {
-            walletId,
-            networkId: params.networkId,
-            contractAddress: params.value.trim(),
-            isNative: token?.isNative ?? false,
-          },
-        );
-      if (
-        Array.isArray(searchResult) &&
-        searchResult.length > 0 &&
-        searchResult[0]?.info
-      ) {
-        const [firstToken] = searchResult;
-        form.setValue('symbol', firstToken.info.symbol);
-        form.setValue(
-          'decimals',
-          new BigNumber(firstToken.info.decimals).toString(),
-        );
-        searchedTokenRef.current = firstToken.info;
-        setIsEmptyContractState(false);
-      } else {
-        form.setValue('symbol', '');
-        form.setValue('decimals', '');
-        setIsEmptyContractState(true);
+      try {
+        setIsSearching(true);
+        if (!token && !params.value.trim()) {
+          form.setValue('symbol', '');
+          form.setValue('decimals', '');
+          setIsEmptyContractState(true);
+          return;
+        }
+        const searchResult =
+          await backgroundApiProxy.serviceCustomToken.searchTokenByContractAddress(
+            {
+              walletId,
+              networkId: params.networkId,
+              contractAddress: params.value.trim(),
+              isNative: token?.isNative ?? false,
+            },
+          );
+        if (
+          Array.isArray(searchResult) &&
+          searchResult.length > 0 &&
+          searchResult[0]?.info &&
+          searchResult[0]?.info?.address?.trim()?.toLowerCase() ===
+            params.value.trim().toLowerCase() &&
+          searchResult[0]?.info?.networkId?.toLowerCase() ===
+            params.networkId.toLowerCase()
+        ) {
+          const [firstToken] = searchResult;
+          const symbol = firstToken.info.symbol?.trim();
+          if (symbol) {
+            form.setValue('symbol', symbol);
+            setIsSymbolEditable(false);
+          } else {
+            setIsSymbolEditable(true);
+          }
+          form.setValue(
+            'decimals',
+            new BigNumber(firstToken.info.decimals).toFixed(),
+          );
+          searchedTokenRef.current = firstToken.info;
+          setIsEmptyContractState(false);
+        } else {
+          form.setValue('symbol', '');
+          setIsSymbolEditable(false);
+          form.setValue('decimals', '');
+          setIsEmptyContractState(true);
+        }
+      } finally {
+        setIsSearching(false);
       }
     },
     300,
   );
 
   useEffect(() => {
+    setIsSearching(true);
     void fetchContractList({
       value: contractAddressValue,
       networkId: selectedNetworkIdValue,
@@ -178,6 +201,7 @@ export function useAddToken({
   return {
     availableNetworks,
     searchedTokenRef,
+    isSearching,
   };
 }
 
@@ -218,7 +242,7 @@ export function useAccountInfoForManageToken() {
           accountIdForNetwork = networkAccount.id;
         }
         hasExistAccountFlag = true;
-      } catch (e) {
+      } catch (_e) {
         hasExistAccountFlag = false;
       }
 

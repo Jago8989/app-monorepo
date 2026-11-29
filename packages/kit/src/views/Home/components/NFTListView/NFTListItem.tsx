@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo } from 'react';
 
 import BigNumber from 'bignumber.js';
 
@@ -11,10 +11,10 @@ import {
   Video,
   XStack,
 } from '@onekeyhq/components';
-import { Token } from '@onekeyhq/kit/src/components/Token';
+import { NetworkAvatar } from '@onekeyhq/kit/src/components/NetworkAvatar';
+import { useNFTMediaFallback } from '@onekeyhq/kit/src/components/NFT/hooks/useNFTMediaFallback';
 import { useAccountData } from '@onekeyhq/kit/src/hooks/useAccountData';
 import { SHOW_NFT_AMOUNT_MAX } from '@onekeyhq/shared/src/consts/walletConsts';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { ENFTType, type IAccountNFT } from '@onekeyhq/shared/types/nft';
 
 type IProps = {
@@ -25,15 +25,67 @@ type IProps = {
 };
 
 function BasicNFTListItem(props: IProps) {
-  const { nft, onPress, flexBasis, isAllNetworks } = props;
-  const [isVideo, setIsVideo] = useState<boolean>(!!nft.metadata?.image);
+  const { nft, onPress, isAllNetworks } = props;
+  const image = nft.metadata?.image;
+  const { kind: mediaKind, onError: handleMediaError } =
+    useNFTMediaFallback(image);
   const { network } = useAccountData({ networkId: nft.networkId });
+
+  const mediaFallback = (
+    <Image.Fallback
+      w="100%"
+      h="100%"
+      borderRadius="$2.5"
+      bg="$bgStrong"
+      justifyContent="center"
+      alignItems="center"
+    >
+      <Icon name="ImageSquareWavesOutline" color="$iconDisabled" />
+    </Image.Fallback>
+  );
+
+  let mediaContent = mediaFallback;
+  if (mediaKind === 'video' && image) {
+    mediaContent = (
+      // The card's onPress owns taps: keep the native player out of touch
+      // targeting (Android drops presses that resolve to media3's non-React
+      // view ids).
+      <Stack bg="$bgApp" w="100%" h="100%" pointerEvents="none">
+        <Video
+          onError={handleMediaError}
+          style={{
+            width: '100%',
+            height: '100%',
+            position: 'absolute',
+            zIndex: 1,
+          }}
+          autoPlay={false}
+          muted
+          source={{ uri: image }}
+        />
+      </Stack>
+    );
+  } else if (mediaKind === 'image' && image) {
+    mediaContent = (
+      <Stack bg="$bgApp" w="100%" h="100%">
+        <Image
+          w="100%"
+          h="100%"
+          borderRadius="$2.5"
+          resizeWidth={160}
+          source={{ uri: image }}
+          onError={handleMediaError}
+          fallback={mediaFallback}
+        />
+      </Stack>
+    );
+  }
 
   return (
     <Stack
       key={nft.itemId}
       group="nftItem"
-      flexBasis={platformEnv.isNative ? '100%' : flexBasis}
+      flex={1}
       focusable
       focusVisibleStyle={{
         outlineColor: '$focusRing',
@@ -55,30 +107,7 @@ function BasicNFTListItem(props: IProps) {
         }}
       >
         <Stack position="absolute" left={0} top={0} right={0} bottom={0}>
-          <Image w="100%" h="100%" borderRadius="$2.5">
-            {isVideo ? (
-              <Video
-                source={{ uri: nft.metadata?.image }}
-                onError={() => setIsVideo(false)}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  position: 'absolute',
-                  zIndex: 1,
-                }}
-                autoPlay={false}
-              />
-            ) : (
-              <Image.Source src={nft.metadata?.image} />
-            )}
-            <Image.Fallback
-              bg="$bgStrong"
-              justifyContent="center"
-              alignItems="center"
-            >
-              <Icon name="ImageSquareWavesOutline" color="$iconDisabled" />
-            </Image.Fallback>
-          </Image>
+          {mediaContent}
           {nft.collectionType === ENFTType.ERC1155 &&
           new BigNumber(nft.amount ?? 1).gt(1) ? (
             <Stack
@@ -114,11 +143,7 @@ function BasicNFTListItem(props: IProps) {
             {nft.collectionName || '-'}
           </SizableText>
           {isAllNetworks ? (
-            <Token
-              width="$3.5"
-              height="$3.5"
-              tokenImageUri={network?.logoURI}
-            />
+            <NetworkAvatar networkId={network?.id} size="$3.5" />
           ) : null}
         </XStack>
         <SizableText size="$bodyLgMedium" numberOfLines={1}>

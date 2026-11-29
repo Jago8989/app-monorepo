@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
@@ -17,31 +17,78 @@ import {
   usePasswordPersistAtom,
   useSystemIdleLockSupport,
 } from '@onekeyhq/kit-bg/src/states/jotai/atoms/password';
+import { ELockDuration } from '@onekeyhq/shared/src/consts/appAutoLockConsts';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { travelModeManager } from '@onekeyhq/shared/src/travelMode';
 
 import { ListItemSelect } from '../../components/ListItemSelect';
+import { SETTINGS_PAGE_BODY_INSET_X } from '../Tab/settingsSurface';
 
 import { useOptions } from './useOptions';
 
-const EnableSystemIdleTimeItem = () => {
+const EnableSystemIdleTimeItem = ({
+  useLocalState,
+  localStateSelectedValue,
+}: {
+  useLocalState?: boolean;
+  localStateSelectedValue?: string;
+}) => {
   const intl = useIntl();
   const [{ enableSystemIdleLock }] = usePasswordPersistAtom();
   const [supportSystemIdle] = useSystemIdleLockSupport();
+  const isTravelMode =
+    travelModeManager.getRuntimeEnvironmentSync().profile.kind ===
+    'travel-mode';
+
+  const switchValue = useMemo(() => {
+    if (isTravelMode) {
+      return false;
+    }
+    if (useLocalState) {
+      if (
+        localStateSelectedValue === ELockDuration.Always ||
+        localStateSelectedValue === ELockDuration.Never
+      ) {
+        return false;
+      }
+      return enableSystemIdleLock;
+    }
+    return supportSystemIdle ? enableSystemIdleLock : false;
+  }, [
+    isTravelMode,
+    useLocalState,
+    supportSystemIdle,
+    enableSystemIdleLock,
+    localStateSelectedValue,
+  ]);
+
+  const switchDisabled = useMemo(() => {
+    if (isTravelMode || useLocalState) {
+      return true;
+    }
+    return !supportSystemIdle;
+  }, [isTravelMode, useLocalState, supportSystemIdle]);
+
   return (
     <YStack>
       <Divider mx="$5" />
       <ListItem
+        disabled={switchDisabled}
         title={intl.formatMessage({
           id: ETranslations.settings_system_idle_lock,
         })}
       >
         <Switch
+          testID="setting-switch-disabled-switch"
           size={ESwitchSize.small}
-          disabled={!supportSystemIdle}
-          value={supportSystemIdle ? enableSystemIdleLock : false}
-          onChange={async (checked) => {
-            await backgroundApiProxy.servicePassword.setEnableSystemIdleLock(
+          disabled={switchDisabled}
+          value={switchValue}
+          onChange={(checked) => {
+            if (switchDisabled) {
+              return;
+            }
+            void backgroundApiProxy.servicePassword.setEnableSystemIdleLock(
               checked,
             );
           }}
@@ -85,32 +132,98 @@ const AutoLockDurationDescription = () => {
   );
 };
 
+export function AppAutoLockSettingsView({
+  disableCloudSyncDisallowedOptions,
+  useLocalState,
+  onValueChange,
+}: {
+  disableCloudSyncDisallowedOptions?: boolean;
+  useLocalState?: boolean;
+  onValueChange?: (value: string) => void;
+} = {}) {
+  const [localStateSelectedValue, setLocalStateSelectedValue] =
+    useState<string>('');
+  const [passwordSettings] = usePasswordPersistAtom();
+  const isTravelMode =
+    travelModeManager.getRuntimeEnvironmentSync().profile.kind ===
+    'travel-mode';
+
+  useEffect(() => {
+    if (
+      useLocalState &&
+      localStateSelectedValue === '' &&
+      passwordSettings.appLockDuration
+    ) {
+      setLocalStateSelectedValue(String(passwordSettings.appLockDuration));
+    }
+  }, [
+    useLocalState,
+    passwordSettings.appLockDuration,
+    localStateSelectedValue,
+    onValueChange,
+  ]);
+
+  useEffect(() => {
+    if (useLocalState && onValueChange) {
+      onValueChange?.(localStateSelectedValue);
+    }
+  }, [useLocalState, localStateSelectedValue, onValueChange]);
+
+  const onChange = useCallback(
+    async (value: string) => {
+      if (isTravelMode) {
+        return;
+      }
+      if (useLocalState) {
+        setLocalStateSelectedValue(value);
+        return;
+      }
+      await backgroundApiProxy.servicePassword
+        .setAppLockDuration(Number(value))
+        .catch(() => console.log('failed to set app lock duration'));
+    },
+    [isTravelMode, useLocalState],
+  );
+  const options = useOptions({
+    disableCloudSyncDisallowedOptions,
+  });
+  const selectedValue = useLocalState
+    ? localStateSelectedValue
+    : String(passwordSettings.appLockDuration);
+  return (
+    <Stack>
+      <Stack py="$2">
+        <ListItemSelect
+          onChange={onChange}
+          value={isTravelMode ? ELockDuration.Never : selectedValue}
+          options={
+            isTravelMode
+              ? options.map((option) => ({ ...option, disabled: true }))
+              : options
+          }
+        />
+      </Stack>
+      <AutoLockDurationDescription />
+      {platformEnv.isExtension || platformEnv.isDesktop ? (
+        <EnableSystemIdleTimeItem
+          useLocalState={useLocalState}
+          localStateSelectedValue={localStateSelectedValue}
+        />
+      ) : null}
+    </Stack>
+  );
+}
+
 const AppAutoLock = () => {
   const intl = useIntl();
-  const [settings] = usePasswordPersistAtom();
-  const onChange = useCallback(async (value: string) => {
-    await backgroundApiProxy.servicePassword
-      .setAppLockDuration(Number(value))
-      .catch(() => console.log('failed to set app lock duration'));
-  }, []);
-  const options = useOptions();
+
   return (
     <Page>
       <Page.Header
         title={intl.formatMessage({ id: ETranslations.settings_auto_lock })}
       />
-      <Page.Body>
-        <Stack py="$2">
-          <ListItemSelect
-            onChange={onChange}
-            value={String(settings.appLockDuration)}
-            options={options}
-          />
-        </Stack>
-        <AutoLockDurationDescription />
-        {platformEnv.isExtension || platformEnv.isDesktop ? (
-          <EnableSystemIdleTimeItem />
-        ) : null}
+      <Page.Body px={SETTINGS_PAGE_BODY_INSET_X}>
+        <AppAutoLockSettingsView />
       </Page.Body>
     </Page>
   );

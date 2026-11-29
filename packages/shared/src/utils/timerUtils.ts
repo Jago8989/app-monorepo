@@ -3,21 +3,31 @@ function interceptTimeout(
   checkProp: '$$onekeyDisabledSetTimeout' | '$$onekeyDisabledSetInterval',
 ) {
   const methodOld = global[method];
+  console.log('interceptTimeout methodOld', methodOld.toString());
 
-  // @ts-ignore
-  global[method] = function (
-    fn: (...args: any[]) => any,
+  const interceptedTimer = function oneKeyTimerInterceptor(
+    fn: (...args: unknown[]) => unknown,
     timeout: number | undefined,
+    ...args: unknown[]
   ) {
     return methodOld(() => {
       if (global[checkProp]) {
-        console.error(`${method} is disabled`);
+        console.error(`interceptTimeout ERROR: ${method} is disabled`);
         return;
       }
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-return
-      return fn();
+      return fn(...args);
     }, timeout);
   };
+
+  Reflect.defineProperty(interceptedTimer, '__onekeyTimerInterceptor__', {
+    configurable: false,
+    enumerable: false,
+    value: checkProp,
+    writable: false,
+  });
+
+  // @ts-ignore
+  global[method] = interceptedTimer;
 }
 
 function interceptTimerWithDisable() {
@@ -34,19 +44,19 @@ function interceptTimerWithDisable() {
 }
 
 function enableSetTimeout() {
-  global.$$onekeyDisabledSetTimeout = undefined;
+  globalThis.$$onekeyDisabledSetTimeout = undefined;
 }
 
 function disableSetTimeout() {
-  global.$$onekeyDisabledSetTimeout = true;
+  globalThis.$$onekeyDisabledSetTimeout = true;
 }
 
 function enableSetInterval() {
-  global.$$onekeyDisabledSetInterval = undefined;
+  globalThis.$$onekeyDisabledSetInterval = undefined;
 }
 
 function disableSetInterval() {
-  global.$$onekeyDisabledSetInterval = true;
+  globalThis.$$onekeyDisabledSetInterval = true;
 }
 
 const MS_ONE_SECOND = 1000;
@@ -85,10 +95,35 @@ function getTimeDurationMs({
   );
 }
 
-const wait = (ms: number) =>
+const wait = (ms: number, options?: { devOnly?: boolean }) =>
   new Promise((resolve) => {
+    // if (options?.devOnly) {
+    //   resolve(void 0);
+    //   return;
+    // }
+    if (options?.devOnly && process.env.NODE_ENV === 'production') {
+      resolve(void 0);
+      return;
+    }
     setTimeout(resolve, ms);
   });
+
+export async function resolveBeforeTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+): Promise<T | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => resolve(undefined), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
 
 const timeout = <T>(p: Promise<T>, ms: number, message?: string) =>
   new Promise<T>((resolve, reject) => {
@@ -117,6 +152,14 @@ const sleepUntil = ({
     checkCondition();
   });
 
+const setTimeoutPromised = (fn?: () => void, delay = 0) =>
+  new Promise<void>((resolve) => {
+    setTimeout(() => {
+      fn?.();
+      resolve();
+    }, delay);
+  });
+
 export default {
   interceptTimerWithDisable,
   enableSetTimeout,
@@ -127,4 +170,5 @@ export default {
   timeout,
   wait,
   getTimeDurationMs,
+  setTimeoutPromised,
 };

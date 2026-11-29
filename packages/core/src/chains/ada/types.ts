@@ -21,6 +21,8 @@ export type IAdaUTXO = {
   tx_index: number;
   output_index: number;
   amount: IAdaAmount[];
+  // lock script hash
+  datum_hash: string | null | undefined;
 };
 
 export type IAdaEncodeInput = {
@@ -56,6 +58,20 @@ export type IAdaChangeAddress = {
   };
 };
 
+// Certificate types for Cardano staking
+// 0: stake registration, 1: stake deregistration, 2: delegation
+export type IAdaStakingCertificate = {
+  type: number;
+  stakeCredential?: string;
+  poolId?: string; // only for delegation certificate (type 2)
+  poolKeyHash?: string; // pool key hash for delegation
+};
+
+export type IAdaStakingInfo = {
+  isStakingTx: boolean;
+  certificates?: IAdaStakingCertificate[];
+};
+
 export type IEncodedTxAda = {
   inputs: IAdaEncodeInput[];
   outputs: IAdaEncodeOutput[];
@@ -70,6 +86,8 @@ export type IEncodedTxAda = {
   tx: IAdaTxInfo;
   changeAddress: IAdaChangeAddress;
   signOnly?: boolean;
+  partialSign?: boolean;
+  staking?: IAdaStakingInfo;
 };
 
 // export type IAdaHistory = {
@@ -86,11 +104,11 @@ export type IEncodedTxAda = {
 //     tx_size: number;
 //     total_output: string;
 //     fee: string;
-//     actions: IAdaNativeTranfer[] | IAdaTokenTranfer[];
+//     actions: IAdaNativeTransfer[] | IAdaTokenTransfer[];
 //   };
 // };
 
-// type IAdaNativeTranfer = {
+// type IAdaNativeTransfer = {
 //   type: 'NATIVE_TRANSFER';
 //   direction: IDecodedTxDirection;
 //   utxoFrom: IUtxoForm[];
@@ -109,7 +127,7 @@ export type IEncodedTxAda = {
 //   isMine: boolean;
 // };
 
-// type IAdaTokenTranfer = {
+// type IAdaTokenTransfer = {
 //   type: 'TOKEN_TRANSFER';
 //   direction: IDecodedTxDirection;
 //   from: string;

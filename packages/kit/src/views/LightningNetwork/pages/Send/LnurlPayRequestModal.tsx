@@ -4,26 +4,34 @@ import { useRoute } from '@react-navigation/core';
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
 
-import { Page, Toast, useForm } from '@onekeyhq/components';
+import { Page, Toast } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useDappApproveAction from '@onekeyhq/kit/src/hooks/useDappApproveAction';
 import useDappQuery from '@onekeyhq/kit/src/hooks/useDappQuery';
-import { useSendConfirm } from '@onekeyhq/kit/src/hooks/useSendConfirm';
+import { useSignatureConfirm } from '@onekeyhq/kit/src/hooks/useSignatureConfirm';
 import DappOpenModalPage from '@onekeyhq/kit/src/views/DAppConnection/pages/DappOpenModalPage';
-import { isLightningAddress } from '@onekeyhq/kit-bg/src/vaults/impls/lightning/sdkLightning/lnurl';
 import type { ITransferInfo } from '@onekeyhq/kit-bg/src/vaults/types';
 import { OneKeyError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import type {
-  EModalSendRoutes,
-  IModalSendParamList,
+  EModalSignatureConfirmRoutes,
+  IModalSignatureConfirmParamList,
 } from '@onekeyhq/shared/src/routes';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
+import {
+  findLnurl,
+  isLightningAddress,
+} from '@onekeyhq/shared/src/utils/lnUrlUtils';
 import { EDAppModalPageStatus } from '@onekeyhq/shared/types/dappConnection';
-import type { ILNURLPaymentInfo } from '@onekeyhq/shared/types/lightning';
+import {
+  ELightningUnit,
+  type ILNURLPaymentInfo,
+} from '@onekeyhq/shared/types/lightning';
 
 import {
   DAppAccountListStandAloneItem,
-  DAppAccountListStandAloneItemForHomeScene,
+  DAppAccountListStandAloneItemReadonly,
 } from '../../../DAppConnection/components/DAppAccountList';
 import {
   DAppRequestFooter,
@@ -39,11 +47,16 @@ function LnurlPayRequestModal() {
   const intl = useIntl();
   const route =
     useRoute<
-      RouteProp<IModalSendParamList, EModalSendRoutes.LnurlPayRequest>
+      RouteProp<
+        IModalSignatureConfirmParamList,
+        EModalSignatureConfirmRoutes.LnurlPayRequest
+      >
     >();
   const routeParams = route.params;
   const dAppQuery =
-    useDappQuery<IModalSendParamList[EModalSendRoutes.LnurlPayRequest]>();
+    useDappQuery<
+      IModalSignatureConfirmParamList[EModalSignatureConfirmRoutes.LnurlPayRequest]
+    >();
   const { $sourceInfo } = dAppQuery;
   const { accountId, networkId, lnurlDetails, transfersInfo } =
     routeParams.isSendFlow ? routeParams : dAppQuery;
@@ -53,6 +66,8 @@ function LnurlPayRequestModal() {
     closeWindowAfterResolved: true,
   });
 
+  const [lnUnit, setLnUnit] = useState<ELightningUnit>(ELightningUnit.SATS);
+
   const origin = useMemo(() => {
     if (lnurlDetails?.url) {
       return new URL(lnurlDetails.url).origin;
@@ -61,7 +76,7 @@ function LnurlPayRequestModal() {
   }, [lnurlDetails?.url]);
 
   const [isLoading, setIsLoading] = useState(false);
-  const sendConfirm = useSendConfirm({ accountId, networkId });
+  const signatureConfirm = useSignatureConfirm({ accountId, networkId });
 
   const {
     showContinueOperate,
@@ -79,6 +94,11 @@ function LnurlPayRequestModal() {
       comment: '',
     },
   });
+  const amountValue = useFormReturn.watch('amount');
+  const isAmountEmpty = useMemo(
+    () => !String(amountValue ?? '').trim(),
+    [amountValue],
+  );
 
   const commentAllowedLength = useMemo(() => {
     if (
@@ -95,13 +115,24 @@ function LnurlPayRequestModal() {
     async (close?: (extra?: { flag?: string }) => void) => {
       if (!lnurlDetails) return;
       if (isLoading) return;
+      const isValid = await useFormReturn.trigger();
+      if (!isValid) {
+        return;
+      }
+
       setIsLoading(true);
 
       const { serviceLightning } = backgroundApiProxy;
       const formValue = useFormReturn.getValues();
 
       let response: ILNURLPaymentInfo;
-      const amount = new BigNumber(formValue.amount).times(1000).toNumber(); // convert to millisatoshis
+
+      const amountSats =
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertBtcToSats(formValue.amount ?? 0)
+          : (formValue.amount ?? 0);
+
+      const amount = new BigNumber(amountSats).times(1000).toNumber(); // convert to millisatoshis
       try {
         const params: {
           amount: number;
@@ -118,7 +149,11 @@ function LnurlPayRequestModal() {
         console.log('fetchLnurlPayRequestResult error: ', e);
         setIsLoading(false);
         dappApprove.reject();
-        return;
+        const message = (e as Error)?.message ?? e;
+        throw new OneKeyError({
+          message,
+          autoToast: true,
+        });
       }
 
       try {
@@ -138,6 +173,7 @@ function LnurlPayRequestModal() {
           });
         }
         const transferInfo = transfersInfo[0];
+        const lnurl = findLnurl(transferInfo.to ?? '');
         const newTransfersInfo: ITransferInfo[] = [
           {
             ...transferInfo,
@@ -146,9 +182,10 @@ function LnurlPayRequestModal() {
             lightningAddress: isLightningAddress(transferInfo.to)
               ? transferInfo.to
               : undefined,
+            lnurl: lnurl ?? undefined,
           },
         ];
-        await sendConfirm.normalizeSendConfirm({
+        await signatureConfirm.normalizeTxConfirm({
           transfersInfo: newTransfersInfo,
           sameModal: true,
           onSuccess: () => {
@@ -183,15 +220,16 @@ function LnurlPayRequestModal() {
       }
     },
     [
-      useFormReturn,
-      isLoading,
       lnurlDetails,
+      isLoading,
+      useFormReturn,
+      lnUnit,
+      dappApprove,
       networkId,
       accountId,
       transfersInfo,
-      dappApprove,
+      signatureConfirm,
       intl,
-      sendConfirm,
       routeParams.isSendFlow,
     ],
   );
@@ -210,7 +248,10 @@ function LnurlPayRequestModal() {
             urlSecurityInfo={urlSecurityInfo}
           >
             {routeParams.isSendFlow ? (
-              <DAppAccountListStandAloneItemForHomeScene />
+              <DAppAccountListStandAloneItemReadonly
+                accountId={accountId}
+                networkId={networkId}
+              />
             ) : (
               <DAppAccountListStandAloneItem readonly />
             )}
@@ -224,6 +265,8 @@ function LnurlPayRequestModal() {
               maximumAmount={amountMax}
               commentAllowedLength={commentAllowedLength}
               metadata={lnurlDetails.metadata}
+              lnUnit={lnUnit}
+              setLnUnit={setLnUnit}
             />
           </DAppRequestLayout>
         </Page.Body>
@@ -244,7 +287,7 @@ function LnurlPayRequestModal() {
             }}
             confirmButtonProps={{
               loading: isLoading,
-              disabled: !continueOperate,
+              disabled: !continueOperate || isAmountEmpty,
             }}
             showContinueOperateCheckbox={showContinueOperate}
             riskLevel={riskLevel}

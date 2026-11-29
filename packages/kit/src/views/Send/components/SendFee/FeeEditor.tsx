@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import BigNumber from 'bignumber.js';
-import { isNaN, isNil, isNumber } from 'lodash';
+import { isNaN, isNil } from 'lodash';
 import { useIntl } from 'react-intl';
 import { StyleSheet } from 'react-native';
 
-import type { IButtonProps, IXStackProps } from '@onekeyhq/components';
+import type { IXStackProps } from '@onekeyhq/components';
 import {
-  Alert,
   Button,
   Form,
   Input,
@@ -19,16 +18,11 @@ import {
   XStack,
   YStack,
   useDialogInstance,
-  useForm,
 } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
-import {
-  calculateSolTotalFee,
-  calculateTotalFeeNative,
-  getFeePriceNumber,
-} from '@onekeyhq/kit/src/utils/gasFee';
 import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { REPLACE_TX_FEE_UP_RATIO } from '@onekeyhq/shared/src/consts/walletConsts';
 import type { IAppEventBusPayload } from '@onekeyhq/shared/src/eventBus/appEventBus';
@@ -37,6 +31,13 @@ import {
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import {
+  calculateCkbTotalFee,
+  calculateSolTotalFee,
+  calculateSuiTotalFee,
+  calculateTotalFeeNative,
+} from '@onekeyhq/shared/src/utils/feeUtils';
+import { ALGO_TX_MIN_FEE } from '@onekeyhq/shared/types/algo';
 import type {
   IEstimateFeeParams,
   IFeeInfoUnit,
@@ -44,6 +45,8 @@ import type {
   ISendSelectedFeeInfo,
 } from '@onekeyhq/shared/types/fee';
 import { EFeeType } from '@onekeyhq/shared/types/fee';
+
+import { SendTestIDs } from '../../testIDs';
 
 type IFeeInfoItem = {
   label: string;
@@ -79,9 +82,13 @@ type IProps = {
 };
 
 const DEFAULT_GAS_LIMIT_MIN = 21_000;
-const DEFAULT_GAS_LIMIT_MAX = 15_000_000;
+// const DEFAULT_GAS_LIMIT_MAX = 15_000_000;
 const DEFAULT_FEER_ATE_MIN = 0;
 const DEFAULT_FEE_RATE_MAX = 1_000_000; // shared cross multi-networks
+
+// TODO: 最好提取至settings.ts
+const BENFEN_MIN_GAS_PRICE = 0.000_000_1;
+const BENFEN_MIN_GAS_BUDGET = 100_000;
 
 const getPresetIndex = (
   sendSelectedFee: IProps['sendSelectedFee'],
@@ -195,7 +202,7 @@ function FeeEditor(props: IProps) {
   const { feeSymbol, feeDecimals, nativeSymbol, nativeTokenPrice } =
     customFee?.common ?? {};
 
-  const [vaultSettings, network] =
+  const [vaultSettings] =
     usePromiseResult(
       () =>
         Promise.all([
@@ -208,6 +215,10 @@ function FeeEditor(props: IProps) {
   const originalMaxBaseFee = new BigNumber(
     customFee?.gasEIP1559?.maxFeePerGas ?? '0',
   ).minus(customFee?.gasEIP1559?.maxPriorityFeePerGas ?? '0');
+
+  const algoMinFee = new BigNumber(
+    customFee?.feeAlgo?.minFee ?? ALGO_TX_MIN_FEE,
+  ).toFixed();
 
   const form = useForm({
     defaultValues: {
@@ -222,13 +233,33 @@ function FeeEditor(props: IProps) {
       ).toFixed(),
       maxBaseFee: originalMaxBaseFee.isGreaterThan(0)
         ? originalMaxBaseFee.toFixed()
-        : customFee.gasEIP1559?.baseFeePerGas ?? '0',
+        : (customFee?.gasEIP1559?.baseFeePerGas ?? '0'),
       // fee utxo
       feeRate: new BigNumber(customFee?.feeUTXO?.feeRate ?? '0').toFixed(),
       // fee sol
       computeUnitPrice: new BigNumber(
         customFee?.feeSol?.computeUnitPrice ?? '0',
       ).toFixed(),
+      // fee ckb
+      feeRateCkb: new BigNumber(customFee?.feeCkb?.feeRate ?? '0').toFixed(),
+
+      // fee algo
+      flatFee: BigNumber.max(
+        customFee?.feeAlgo?.baseFee ?? '0',
+        algoMinFee,
+      ).toFixed(),
+
+      // fee dot
+      dotExtraTip: new BigNumber(
+        customFee?.feeDot?.extraTipInDot ?? '0',
+      ).toFixed(),
+
+      // fee sui
+      gasSuiPrice: customFee?.feeBudget?.gasPrice ?? '0',
+      gasSuiBudget: customFee?.feeBudget?.budget ?? '0',
+      computationCostBase: customFee?.feeBudget?.computationCostBase ?? '0',
+      storageCost: customFee?.feeBudget?.storageCost ?? '0',
+      storageRebate: customFee?.feeBudget?.storageRebate ?? '0',
     },
     mode: 'onChange',
     reValidateMode: 'onBlur',
@@ -260,19 +291,52 @@ function FeeEditor(props: IProps) {
       feeSol: customFee?.feeSol && {
         computeUnitPrice: watchAllFields.computeUnitPrice,
       },
+      feeCkb: customFee?.feeCkb && {
+        feeRate: watchAllFields.feeRateCkb,
+      },
+
+      feeAlgo: customFee?.feeAlgo && {
+        baseFee: watchAllFields.flatFee,
+        minFee: algoMinFee,
+      },
+
+      feeDot: customFee?.feeDot && {
+        extraTipInDot: watchAllFields.dotExtraTip,
+      },
+
+      feeBudget: customFee?.feeBudget && {
+        gasPrice: watchAllFields.gasSuiPrice,
+        budget: watchAllFields.gasSuiBudget,
+        computationCostBase: watchAllFields.computationCostBase,
+        storageCost: watchAllFields.storageCost,
+        storageRebate: watchAllFields.storageRebate,
+      },
     }),
     [
+      algoMinFee,
       customFee?.common,
+      customFee?.feeAlgo,
+      customFee?.feeCkb,
       customFee?.feeSol,
       customFee?.feeUTXO,
       customFee?.gas,
       customFee?.gasEIP1559,
+      customFee?.feeDot,
+      customFee?.feeBudget,
       watchAllFields.computeUnitPrice,
       watchAllFields.feeRate,
+      watchAllFields.feeRateCkb,
+      watchAllFields.flatFee,
       watchAllFields.gasLimit,
       watchAllFields.gasPrice,
       watchAllFields.maxBaseFee,
       watchAllFields.priorityFee,
+      watchAllFields.dotExtraTip,
+      watchAllFields.gasSuiPrice,
+      watchAllFields.gasSuiBudget,
+      watchAllFields.computationCostBase,
+      watchAllFields.storageCost,
+      watchAllFields.storageRebate,
     ],
   );
 
@@ -282,8 +346,14 @@ function FeeEditor(props: IProps) {
         customFee?.gasEIP1559.maxPriorityFeePerGas ?? '0',
       );
 
-      const maxFeeInfo = feeSelectorItems[0];
-      const minFeeInfo = feeSelectorItems[feeSelectorItems.length - 1];
+      const minFeeInfo = feeSelectorItems[0];
+      let maxFeeInfo = feeSelectorItems[feeSelectorItems.length - 1];
+
+      if (maxFeeInfo?.type === EFeeType.Custom) {
+        maxFeeInfo = feeSelectorItems[feeSelectorItems.length - 2];
+        maxFeeInfo = maxFeeInfo || minFeeInfo;
+      }
+
       const min = minFeeInfo?.feeInfo?.gasEIP1559?.maxPriorityFeePerGas ?? '0';
       const max = new BigNumber(
         maxFeeInfo?.feeInfo?.gasEIP1559?.maxPriorityFeePerGas ?? '0',
@@ -313,11 +383,11 @@ function FeeEditor(props: IProps) {
     const gasLimit = new BigNumber(
       feeInfo.gasEIP1559?.gasLimit ?? feeInfo.gas?.gasLimit ?? '0',
     );
-    const gasLimitForDisplay = new BigNumber(
-      feeInfo.gasEIP1559?.gasLimitForDisplay ??
-        feeInfo.gas?.gasLimitForDisplay ??
-        '0',
-    );
+    // const gasLimitForDisplay = new BigNumber(
+    //   feeInfo.gasEIP1559?.gasLimitForDisplay ??
+    //     feeInfo.gas?.gasLimitForDisplay ??
+    //     '0',
+    // );
 
     return {
       gasLimit: gasLimit.toFixed(),
@@ -583,7 +653,7 @@ function FeeEditor(props: IProps) {
         feeRate.isGreaterThan(DEFAULT_FEE_RATE_MAX)
       ) {
         return intl.formatMessage(
-          { id: ETranslations.form_ree_rate_error_out_of_range },
+          { id: ETranslations.form_fee_rate_error_out_of_range },
           { min: DEFAULT_FEER_ATE_MIN, max: DEFAULT_FEE_RATE_MAX },
         );
       }
@@ -632,6 +702,50 @@ function FeeEditor(props: IProps) {
     [feeSelectorItems, intl],
   );
 
+  const handleValidateSuiGasBudget = useCallback(
+    (value: string) => {
+      const gasLimit = new BigNumber(value || 0);
+      if (vaultSettings?.gasLimitValidationEnabled) {
+        if (gasLimit.isNaN() || gasLimit.isLessThan(BENFEN_MIN_GAS_BUDGET)) {
+          return intl.formatMessage(
+            { id: ETranslations.form_must_greater_then_value },
+            {
+              value: BENFEN_MIN_GAS_BUDGET,
+            },
+          );
+        }
+      } else if (gasLimit.isNaN() || gasLimit.isLessThanOrEqualTo(0)) {
+        return intl.formatMessage(
+          { id: ETranslations.form_must_greater_then_value },
+          {
+            value: 0,
+          },
+        );
+      }
+
+      return true;
+    },
+    [intl, vaultSettings?.gasLimitValidationEnabled],
+  );
+
+  const handleValidateSuiGasPrice = useCallback(
+    (value: string) => {
+      const gasPrice = new BigNumber(value || 0);
+
+      if (gasPrice.isNaN() || gasPrice.isLessThan(BENFEN_MIN_GAS_PRICE)) {
+        return intl.formatMessage(
+          { id: ETranslations.form_must_greater_then_value },
+          {
+            value: BENFEN_MIN_GAS_PRICE,
+          },
+        );
+      }
+
+      return true;
+    },
+    [intl],
+  );
+
   const handleValidateComputeUnitPrice = useCallback((value: string) => {
     const feeRate = new BigNumber(value || 0);
     if (feeRate.isNaN() || feeRate.isLessThanOrEqualTo(0)) {
@@ -639,6 +753,35 @@ function FeeEditor(props: IProps) {
     }
     return true;
   }, []);
+
+  const handleValidateFeeRateCkb = useCallback((value: string) => {
+    const feeRate = new BigNumber(value || 0);
+    if (feeRate.isNaN() || feeRate.isLessThanOrEqualTo(0)) {
+      return false;
+    }
+    return true;
+  }, []);
+
+  const handleValidateFlatFee = useCallback(
+    (value: string) => {
+      const flatFee = new BigNumber(value || 0);
+      if (flatFee.isNaN() || flatFee.isLessThanOrEqualTo(0)) {
+        return false;
+      }
+
+      if (flatFee.isLessThan(algoMinFee)) {
+        return intl.formatMessage(
+          { id: ETranslations.form_must_greater_then_value },
+          {
+            value: ALGO_TX_MIN_FEE,
+          },
+        );
+      }
+
+      return true;
+    },
+    [algoMinFee, intl],
+  );
 
   const handleApplyFeeInfo = useCallback(async () => {
     onApplyFeeInfo({
@@ -653,18 +796,18 @@ function FeeEditor(props: IProps) {
     if (replaceTxMode) return null;
     if (!vaultSettings?.editFeeEnabled) return null;
 
-    let feeTitle = '';
+    // let feeTitle = '';
 
-    if (customFee?.feeUTXO) {
-      feeTitle = `${intl.formatMessage({
-        id: ETranslations.fee_fee_rate,
-      })} (sat/vB)`;
-    } else {
-      feeTitle = intl.formatMessage(
-        { id: ETranslations.content__gas_price },
-        { 'network': feeSymbol },
-      );
-    }
+    // if (customFee?.feeUTXO) {
+    //   feeTitle = `${intl.formatMessage({
+    //     id: ETranslations.fee_fee_rate,
+    //   })} (sat/vB)`;
+    // } else {
+    //   feeTitle = intl.formatMessage(
+    //     { id: ETranslations.content__gas_price },
+    //     { 'network': feeSymbol },
+    //   );
+    // }
 
     return (
       <>
@@ -681,34 +824,18 @@ function FeeEditor(props: IProps) {
           }}
           options={feeSelectorItems.map((item, index) => ({
             ...item,
-            label: (
+            // The control's value is an index, and the base-fee fallback item
+            // carries value 1 at index 0.
+            value: index,
+            label: ({ color }) => (
               <YStack>
-                {/* <SizableText size="$bodyMdMedium" textAlign="center">
-                  {item.icon}
-                </SizableText> */}
                 <SizableText
-                  color={
-                    currentFeeIndex === index
-                      ? '$textInteractive'
-                      : '$textSubdued'
-                  }
+                  color={color}
                   size="$bodyMdMedium"
                   textAlign="center"
                 >
                   {item.label}
                 </SizableText>
-                {/* <NumberSizeableText
-                  color={currentFeeIndex === index ? '$text' : '$textSubdued'}
-                  size="$bodySm"
-                  textAlign="center"
-                  formatter="value"
-                >
-                  {item.type === EFeeType.Custom
-                    ? intl.formatMessage({ id: ETranslations.content__custom })
-                    : getFeePriceNumber({
-                        feeInfo: item.feeInfo,
-                      })}
-                </NumberSizeableText> */}
               </YStack>
             ),
           }))}
@@ -717,14 +844,12 @@ function FeeEditor(props: IProps) {
     );
   }, [
     currentFeeIndex,
-    customFee?.feeUTXO,
     feeSelectorItems,
-    feeSymbol,
-    intl,
     replaceTxMode,
     vaultSettings?.editFeeEnabled,
   ]);
 
+  type IWatchAllFieldsKeys = keyof typeof watchAllFields;
   const handleFormValueOnChange = useCallback(
     ({
       name,
@@ -732,13 +857,13 @@ function FeeEditor(props: IProps) {
       intRequired,
     }: {
       name: string;
-      value: string;
+      value: string | undefined;
       intRequired?: boolean;
     }) => {
-      const filedName = name as keyof typeof watchAllFields;
+      const filedName = name as IWatchAllFieldsKeys;
       const valueBN = new BigNumber(value ?? 0);
       if (valueBN.isNaN()) {
-        const formattedValue = parseFloat(value);
+        const formattedValue = parseFloat(value ?? '');
         form.setValue(
           filedName,
           isNaN(formattedValue) ? '' : String(formattedValue),
@@ -748,81 +873,199 @@ function FeeEditor(props: IProps) {
 
       if (intRequired) {
         form.setValue(filedName, valueBN.toFixed(0));
-      } else if (!value.includes('.')) {
+      } else if (!value?.includes('.')) {
         form.setValue(filedName, valueBN.toFixed());
       }
     },
     [form],
   );
 
+  const handleValidateDotExtraTip = useCallback(
+    (value: string) => {
+      const extraTip = new BigNumber(value || 0);
+      if (extraTip.isNaN() || extraTip.isLessThanOrEqualTo(0)) {
+        return false;
+      }
+
+      const minExtraTip = new BigNumber(1).shiftedBy(
+        -customFee.common.feeDecimals,
+      );
+      if (extraTip.isNaN() || extraTip.isLessThan(minExtraTip)) {
+        return intl.formatMessage(
+          {
+            id: ETranslations.send_error_minimum_amount,
+          },
+          {
+            amount: minExtraTip.toFixed(),
+            token: customFee.common.feeSymbol,
+          },
+        );
+      }
+      return true;
+    },
+    [customFee.common.feeDecimals, customFee.common.feeSymbol, intl],
+  );
+
   const renderFeeEditorForm = useCallback(() => {
     if (!vaultSettings?.editFeeEnabled) return null;
     if (currentFeeType !== EFeeType.Custom || !customFee) return null;
+
+    if (customFee?.feeAlgo) {
+      return (
+        <Form form={form}>
+          <YStack>
+            <Form.Field
+              label={intl.formatMessage({
+                id: ETranslations.fee_fee,
+              })}
+              name="flatFee"
+              rules={{
+                required: true,
+                validate: handleValidateFlatFee,
+                onChange: (e: { target: { name: string; value: string } }) =>
+                  handleFormValueOnChange({
+                    name: e.target.name,
+                    value: e.target.value,
+                  }),
+              }}
+            >
+              <Input
+                testID="send-render-fee-editor-form-input"
+                flex={1}
+                addOns={[
+                  {
+                    label: feeSymbol,
+                  },
+                ]}
+              />
+            </Form.Field>
+          </YStack>
+        </Form>
+      );
+    }
+
+    if (customFee?.feeDot) {
+      return (
+        <Form form={form}>
+          <YStack gap="$5">
+            <Form.Field
+              label={intl.formatMessage(
+                {
+                  id: ETranslations.form__priority_fee,
+                },
+                {
+                  'network': feeSymbol,
+                },
+              )}
+              name="dotExtraTip"
+              rules={{
+                required: true,
+                min: 0,
+                validate: handleValidateDotExtraTip,
+                onChange: (e: { target: { name: string; value: string } }) =>
+                  handleFormValueOnChange({
+                    name: e.target.name,
+                    value: e.target.value,
+                  }),
+              }}
+            >
+              <Input
+                testID={SendTestIDs.feeDotExtraTipInput}
+                flex={1}
+                addOns={[
+                  {
+                    label: feeSymbol,
+                  },
+                ]}
+              />
+            </Form.Field>
+          </YStack>
+        </Form>
+      );
+    }
 
     if (customFee?.gasEIP1559) {
       return (
         <Form form={form}>
           <YStack gap="$5">
-            <Form.Field
-              label={intl.formatMessage({
-                id: ETranslations.transaction_max_base_fee,
-              })}
-              name="maxBaseFee"
-              description={
-                replaceTxMode
-                  ? null
-                  : `${intl.formatMessage({
-                      id: ETranslations.form_max_base_fee_description,
-                    })}: ${customFee?.gasEIP1559.baseFeePerGas} ${feeSymbol}`
-              }
-              rules={{
-                required: true,
-                min: 0,
-                validate: handleValidateMaxBaseFee,
-                onChange: (e: { target: { name: string; value: string } }) =>
-                  handleFormValueOnChange({
-                    name: e.target.name,
-                    value: e.target.value,
-                  }),
-              }}
-            >
-              <Input
-                flex={1}
-                addOns={[
-                  {
-                    label: feeSymbol,
-                  },
-                ]}
-              />
-            </Form.Field>
-            <Form.Field
-              label={`${intl.formatMessage({
-                id: ETranslations.form__priority_fee,
-              })}`}
-              name="priorityFee"
-              description={
-                replaceTxMode ? null : recommendPriorityFee.description
-              }
-              rules={{
-                required: true,
-                validate: handleValidatePriorityFee,
-                min: 0,
-                onChange: (e: { target: { name: string; value: string } }) =>
-                  handleFormValueOnChange({
-                    name: e.target.name,
-                    value: e.target.value,
-                  }),
-              }}
-            >
-              <Input
-                flex={1}
-                addOns={[
-                  {
-                    label: feeSymbol,
-                  },
-                ]}
-              />
-            </Form.Field>
+            <YStack>
+              <Form.Field
+                label={intl.formatMessage({
+                  id: ETranslations.transaction_max_base_fee,
+                })}
+                name="maxBaseFee"
+                description={
+                  replaceTxMode
+                    ? null
+                    : `${intl.formatMessage({
+                        id: ETranslations.form_max_base_fee_description,
+                      })}: ${customFee?.gasEIP1559.baseFeePerGas} ${feeSymbol}`
+                }
+                rules={{
+                  required: true,
+                  min: 0,
+                  validate: handleValidateMaxBaseFee,
+                  onChange: (e: { target: { name: string; value: string } }) =>
+                    handleFormValueOnChange({
+                      name: e.target.name,
+                      value: e.target.value,
+                    }),
+                }}
+              >
+                <Input
+                  testID={SendTestIDs.feeMaxBaseFeeInput}
+                  flex={1}
+                  addOns={[
+                    {
+                      label: feeSymbol,
+                    },
+                  ]}
+                />
+              </Form.Field>
+              {feeAlert ? (
+                <SizableText color="$textCaution" size="$bodyMd" mt="$1.5">
+                  {feeAlert}
+                </SizableText>
+              ) : null}
+            </YStack>
+
+            <YStack>
+              <Form.Field
+                label={intl.formatMessage({
+                  id: ETranslations.form__priority_fee,
+                })}
+                name="priorityFee"
+                description={
+                  replaceTxMode ? null : recommendPriorityFee.description
+                }
+                rules={{
+                  required: true,
+                  validate: handleValidatePriorityFee,
+                  min: 0,
+                  onChange: (e: { target: { name: string; value: string } }) =>
+                    handleFormValueOnChange({
+                      name: e.target.name,
+                      value: e.target.value,
+                    }),
+                }}
+              >
+                <Input
+                  testID={SendTestIDs.feePriorityFeeInput}
+                  flex={1}
+                  addOns={[
+                    {
+                      label: feeSymbol,
+                    },
+                  ]}
+                />
+              </Form.Field>
+              {priorityFeeAlert ? (
+                <SizableText color="$textCaution" size="$bodyMd" mt="$1.5">
+                  {priorityFeeAlert}
+                </SizableText>
+              ) : null}
+            </YStack>
+
             <Form.Field
               label={intl.formatMessage({
                 id: ETranslations.content__gas_limit,
@@ -841,6 +1084,7 @@ function FeeEditor(props: IProps) {
               }}
             >
               <Input
+                testID={SendTestIDs.feeGasLimitInput}
                 flex={1}
                 addOns={[
                   {
@@ -848,6 +1092,71 @@ function FeeEditor(props: IProps) {
                     onPress: () => {
                       form.setValue('gasLimit', recommendGasLimit.gasLimit);
                       void form.trigger('gasLimit');
+                    },
+                  },
+                ]}
+              />
+            </Form.Field>
+          </YStack>
+        </Form>
+      );
+    }
+
+    if (customFee?.feeBudget) {
+      return (
+        <Form form={form}>
+          <YStack gap="$5">
+            <Form.Field
+              label={intl.formatMessage(
+                {
+                  id: ETranslations.content__gas_price,
+                },
+                {
+                  'network': feeSymbol,
+                },
+              )}
+              name="gasSuiPrice"
+              rules={{
+                required: true,
+                min: 0,
+                validate: handleValidateSuiGasPrice,
+                onChange: (e: { target: { name: string; value: string } }) =>
+                  handleFormValueOnChange({
+                    name: e.target.name,
+                    value: e.target.value,
+                  }),
+              }}
+            >
+              <Input flex={1} testID={SendTestIDs.feeGasSuiPriceInput} />
+            </Form.Field>
+            <Form.Field
+              label={intl.formatMessage({
+                id: ETranslations.content__gas_limit,
+              })}
+              name="gasSuiBudget"
+              rules={{
+                required: true,
+                validate: handleValidateSuiGasBudget,
+                onChange: (e: { target: { name: string; value: string } }) =>
+                  handleFormValueOnChange({
+                    name: e.target.name,
+                    value: e.target.value,
+                    intRequired: true,
+                  }),
+              }}
+            >
+              <Input
+                testID={SendTestIDs.feeGasSuiBudgetInput}
+                flex={1}
+                addOns={[
+                  {
+                    iconName: 'UndoOutline',
+                    onPress: () => {
+                      form.setValue(
+                        'gasSuiBudget',
+                        feeSelectorItems[0]?.feeInfo?.feeBudget?.budget ?? '0',
+                      );
+                      void form.trigger('gasSuiBudget');
                     },
                   },
                 ]}
@@ -883,7 +1192,7 @@ function FeeEditor(props: IProps) {
                   }),
               }}
             >
-              <Input flex={1} />
+              <Input flex={1} testID={SendTestIDs.feeGasPriceInput} />
             </Form.Field>
             <Form.Field
               label={intl.formatMessage({
@@ -903,6 +1212,7 @@ function FeeEditor(props: IProps) {
               }}
             >
               <Input
+                testID={SendTestIDs.feeGasLimitInput}
                 flex={1}
                 addOns={[
                   {
@@ -937,6 +1247,7 @@ function FeeEditor(props: IProps) {
               }}
             >
               <Input
+                testID={SendTestIDs.feeRateUtxoInput}
                 addOns={[
                   {
                     label: 'sat/vB',
@@ -970,6 +1281,7 @@ function FeeEditor(props: IProps) {
               }}
             >
               <Input
+                testID={SendTestIDs.feeComputeUnitPriceInput}
                 flex={1}
                 addOns={[
                   {
@@ -982,19 +1294,62 @@ function FeeEditor(props: IProps) {
         </Form>
       );
     }
+
+    if (customFee?.feeCkb) {
+      return (
+        <Form form={form}>
+          <YStack>
+            <Form.Field
+              label={intl.formatMessage({
+                id: ETranslations.fee_fee_rate,
+              })}
+              name="feeRateCkb"
+              rules={{
+                required: true,
+                validate: handleValidateFeeRateCkb,
+                onChange: (e: { target: { name: string; value: string } }) =>
+                  handleFormValueOnChange({
+                    name: e.target.name,
+                    value: e.target.value,
+                    intRequired: true,
+                  }),
+              }}
+            >
+              <Input
+                testID={SendTestIDs.feeRateCkbInput}
+                flex={1}
+                addOns={[
+                  {
+                    label: 'shannons/kB',
+                  },
+                ]}
+              />
+            </Form.Field>
+          </YStack>
+        </Form>
+      );
+    }
   }, [
     currentFeeType,
     customFee,
+    feeAlert,
     feeSymbol,
     form,
+    feeSelectorItems,
     handleFormValueOnChange,
     handleValidateComputeUnitPrice,
+    handleValidateDotExtraTip,
     handleValidateFeeRate,
+    handleValidateFeeRateCkb,
+    handleValidateFlatFee,
     handleValidateGasLimit,
     handleValidateGasPrice,
     handleValidateMaxBaseFee,
     handleValidatePriorityFee,
+    handleValidateSuiGasBudget,
+    handleValidateSuiGasPrice,
     intl,
+    priorityFeeAlert,
     recommendGasLimit.gasLimit,
     recommendPriorityFee.description,
     replaceTxMode,
@@ -1009,7 +1364,60 @@ function FeeEditor(props: IProps) {
         ? customFee
         : feeSelectorItems[currentFeeIndex]?.feeInfo) ?? {};
 
-    if (fee.gasEIP1559) {
+    if (fee.feeAlgo) {
+      let feeAlgo = new BigNumber(0);
+      if (currentFeeType === EFeeType.Custom) {
+        feeAlgo = new BigNumber(watchAllFields.flatFee || 0);
+      } else {
+        feeAlgo = new BigNumber(fee.feeAlgo.baseFee || 0);
+      }
+
+      const feeInNative = calculateTotalFeeNative({
+        amount: feeAlgo,
+        feeInfo: fee,
+        withoutBaseFee: true,
+      });
+
+      feeInfoItems = [
+        {
+          label: intl.formatMessage({ id: ETranslations.fee_fee }),
+          nativeValue: feeInNative,
+          nativeSymbol,
+          fiatValue: new BigNumber(feeInNative)
+            .times(nativeTokenPrice || 0)
+            .toFixed(),
+        },
+      ];
+    } else if (fee.feeDot) {
+      let extraTip = new BigNumber(0);
+      if (currentFeeType === EFeeType.Custom) {
+        extraTip = new BigNumber(watchAllFields.dotExtraTip || '0');
+      } else {
+        extraTip = new BigNumber(fee.feeDot.extraTipInDot || '0');
+      }
+
+      const max = new BigNumber(fee.gas?.gasLimit || '0')
+        .multipliedBy(fee.gas?.gasPrice || '0')
+        .plus(extraTip)
+        .toFixed();
+
+      const maxFeeInNative = calculateTotalFeeNative({
+        amount: max,
+        feeInfo: fee,
+        withoutBaseFee: true,
+      });
+
+      feeInfoItems = [
+        {
+          label: intl.formatMessage({ id: ETranslations.fee_fee }),
+          nativeValue: maxFeeInNative,
+          nativeSymbol,
+          fiatValue: new BigNumber(maxFeeInNative)
+            .times(nativeTokenPrice || 0)
+            .toFixed(),
+        },
+      ];
+    } else if (fee.gasEIP1559) {
       let limit = new BigNumber(0);
       let priorityFee = new BigNumber(0);
       let maxFee = new BigNumber(0);
@@ -1046,6 +1454,69 @@ function FeeEditor(props: IProps) {
               customSymbol: feeSymbol,
             }
           : null,
+        {
+          label: intl.formatMessage({ id: ETranslations.fee_expected_fee }),
+          nativeValue: expectedFeeInNative,
+          nativeSymbol,
+          fiatValue: new BigNumber(expectedFeeInNative)
+            .times(nativeTokenPrice || 0)
+            .toFixed(),
+        },
+        {
+          label: intl.formatMessage({ id: ETranslations.fee_max_fee }),
+          nativeValue: maxFeeInNative,
+          nativeSymbol,
+          fiatValue: new BigNumber(maxFeeInNative)
+            .times(nativeTokenPrice || 0)
+            .toFixed(),
+        },
+      ].filter(Boolean) as IFeeInfoItem[];
+    } else if (fee.feeBudget) {
+      let gasPrice = new BigNumber(0);
+
+      if (currentFeeType === EFeeType.Custom) {
+        gasPrice = new BigNumber(watchAllFields.gasSuiPrice || 0);
+      } else {
+        gasPrice = new BigNumber(fee.feeBudget.gasPrice);
+      }
+      const currFeeInfo = {
+        ...fee,
+        feeBudget: {
+          ...fee.feeBudget,
+          gasPrice: watchAllFields.gasSuiPrice,
+        },
+      };
+
+      const gasUsed = calculateSuiTotalFee({
+        feeInfo: currFeeInfo,
+      });
+
+      const maxFeeInNative = calculateTotalFeeNative({
+        amount: new BigNumber(watchAllFields.gasSuiBudget).shiftedBy(
+          -feeDecimals,
+        ),
+        feeInfo: currFeeInfo,
+      });
+
+      const expectedFeeInNative = calculateTotalFeeNative({
+        amount: gasUsed.shiftedBy(-feeDecimals),
+        feeInfo: currFeeInfo,
+      });
+
+      feeInfoItems = [
+        vaultSettings?.withL1BaseFee &&
+        new BigNumber(fee.common.baseFee ?? 0).gt(0)
+          ? {
+              label: intl.formatMessage({ id: ETranslations.fee_l1_base_fee }),
+              customValue: fee.common.baseFee,
+              customSymbol: feeSymbol,
+            }
+          : null,
+        {
+          label: intl.formatMessage({ id: ETranslations.global_gas_price }),
+          customValue: gasPrice.toFixed(),
+          customSymbol: feeSymbol,
+        },
         {
           label: intl.formatMessage({ id: ETranslations.fee_expected_fee }),
           nativeValue: expectedFeeInNative,
@@ -1116,11 +1587,6 @@ function FeeEditor(props: IProps) {
       });
 
       feeInfoItems = [
-        // {
-        //   label: 'vSize',
-        //   customValue: unsignedTxs[0]?.txSize?.toFixed() ?? '0',
-        //   customSymbol: 'vB',
-        // },
         {
           label: intl.formatMessage({ id: ETranslations.fee_fee_rate }),
           customValue: feeRate.toFixed() ?? '0',
@@ -1184,6 +1650,41 @@ function FeeEditor(props: IProps) {
             .toFixed(),
         },
       ];
+    } else if (fee.feeCkb) {
+      let feeRate = new BigNumber(0);
+      if (currentFeeType === EFeeType.Custom) {
+        feeRate = new BigNumber(watchAllFields.feeRateCkb || 0);
+      } else {
+        feeRate = new BigNumber(fee.feeCkb.feeRate || 0);
+      }
+
+      const max = calculateCkbTotalFee({
+        feeRate,
+        txSize: unsignedTxs[0]?.txSize || 0,
+        feeInfo: fee,
+      });
+
+      const feeInNative = calculateTotalFeeNative({
+        amount: max,
+        feeInfo: fee,
+        withoutBaseFee: true,
+      });
+
+      feeInfoItems = [
+        {
+          label: intl.formatMessage({ id: ETranslations.fee_fee_rate }),
+          customValue: feeRate.toFixed() ?? '0',
+          customSymbol: 'shannons/kB',
+        },
+        {
+          label: intl.formatMessage({ id: ETranslations.fee_fee }),
+          nativeValue: feeInNative,
+          nativeSymbol,
+          fiatValue: new BigNumber(feeInNative)
+            .times(nativeTokenPrice || 0)
+            .toFixed(),
+        },
+      ];
     }
 
     return (
@@ -1197,12 +1698,6 @@ function FeeEditor(props: IProps) {
             })}
           />
         ))}
-        {feeAlert && currentFeeType === EFeeType.Custom ? (
-          <Alert type="warning" mt="$4" title={feeAlert} />
-        ) : null}
-        {priorityFeeAlert && currentFeeType === EFeeType.Custom ? (
-          <Alert type="warning" mt="$4" title={priorityFeeAlert} />
-        ) : null}
       </>
     );
   }, [
@@ -1210,21 +1705,25 @@ function FeeEditor(props: IProps) {
     currentFeeType,
     customFee,
     estimateFeeParams?.estimateFeeParamsSol,
-    feeAlert,
     feeSelectorItems,
     feeSymbol,
+    feeDecimals,
     intl,
     nativeSymbol,
     nativeTokenPrice,
-    priorityFeeAlert,
     unsignedTxs,
     vaultSettings?.withL1BaseFee,
     watchAllFields.computeUnitPrice,
+    watchAllFields.dotExtraTip,
     watchAllFields.feeRate,
+    watchAllFields.feeRateCkb,
+    watchAllFields.flatFee,
     watchAllFields.gasLimit,
     watchAllFields.gasPrice,
     watchAllFields.maxBaseFee,
     watchAllFields.priorityFee,
+    watchAllFields.gasSuiBudget,
+    watchAllFields.gasSuiPrice,
   ]);
 
   const renderFeeDetails = useCallback(() => {
@@ -1309,7 +1808,7 @@ function FeeEditor(props: IProps) {
 
   return (
     <>
-      <ScrollView mx="$-5" px="$5" pb="$5" maxHeight="$72">
+      <ScrollView mx="$-5" px="$5" pb="$5" maxHeight="$80">
         <Stack gap="$5">
           {renderFeeTypeSelector()}
           {renderFeeEditorForm()}
@@ -1324,6 +1823,7 @@ function FeeEditor(props: IProps) {
         {isMultiTxs ? null : renderFeeOverview()}
         {vaultSettings?.editFeeEnabled ? (
           <Button
+            testID="send-callback-btn"
             mt="$4"
             disabled={isSaveFeeDisabled}
             variant="primary"

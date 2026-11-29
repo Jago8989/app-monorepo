@@ -2,11 +2,28 @@
 import BigNumber from 'bignumber.js';
 import TonWeb from 'tonweb';
 
-import { genAddressFromAddress } from '@onekeyhq/core/src/chains/ton/sdkTon';
-import type { IEncodedTxTon } from '@onekeyhq/core/src/chains/ton/types';
+import {
+  ETonSendMode,
+  genAddressFromAddress,
+} from '@onekeyhq/core/src/chains/ton/sdkTon';
+import type {
+  IDecodedTxExtraTon,
+  IEncodedTxTon,
+} from '@onekeyhq/core/src/chains/ton/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
-import type { IEncodedTx, IUnsignedTxPro } from '@onekeyhq/core/src/types';
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+  OneKeyWeb3RpcError,
+} from '@onekeyhq/shared/src/errors';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import tokenRebaseUtils from '@onekeyhq/shared/src/utils/tokenRebaseUtils';
 import type {
   IAddressValidation,
   IGeneralInputValidation,
@@ -15,12 +32,23 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
-import type { IEstimateFeeParams } from '@onekeyhq/shared/types/fee';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
+import type {
+  IEstimateFeeParams,
+  IFeeInfoUnit,
+} from '@onekeyhq/shared/types/fee';
+import type { IOnChainHistoryTx } from '@onekeyhq/shared/types/history';
+import { ESendPreCheckTimingEnum } from '@onekeyhq/shared/types/send';
 import {
   EDecodedTxActionType,
   EDecodedTxDirection,
   EDecodedTxStatus,
   type IDecodedTx,
+  type IDecodedTxAction,
+  type IDecodedTxTransferInfo,
 } from '@onekeyhq/shared/types/tx';
 
 import { VaultBase } from '../../base/VaultBase';
@@ -30,27 +58,35 @@ import { KeyringHardware } from './KeyringHardware';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { ClientTon } from './sdkTon/ClientTon';
 import {
-  decodePayload,
+  getTonHardwareSdkTransaction,
+  isSameTonAddress,
+  parseTonTransactionMessage,
+  usesTonHardwareAppRepresentation,
+} from './sdkTon/transactionParser';
+import {
   encodeComment,
   encodeJettonPayload,
   getAccountVersion,
-  getJettonData,
   getJettonWalletAddress,
   getWalletContractInstance,
   serializeUnsignedTransaction,
 } from './sdkTon/utils';
-import settings from './settings';
 
+import type { IWallet } from './sdkTon/utils';
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
+  IBuildOkxSwapEncodedTxParams,
   IBuildUnsignedTxParams,
   IGetPrivateKeyFromImportedParams,
   IGetPrivateKeyFromImportedResult,
+  INativeAmountInfo,
   IUpdateUnsignedTxParams,
   IValidateGeneralInputParams,
 } from '../../types';
@@ -102,7 +138,8 @@ export default class Vault extends VaultBase {
         const msg: IEncodedTxTon['messages'][0] = {
           address: transfer.to,
           amount,
-          sendMode: 3,
+          sendMode:
+            ETonSendMode.PAY_GAS_SEPARATELY + ETonSendMode.IGNORE_ERRORS,
         };
         if (transfer.memo) {
           msg.payload = await encodeComment(transfer.memo);
@@ -161,70 +198,139 @@ export default class Vault extends VaultBase {
   override async buildDecodedTx(
     params: IBuildDecodedTxParams,
   ): Promise<IDecodedTx> {
-    const encodedTx = params.unsignedTx.encodedTx as IEncodedTxTon;
+    const originalEncodedTx = params.unsignedTx.encodedTx as IEncodedTxTon;
+    const isHardware = accountUtils.isHwAccount({ accountId: this.accountId });
+    const appRepresentation =
+      usesTonHardwareAppRepresentation(originalEncodedTx);
+    const encodedTx =
+      !params.saveToLocalHistory && isHardware && !appRepresentation
+        ? getTonHardwareSdkTransaction(originalEncodedTx)
+        : originalEncodedTx;
     const swapInfo = params.unsignedTx.swapInfo;
     const from = await this.getAccountAddress();
     const network = await this.getNetwork();
     let toAddress = '';
-    let actions = await Promise.all(
-      encodedTx.messages.map(async (message) => {
-        const decodedPayload = decodePayload(message.payload);
-        if (decodedPayload.type === EDecodedTxActionType.ASSET_TRANSFER) {
-          let tokenAddress = message.jetton?.jettonMasterAddress ?? '';
-          let to = message.address;
-          let amount = message.amount.toString();
-          if (decodedPayload.jetton) {
-            to = message.jetton?.toAddress ?? decodedPayload.jetton.toAddress;
-            amount = decodedPayload.jetton.amount;
-            if (!tokenAddress) {
-              const jettonData = await getJettonData({
-                backgroundApi: this.backgroundApi,
-                networkId: network.id,
-                address: message.address,
-              }).catch((e) => {
-                console.error(e);
-              });
-              if (jettonData) {
-                tokenAddress = jettonData.jettonMinterAddress.toString();
-              }
-            }
-          }
-          const token = await this.backgroundApi.serviceToken.getToken({
-            networkId: network.id,
-            accountId: this.accountId,
-            tokenIdOnNetwork: tokenAddress,
-          });
-          if (token) {
-            amount = new BigNumber(amount).shiftedBy(-token.decimals).toFixed();
-          }
-          toAddress = to;
-          return this.buildTxTransferAssetAction({
-            from,
-            to,
-            transfers: [
-              {
-                from,
-                to,
-                amount,
-                icon: token?.logoURI ?? '',
-                symbol: token?.symbol ?? '',
-                name: token?.name ?? '',
-                tokenIdOnNetwork: token?.address ?? '',
-                isNative: token?.symbol === network.symbol,
-              },
-            ],
-          });
-        }
-        return {
+    const messageActions = await Promise.all(
+      encodedTx.messages.map(async (message): Promise<IDecodedTxAction[]> => {
+        const unknownAction: IDecodedTxAction = {
           type: EDecodedTxActionType.UNKNOWN,
           direction: EDecodedTxDirection.OTHER,
-          unknownAction: {
-            from,
-            to: message.address,
-          },
+          unknownAction: { from, to: message.address },
         };
+        const nativeTransfer: IDecodedTxTransferInfo = {
+          from,
+          to: message.address,
+          amount: new BigNumber(message.amount)
+            .shiftedBy(-network.decimals)
+            .toFixed(),
+          icon: '',
+          symbol: network.symbol,
+          name: network.symbol,
+          tokenIdOnNetwork: '',
+          isNative: true,
+        };
+        const buildUnknownActions = async (): Promise<IDecodedTxAction[]> => {
+          if (!new BigNumber(message.amount).gt(0)) return [unknownAction];
+          // Unknown contract effects do not hide the native value already
+          // committed by this message. Keep the interaction visible as well.
+          return [
+            unknownAction,
+            await this.buildTxTransferAssetAction({
+              from,
+              to: message.address,
+              transfers: [nativeTransfer],
+            }),
+          ];
+        };
+        const parsed = await parseTonTransactionMessage({
+          message,
+          from,
+          backgroundApi: this.backgroundApi,
+          networkId: network.id,
+        });
+        const decodedPayload = parsed.payload;
+        // Verified token outflows remain known when forwarded contract effects are not.
+        if (
+          parsed.jetton ||
+          (decodedPayload.type === EDecodedTxActionType.ASSET_TRANSFER &&
+            !decodedPayload.jetton)
+        ) {
+          const tokenAddress = parsed.jetton?.tokenAddress ?? '';
+          let to = message.address;
+          let amount = message.amount.toString();
+          // Determine native by transfer structure, not by symbol equality:
+          // the native-coin symbol is mutable (renamed TON -> GRAM) and can
+          // diverge from network.symbol; a token.symbol === network.symbol
+          // check would wrongly flip isNative and drop the max-send fee
+          // reservation. Only the signed payload determines the transfer type.
+          const isNativeTransfer = !decodedPayload.jetton;
+          if (decodedPayload.jetton) {
+            to = decodedPayload.jetton.toAddress;
+            amount = decodedPayload.jetton.amount;
+          }
+          const snapshotTokenInfo = params.transferPayload?.tokenInfo;
+          const snapshotMatchesToken = isSameTonAddress(
+            snapshotTokenInfo?.address,
+            tokenAddress,
+          );
+          const token =
+            (await this.backgroundApi.serviceToken.getToken({
+              networkId: network.id,
+              accountId: this.accountId,
+              tokenIdOnNetwork: tokenAddress,
+            })) ?? (snapshotMatchesToken ? snapshotTokenInfo : undefined);
+          if (!token && !isNativeTransfer) {
+            return buildUnknownActions();
+          }
+          // Keep the multiplier from the snapshot that rendered the
+          // confirmed amount; a fresh token lookup may have drifted.
+          // Compare canonical TON addresses because chain data may use raw
+          // addresses while the snapshot uses a friendly address. External
+          // requests have no transferPayload and use current token metadata.
+          // Native coins must never carry a multiplier.
+          let balanceMultiplier: string | undefined;
+          if (!isNativeTransfer) {
+            balanceMultiplier = snapshotMatchesToken
+              ? snapshotTokenInfo?.balanceMultiplier
+              : token?.balanceMultiplier;
+          }
+          amount = tokenRebaseUtils.applyBalanceMultiplier({
+            amount: new BigNumber(amount)
+              .shiftedBy(-(token?.decimals ?? network.decimals))
+              .toFixed(),
+            balanceMultiplier,
+          });
+          toAddress = to;
+          const transfers: IDecodedTxTransferInfo[] = [
+            {
+              from,
+              to,
+              amount,
+              icon: token?.logoURI ?? '',
+              symbol: token?.symbol ?? (isNativeTransfer ? network.symbol : ''),
+              name: token?.name ?? (isNativeTransfer ? network.symbol : ''),
+              tokenIdOnNetwork: token?.address ?? '',
+              isNative: isNativeTransfer,
+            },
+          ];
+          if (!isNativeTransfer && new BigNumber(message.amount).gt(0)) {
+            // Attached TON is a separate signed outflow, even if the Jetton
+            // wallet later refunds some of it to the payload's response address.
+            transfers.push(nativeTransfer);
+          }
+          const assetAction = await this.buildTxTransferAssetAction({
+            from,
+            to,
+            transfers,
+          });
+          return decodedPayload.type === EDecodedTxActionType.UNKNOWN
+            ? [unknownAction, assetAction]
+            : [assetAction];
+        }
+        return buildUnknownActions();
       }),
     );
+    let actions = messageActions.flat();
 
     if (swapInfo) {
       actions = [
@@ -258,9 +364,51 @@ export default class Vault extends VaultBase {
           gasLimit: feeInfo?.gas?.gasLimit ?? '0',
         },
       },
-      extraInfo: null,
+      extraInfo: {
+        memo: params.transferPayload?.memo,
+      },
       encodedTx,
     };
+  }
+
+  override async buildParseTransactionParams({
+    encodedTx,
+  }: {
+    encodedTx: IEncodedTx | undefined;
+  }): Promise<{ encodedTx: Partial<IEncodedTx> | undefined }> {
+    if (!encodedTx) {
+      return { encodedTx };
+    }
+    const transaction = encodedTx as IEncodedTxTon;
+    // Server parsing receives signing fields only. Hardware metadata remains
+    // available locally and is validated against the payload before use.
+    return {
+      encodedTx: {
+        from: transaction.from,
+        sequenceNo: transaction.sequenceNo,
+        validUntil: transaction.validUntil,
+        network: transaction.network,
+        messages: transaction.messages.map(
+          ({ address, amount, payload, stateInit, sendMode }) => ({
+            address,
+            amount,
+            payload,
+            stateInit,
+            sendMode,
+          }),
+        ),
+      },
+    };
+  }
+
+  override buildOnChainHistoryTxExtraInfo({
+    onChainHistoryTx,
+  }: {
+    onChainHistoryTx: IOnChainHistoryTx;
+  }): Promise<IDecodedTxExtraTon | null> {
+    const comment = onChainHistoryTx.sends?.[0]?.comment;
+    if (!comment) return Promise.resolve(null);
+    return Promise.resolve({ memo: comment });
   }
 
   override async buildUnsignedTx(
@@ -284,28 +432,18 @@ export default class Vault extends VaultBase {
       encodedTx.sequenceNo = params.nonceInfo.nonce;
     }
 
-    if (encodedTx.sequenceNo === 0 && !encodedTx.messages[0].stateInit) {
-      const account = await this.getAccount();
-      const wallet = getWalletContractInstance({
-        version: getAccountVersion(account.id),
-        publicKey: account.pub ?? '',
-        backgroundApi: this.backgroundApi,
-        networkId: this.networkId,
-      });
-      const stateInit = await wallet.createStateInit();
-      encodedTx.messages[0].stateInit = Buffer.from(
-        await stateInit.stateInit.toBoc(),
-      ).toString('base64');
-    }
-
-    const validUntil = Math.floor(Date.now() / 1000) + 60 * 3;
+    const maxValidUntil = Math.floor(Date.now() / 1000) + 60 * 5;
+    const nowUnix = Math.floor(Date.now() / 1000);
     if (!encodedTx.validUntil) {
-      encodedTx.validUntil = validUntil;
+      encodedTx.validUntil = maxValidUntil;
     } else if (encodedTx.validUntil.toString().length > 10) {
       encodedTx.validUntil = Math.floor(encodedTx.validUntil / 1000);
     }
-    if (encodedTx.validUntil < validUntil) {
-      encodedTx.validUntil = validUntil;
+    if (
+      encodedTx.validUntil > maxValidUntil ||
+      encodedTx.validUntil < nowUnix
+    ) {
+      encodedTx.validUntil = maxValidUntil;
     }
 
     if (params.nativeAmountInfo && params.nativeAmountInfo.maxSendAmount) {
@@ -316,7 +454,19 @@ export default class Vault extends VaultBase {
         accountId: this.accountId,
         tokenIdOnNetwork: jetton ? jetton.jettonMasterAddress : '',
       });
-      const amount = new BigNumber(params.nativeAmountInfo.maxSendAmount)
+      // nativeAmountInfo.maxSendAmount is only ever produced for native-only
+      // max-sends (see usePreCheckTokenBalance's isSendNativeTokenOnly gate),
+      // so the reachable case here is native and must NEVER be divided by a
+      // multiplier — native coins are never scaled-UI assets. The jetton arm
+      // is defensive only, covering a hypothetical future/dApp jetton
+      // max-send path that does not exist today.
+      const amount = new BigNumber(
+        tokenRebaseUtils.removeBalanceMultiplier({
+          amount: params.nativeAmountInfo.maxSendAmount,
+          balanceMultiplier: jetton ? token?.balanceMultiplier : undefined,
+          decimals: token?.decimals ?? 0,
+        }),
+      )
         .shiftedBy(token?.decimals ?? 0)
         .toFixed(0, BigNumber.ROUND_FLOOR);
       if (encodedTx.messages[0].jetton) {
@@ -375,7 +525,6 @@ export default class Vault extends VaultBase {
     params: IValidateGeneralInputParams,
   ): Promise<IGeneralInputValidation> {
     const { result } = await this.baseValidateGeneralInput(params);
-    result.deriveInfoItems = Object.values(settings.accountDeriveInfo);
     return result;
   }
 
@@ -387,31 +536,160 @@ export default class Vault extends VaultBase {
   }> {
     const encodedTx = params.encodedTx as IEncodedTxTon;
     const account = await this.getAccount();
-    const version = getAccountVersion(account.id);
-    const serializeUnsignedTx = await serializeUnsignedTransaction({
-      version,
-      encodedTx,
+    const wallet = getWalletContractInstance({
+      version: getAccountVersion(account.id),
+      publicKey: account.pub ?? '',
       backgroundApi: this.backgroundApi,
       networkId: this.networkId,
+    }) as unknown as IWallet;
+    const validUntil = encodedTx.validUntil;
+    if (
+      validUntil !== undefined &&
+      (Number.isNaN(validUntil) ||
+        validUntil === null ||
+        validUntil < Date.now() / 1000)
+    ) {
+      throw new OneKeyLocalError('Transaction has expired');
+    }
+
+    // check messages
+    if (encodedTx.messages.length === 0) {
+      throw new OneKeyLocalError('Bad request: Empty messages');
+    }
+
+    // check address and amount
+    for (const message of encodedTx.messages) {
+      if (!('address' in message && 'amount' in message)) {
+        throw new OneKeyLocalError('Bad request: Invalid message');
+      }
+      if (typeof message.amount !== 'string') {
+        throw new OneKeyLocalError('Bad request: Invalid amount');
+      }
+      // raw address type throw error
+      if (message.address.startsWith('0:')) {
+        throw new OneKeyWeb3RpcError(1, 'Wrong address format');
+      }
+    }
+
+    const serializeUnsignedTx = await serializeUnsignedTransaction({
+      contract: wallet,
+      encodedTx,
     });
+
     return {
       encodedTx: {
-        body: Buffer.from(await serializeUnsignedTx.body.toBoc(false)).toString(
-          'base64',
-        ),
-        // eslint-disable-next-line spellcheck/spell-checker
+        ...encodedTx,
+        body: Buffer.from(
+          serializeUnsignedTx.signingMessage.toBoc({ idx: false }),
+        ).toString('base64'),
+
+        // oxlint-disable-next-line @cspell/spellchecker
         ignore_chksig: true,
-        init_code: serializeUnsignedTx.code
-          ? Buffer.from(await serializeUnsignedTx.code.toBoc(false)).toString(
-              'base64',
-            )
+        init_code: serializeUnsignedTx.init_code
+          ? Buffer.from(
+              serializeUnsignedTx.init_code.toBoc({ idx: false }),
+            ).toString('base64')
           : undefined,
-        init_data: serializeUnsignedTx.data
-          ? Buffer.from(await serializeUnsignedTx.data.toBoc(false)).toString(
-              'base64',
-            )
+        init_data: serializeUnsignedTx.init_data
+          ? Buffer.from(
+              serializeUnsignedTx.init_data.toBoc({ idx: false }),
+            ).toString('base64')
           : undefined,
       } as unknown as IEncodedTx,
     };
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new ClientTon({ url: params.rpcUrl });
+    const start = performance.now();
+    const { blockHeight } = await client.getMasterChainInfo();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: blockHeight,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const client = new ClientTon({ url: rpcUrl });
+    const txId = await client.sendBocReturnHash({ boc: signedTx.rawTx });
+    console.log('broadcastTransaction END:', {
+      txid: txId,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: txId,
+    };
+  }
+
+  override async buildOkxSwapEncodedTx(
+    params: IBuildOkxSwapEncodedTxParams,
+  ): Promise<IEncodedTx> {
+    const { okxTx } = params;
+    const { from, to, value, data } = okxTx;
+    const network = await this.getNetwork();
+    const amount = new BigNumber(value).shiftedBy(-network.decimals).toFixed();
+    const message = {
+      address: to,
+      amount: TonWeb.utils.toNano(amount).toString(),
+      payload: data,
+    };
+    const fromAddress = await this.getAccountAddress();
+    if (from !== fromAddress) {
+      throw new OneKeyInternalError('Invalid from address');
+    }
+    return {
+      from,
+      to,
+      messages: [message],
+    };
+  }
+
+  override async precheckUnsignedTx(params: {
+    unsignedTx: IUnsignedTxPro;
+    precheckTiming: ESendPreCheckTimingEnum;
+    nativeAmountInfo?: INativeAmountInfo;
+    feeInfo?: IFeeInfoUnit;
+  }): Promise<boolean> {
+    if (params.precheckTiming !== ESendPreCheckTimingEnum.Confirm) {
+      return true;
+    }
+
+    const resp =
+      await this.backgroundApi.serviceAccountProfile.fetchAccountDetails({
+        networkId: this.networkId,
+        accountId: this.accountId,
+        withNetWorth: true,
+      });
+    const nativeBalance = new BigNumber(resp.balance ?? '0');
+    const { encodedTx } = params.unsignedTx;
+    const messages = (encodedTx as IEncodedTxTon).messages;
+    const amount = messages.reduce(
+      (acc, current) => acc.plus(new BigNumber(current.amount)),
+      new BigNumber('0'),
+    );
+    const balanceDiff = nativeBalance.minus(amount);
+
+    if (balanceDiff.isGreaterThanOrEqualTo(0)) {
+      return true;
+    }
+
+    const network = await this.getNetwork();
+    throw new OneKeyInternalError({
+      key: ETranslations.swap_page_toast_insufficient_balance_content,
+      info: {
+        token: network.symbol,
+        number: amount.shiftedBy(-network.decimals).toFixed(),
+      },
+    });
   }
 }

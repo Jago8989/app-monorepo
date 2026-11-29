@@ -4,6 +4,7 @@ import { useIntl } from 'react-intl';
 
 import { Page } from '@onekeyhq/components';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import type { IChainSelectorParams } from '@onekeyhq/shared/src/routes/chainSelector';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 
 import { ChainSelectorListView } from './ChainSelectorListView';
@@ -14,9 +15,15 @@ type IPureChainSelectorProps = {
   title?: string;
   networkId?: string;
   onPressItem?: (network: IServerNetwork) => void;
-
   unavailable?: IServerNetwork[];
   grouped?: boolean;
+  recentNetworksEnabled?: boolean;
+  accountNetworkValues?: Record<string, string>;
+  accountNetworkValueCurrency?: string;
+  hideLowValueNetworkValue?: boolean;
+  groupByNetworkValue?: boolean;
+  highlightSelected?: boolean;
+  featuredNetwork?: IChainSelectorParams['featuredNetwork'];
 };
 
 export const PureChainSelector: FC<IPureChainSelectorProps> = ({
@@ -26,6 +33,13 @@ export const PureChainSelector: FC<IPureChainSelectorProps> = ({
   onPressItem,
   unavailable,
   grouped = true,
+  recentNetworksEnabled = true,
+  accountNetworkValues,
+  accountNetworkValueCurrency,
+  hideLowValueNetworkValue,
+  groupByNetworkValue,
+  highlightSelected,
+  featuredNetwork,
 }) => {
   const intl = useIntl();
 
@@ -43,12 +57,22 @@ export const PureChainSelector: FC<IPureChainSelectorProps> = ({
             networks={networks}
             onPressItem={onPressItem}
             unavailable={unavailable}
+            recentNetworksEnabled={recentNetworksEnabled}
+            accountNetworkValues={accountNetworkValues}
+            accountNetworkValueCurrency={accountNetworkValueCurrency}
+            hideLowValueNetworkValue={hideLowValueNetworkValue}
+            groupByNetworkValue={groupByNetworkValue}
+            highlightSelected={highlightSelected}
           />
         ) : (
           <ChainSelectorListView
             networkId={networkId}
             networks={networks}
             onPressItem={onPressItem}
+            accountNetworkValues={accountNetworkValues}
+            accountNetworkValueCurrency={accountNetworkValueCurrency}
+            hideLowValueNetworkValue={hideLowValueNetworkValue}
+            featuredNetwork={featuredNetwork}
           />
         )}
       </Page.Body>

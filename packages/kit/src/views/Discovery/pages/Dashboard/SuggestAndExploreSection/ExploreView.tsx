@@ -12,7 +12,6 @@ import {
   XStack,
   useMedia,
 } from '@onekeyhq/components';
-import { ImageSource } from '@onekeyhq/components/src/primitives/Image/ImageSource';
 import useConfigurableChainSelector from '@onekeyhq/kit/src/views/ChainSelector/hooks/useChainSelector';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
@@ -99,7 +98,7 @@ export function ExploreView({
     if (isEmpty) {
       return (
         <Empty
-          icon="SearchOutline"
+          illustration="QuestionMark"
           title={intl.formatMessage({ id: ETranslations.global_no_results })}
         />
       );
@@ -111,7 +110,7 @@ export function ExploreView({
             (_, index) =>
               ({
                 dappId: index.toString(),
-              } as IDApp),
+              }) as IDApp,
           ),
           chunkSize,
         ),
@@ -137,6 +136,7 @@ export function ExploreView({
     <>
       <XStack py="$2">
         <Select
+          testID="discovery-open-chain-selector-select"
           title={intl.formatMessage({ id: ETranslations.explore_categories })}
           items={selectOptions}
           value={selectedCategory}
@@ -194,13 +194,7 @@ export function ExploreView({
             });
           }}
         >
-          <Image w="$5" h="$5">
-            <ImageSource
-              source={{
-                uri: selectedNetwork?.logoURI ?? '',
-              }}
-            />
-          </Image>
+          <Image size="$5" source={{ uri: selectedNetwork?.logoURI ?? '' }} />
           <XStack maxWidth={119}>
             <SizableText size="$bodyMdMedium" px="$1" numberOfLines={1}>
               {selectedNetwork?.name ?? ''}

@@ -14,8 +14,8 @@ import {
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import { EModalSendRoutes } from '@onekeyhq/shared/src/routes';
-import type { IModalSendParamList } from '@onekeyhq/shared/src/routes';
+import { EModalSignatureConfirmRoutes } from '@onekeyhq/shared/src/routes';
+import type { IModalSignatureConfirmParamList } from '@onekeyhq/shared/src/routes';
 
 import type {
   NavigationAction,
@@ -24,7 +24,7 @@ import type {
 
 function SendConfirmFromDApp() {
   const navigation = useNavigation();
-  const pendingAction = useRef<StackActionType>();
+  const pendingAction = useRef<StackActionType>(undefined);
   const {
     $sourceInfo,
     encodedTx,
@@ -44,6 +44,10 @@ function SendConfirmFromDApp() {
     _$t: number | undefined;
   }>();
 
+  console.log('SendConfirmFromDApp Start:', {
+    encodedTx,
+  });
+
   const dappApprove = useDappApproveAction({
     id: $sourceInfo?.id ?? '',
     closeWindowAfterResolved: true,
@@ -51,15 +55,20 @@ function SendConfirmFromDApp() {
 
   const isNavigateNewPageRef = useRef(false);
 
+  const signatureConfirmRoute = EModalSignatureConfirmRoutes.TxConfirm;
+
   const dispatchAction = useCallback(
     (action: NavigationAction | ((state: any) => NavigationAction)) => {
       isNavigateNewPageRef.current = true;
       const timerId = setTimeout(() => {
         dappApprove.reject();
-      }, 1200);
-      appEventBus.once(EAppEventBusNames.SendConfirmContainerMounted, () => {
-        clearTimeout(timerId);
-      });
+      }, 5000);
+      appEventBus.once(
+        EAppEventBusNames.SignatureConfirmContainerMounted,
+        () => {
+          clearTimeout(timerId);
+        },
+      );
       navigation.dispatch(action);
     },
     [dappApprove, navigation],
@@ -81,8 +90,7 @@ function SendConfirmFromDApp() {
         dappDomain: $sourceInfo.origin,
         action: 'SendTxn',
         network: networkId,
-        // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-        failReason: error ? `${error?.message ?? error}` : undefined,
+        failReason: error ? (error?.message ?? String(error)) : undefined,
       });
     },
     [$sourceInfo, networkId],
@@ -120,7 +128,7 @@ function SendConfirmFromDApp() {
           if (encodedTxWithFee === '') {
             feeInfoEditable = false;
           } else {
-            feeInfoEditable = true;
+            feeInfoEditable = feeInfoEditable && true; // Keep false if Soroban
             newEncodedTx = encodedTxWithFee;
           }
         }
@@ -132,22 +140,24 @@ function SendConfirmFromDApp() {
             encodedTx: newEncodedTx,
             transfersInfo,
           });
-        const params: IModalSendParamList[EModalSendRoutes.SendConfirm] = {
-          networkId,
-          accountId,
-          unsignedTxs: [unsignedTx],
-          sourceInfo: $sourceInfo,
-          signOnly,
-          useFeeInTx,
-          feeInfoEditable,
-          onSuccess: (result) => sendConfirmCallback(result, undefined),
-          onFail: (error) => sendConfirmCallback(null, error),
-          // @ts-ignore
-          _disabledAnimationOfNavigate: true,
-          _$t,
-        };
-        // replace router to SendConfirm
-        action = StackActions.replace(EModalSendRoutes.SendConfirm, params);
+        const params: IModalSignatureConfirmParamList[EModalSignatureConfirmRoutes.TxConfirm] =
+          {
+            networkId,
+            accountId,
+            unsignedTxs: [unsignedTx],
+            sourceInfo: $sourceInfo,
+            signOnly,
+            useFeeInTx,
+            feeInfoEditable,
+            gasAccountScenario: 'dapp',
+            onSuccess: (result) => sendConfirmCallback(result, undefined),
+            onFail: (error) => sendConfirmCallback(null, error),
+            // @ts-ignore
+            _disabledAnimationOfNavigate: true,
+            _$t,
+          };
+        // Replace the DApp entry screen with the shared TxConfirm page.
+        action = StackActions.replace(signatureConfirmRoute, params);
       }
 
       if (action) {
@@ -176,12 +186,18 @@ function SendConfirmFromDApp() {
     useFeeInTx,
     dispatchAction,
     sendConfirmCallback,
+    signatureConfirmRoute,
   ]);
 
   return (
     <Page onClose={handlePageClose}>
-      <Page.Body>
-        <Stack h="100%" justifyContent="center" alignContent="center">
+      <Page.Body bg="$bgApp">
+        <Stack
+          h="100%"
+          justifyContent="center"
+          alignContent="center"
+          bg="$bgApp"
+        >
           <Spinner size="large" />
         </Stack>
       </Page.Body>
@@ -189,4 +205,4 @@ function SendConfirmFromDApp() {
   );
 }
 
-export { SendConfirmFromDApp };
+export default SendConfirmFromDApp;

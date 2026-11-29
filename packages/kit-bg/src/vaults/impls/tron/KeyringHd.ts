@@ -1,7 +1,5 @@
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
-import { decrypt, ed25519 } from '@onekeyhq/core/src/secret';
 import type { ISignedTxPro } from '@onekeyhq/core/src/types';
-import { NotImplemented } from '@onekeyhq/shared/src/errors';
 
 import { KeyringHdBase } from '../../base/KeyringHdBase';
 
@@ -12,6 +10,7 @@ import type {
   IGetPrivateKeysParams,
   IGetPrivateKeysResult,
   IPrepareHdAccountsParams,
+  ISignMessageParams,
   ISignTransactionParams,
 } from '../../types';
 
@@ -27,6 +26,9 @@ export class KeyringHd extends KeyringHdBase {
   override async prepareAccounts(
     params: IPrepareHdAccountsParams,
   ): Promise<IDBAccount[]> {
+    // if (params) {
+    //   throw new OneKeyLocalError('Tron HD Account is not supported');
+    // }
     return this.basePrepareAccountsHd(params);
   }
 
@@ -36,8 +38,8 @@ export class KeyringHd extends KeyringHdBase {
     return this.baseSignTransaction(params);
   }
 
-  override async signMessage(): Promise<string[]> {
-    throw new NotImplemented();
+  override async signMessage(params: ISignMessageParams): Promise<string[]> {
+    return this.baseSignMessage(params);
   }
 
   override async exportAccountSecretKeys(

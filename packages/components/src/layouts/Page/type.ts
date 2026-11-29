@@ -1,6 +1,7 @@
 import type { PropsWithChildren } from 'react';
 
 import type { IFooterActionsProps } from './PageFooterActions';
+import type { IStackProps } from '../../primitives';
 import type { IScrollViewProps } from '../ScrollView';
 
 export interface IPageLifeCycle {
@@ -14,23 +15,69 @@ export interface IPageLifeCycle {
   onConfirm?: () => void;
   // registers a callback to be called when the page closed.
   onClose?: (extra?: { flag?: string }) => void;
+  // registers a callback to be called when the page needs to redirect.
+  onRedirected?: () => void;
+  // determines whether to redirect the page.
+  shouldRedirect?: () => boolean;
 }
 
 export type IBasicPageProps = PropsWithChildren<
   {
     fullPage?: boolean;
-    /* enable the insets that you use to determine the safe area for this view. the default value is true  */
+    /** @platform cross-platform
+     * @description Enable the insets that you use to determine the safe area for this view. The default value is true
+     *  @default false
+     */
     safeAreaEnabled?: boolean;
-    /* skip loading view. the default value is false  */
-    skipLoading?: boolean;
-    /* scrollEnabled. When false, the view cannot be scrolled via interaction.  */
+    /** @platform cross-platform
+     * @description ScrollEnabled. When false, the view cannot be scrolled via interaction.
+     * Note: If there are other scroll containers within the page, it may cause scroll conflicts on Native platforms.
+     * @default false
+     */
     scrollEnabled?: boolean;
     scrollProps?: Omit<IScrollViewProps, 'children'>;
+    /** @platform cross-platform
+     * @description Test ID for end-to-end testing.
+     */
+    testID?: string;
+    /** @platform cross-platform
+     * @description Background color for the page root, including safe areas.
+     * @default $bgApp
+     */
+    backgroundColor?: IStackProps['backgroundColor'];
   } & IPageLifeCycle
 >;
 
+export type IPageFooterSafeAreaBottomMode = 'container' | 'content';
+
 export type IPageFooterProps = PropsWithChildren<
-  IFooterActionsProps & { disableKeyboardAnimation?: boolean }
+  IFooterActionsProps & {
+    disableKeyboardAnimation?: boolean;
+    /**
+     * Controls which layer owns the footer bottom safe-area spacing.
+     * `container` lets Page.Footer handle it; `content` is for custom content
+     * that already applies the native bottom inset itself.
+     * @default container
+     */
+    safeAreaBottomMode?: IPageFooterSafeAreaBottomMode;
+  }
 >;
 
-export type IPageProps = IBasicPageProps;
+export type IPageDirectFooterProps = IPageFooterProps & {
+  enabled?: boolean;
+};
+
+export type IPageProps = IBasicPageProps & {
+  /**
+   * Opts into rendering with the page; disabled by default. When disabling it
+   * while mounted, retain the object with enabled=false and current content
+   * until the registered Page.Footer takes over.
+   */
+  directFooter?: IPageDirectFooterProps;
+};
+
+export type IPageContentContainerLayout = 'full' | 'regular' | 'compact';
+export type IPageContentContainerProps = Omit<IStackProps, 'layout'> & {
+  layout?: IPageContentContainerLayout;
+  padded?: boolean;
+};

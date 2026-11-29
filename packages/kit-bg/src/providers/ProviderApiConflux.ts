@@ -12,9 +12,14 @@ import {
   providerApiMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import { toBigIntHex } from '@onekeyhq/shared/src/utils/numberUtils';
 import { EMessageTypesEth } from '@onekeyhq/shared/types/message';
+import type {
+  IAccountToken,
+  IConfluxWatchAssetParameter,
+} from '@onekeyhq/shared/types/token';
 
 import { vaultFactory } from '../vaults/factory';
 
@@ -25,6 +30,11 @@ import type {
   IJsBridgeMessagePayload,
   IJsonRpcRequest,
 } from '@onekeyfe/cross-inpage-provider-types';
+
+function normalizeSigningAddress(address: string) {
+  const { hexAddress, netId } = conflux.address.decodeCfxAddress(address);
+  return `${netId}:${hexAddress.toString('hex')}`;
+}
 
 @backgroundClass()
 class ProviderApiConflux extends ProviderApiBase {
@@ -72,10 +82,12 @@ class ProviderApiConflux extends ProviderApiBase {
   async _showSignMessageModal(
     request: IJsBridgeMessagePayload,
     unsignedMessage: any,
+    address: unknown,
   ) {
-    const { accountInfo: { accountId, networkId } = {} } = (
+    const { account, accountInfo: { accountId, networkId } = {} } = (
       await this.getAccountsInfo(request)
     )[0];
+    this.assertAccountAddress(account, address, normalizeSigningAddress);
 
     return this.backgroundApi.serviceDApp.openSignMessageModal({
       request,
@@ -174,6 +186,7 @@ class ProviderApiConflux extends ProviderApiBase {
     request: IJsBridgeMessagePayload,
     ...params: any[]
   ) {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return
     return this.rpcCall({
       ...request,
       data: {
@@ -209,9 +222,14 @@ class ProviderApiConflux extends ProviderApiBase {
   ) {
     defaultLogger.discovery.dapp.dappRequest({ request });
 
-    const { accountInfo: { accountId, networkId } = {} } = (
+    const { account, accountInfo: { accountId, networkId } = {} } = (
       await this.getAccountsInfo(request)
     )[0];
+    this.assertAccountAddress(
+      account,
+      transaction.from,
+      normalizeSigningAddress,
+    );
 
     const gasPrice = new BigNumber(transaction.gasPrice ?? 0);
 
@@ -235,11 +253,15 @@ class ProviderApiConflux extends ProviderApiBase {
   @providerApiMethod()
   cfx_signTypedData_v4(request: IJsBridgeMessagePayload, ...messages: any[]) {
     defaultLogger.discovery.dapp.dappRequest({ request });
-    return this._showSignMessageModal(request, {
-      type: EMessageTypesEth.TYPED_DATA_V4,
-      message: messages[1],
-      payload: messages,
-    });
+    return this._showSignMessageModal(
+      request,
+      {
+        type: EMessageTypesEth.TYPED_DATA_V4,
+        message: messages[1],
+        payload: messages,
+      },
+      messages[0],
+    );
   }
 
   @providerApiMethod()
@@ -252,21 +274,29 @@ class ProviderApiConflux extends ProviderApiBase {
     defaultLogger.discovery.dapp.dappRequest({ request });
     const message = messages[0];
 
-    return this._showSignMessageModal(request, {
-      type: EMessageTypesEth.PERSONAL_SIGN,
-      message,
-      payload: messages,
-    });
+    return this._showSignMessageModal(
+      request,
+      {
+        type: EMessageTypesEth.PERSONAL_SIGN,
+        message,
+        payload: messages,
+      },
+      messages[1],
+    );
   }
 
   @providerApiMethod()
   cfx_sign(request: IJsBridgeMessagePayload, ...messages: any[]) {
     defaultLogger.discovery.dapp.dappRequest({ request });
-    return this._showSignMessageModal(request, {
-      type: EMessageTypesEth.ETH_SIGN,
-      message: messages[1],
-      payload: messages,
-    });
+    return this._showSignMessageModal(
+      request,
+      {
+        type: EMessageTypesEth.ETH_SIGN,
+        message: messages[1],
+        payload: messages,
+      },
+      messages[0],
+    );
   }
 
   @providerApiMethod()
@@ -328,10 +358,44 @@ class ProviderApiConflux extends ProviderApiBase {
     throw web3Errors.provider.unsupportedMethod();
   }
 
-  @permissionRequired()
   @providerApiMethod()
-  async wallet_watchAsset() {
-    throw web3Errors.provider.unsupportedMethod();
+  async wallet_watchAsset(
+    request: IJsBridgeMessagePayload,
+    params: IConfluxWatchAssetParameter,
+  ) {
+    const {
+      accountInfo: {
+        walletId,
+        accountId,
+        networkId,
+        indexedAccountId,
+        deriveType,
+      } = {},
+    } = (await this.getAccountsInfo(request))[0];
+    const contractAddress = params.options.address;
+    if (!contractAddress) {
+      throw web3Errors.rpc.invalidParams('contractAddress is required');
+    }
+
+    try {
+      await this.backgroundApi.serviceDApp.openAddCustomTokenModal({
+        request,
+        token: {
+          address: contractAddress,
+        } as IAccountToken,
+        walletId: walletId ?? '',
+        isOthersWallet: accountUtils.isOthersWallet({
+          walletId: walletId ?? '',
+        }),
+        indexedAccountId,
+        accountId: accountId ?? '',
+        networkId: networkId ?? '',
+        deriveType: deriveType ?? 'default',
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

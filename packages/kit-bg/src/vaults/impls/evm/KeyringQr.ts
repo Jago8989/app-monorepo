@@ -1,5 +1,6 @@
 import { TransactionTypes } from '@ethersproject/transactions';
 import HDKey from 'hdkey';
+import { omit } from 'lodash';
 
 import type { CoreChainApiBase } from '@onekeyhq/core/src/base/CoreChainApiBase';
 import {
@@ -29,6 +30,7 @@ import type {
 import {
   OneKeyErrorAirGapAccountNotFound,
   OneKeyErrorAirGapInvalidQrCode,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
@@ -44,6 +46,7 @@ import type { IDBAccount } from '../../../dbs/local/types';
 import type {
   IGetChildPathTemplatesParams,
   IGetChildPathTemplatesResult,
+  INormalizeGetMultiAccountsPathParams,
   IPrepareQrAccountsParams,
   IQrWalletGetVerifyAddressChainParamsQuery,
   IQrWalletGetVerifyAddressChainParamsResult,
@@ -88,29 +91,43 @@ export class KeyringQr extends KeyringQrBase {
   override getChildPathTemplates(
     params: IGetChildPathTemplatesParams,
   ): IGetChildPathTemplatesResult {
-    const { airGapAccount, index } = params;
+    const { airGapAccount } = params;
     // TODO get deriveType by path
-    if (
-      airGapAccount.note &&
-      airGapAccount.note === EAirGapAccountNoteEvm.Standard
-    ) {
+    if (airGapAccount.note === EAirGapAccountNoteEvm.Standard) {
+      // The xpub at m/44'/60'/0' covers both Standard children (0/i) and
+      // LedgerLegacy children (i) via public derivation. Real signer firmware
+      // exports this xpub with note=Standard regardless of which derive type
+      // the user asked for, so we accept both subtrees here.
       return {
-        childPathTemplates: ['0/*'],
+        childPathTemplates: ['0/*', '*'],
+      };
+    }
+    if (airGapAccount.note === EAirGapAccountNoteEvm.LedgerLegacy) {
+      return {
+        childPathTemplates: ['*'],
       };
     }
     return {
       childPathTemplates: [
         '0/*', // standard
+        '*', // ledger legacy
         '0/0', // ledger live
       ],
     };
+  }
+
+  override async normalizeGetMultiAccountsPath(
+    params: INormalizeGetMultiAccountsPathParams,
+  ): Promise<string> {
+    const sdk = getAirGapSdk();
+    return sdk.eth.normalizeGetMultiAccountsPath(params.path);
   }
 
   generateSignRequest(
     params: IAirGapGenerateSignRequestParamsEvm,
   ): Promise<AirGapUR> {
     if (!params.xfp) {
-      throw new Error('xfp not found');
+      throw new OneKeyLocalError('xfp not found');
     }
     const sdk = getAirGapSdk();
     const signRequestUr = sdk.eth.generateSignRequest({
@@ -125,10 +142,10 @@ export class KeyringQr extends KeyringQrBase {
     try {
       const sig = sdk.eth.parseSignature(ur);
       return Promise.resolve(sig);
-    } catch (error) {
-      // eslint-disable-next-line spellcheck/spell-checker
+    } catch (_error) {
+      // oxlint-disable-next-line @cspell/spellchecker
       // ERROR throw from node_modules/@keystonehq/keystone-sdk/dist/chains/ethereum.js
-      //        throw new Error('type not match');
+      //        throw new OneKeyLocalError('type not match');
       throw new OneKeyErrorAirGapInvalidQrCode();
     }
   }
@@ -154,7 +171,7 @@ export class KeyringQr extends KeyringQrBase {
         }
 
         if (!dataType) {
-          throw new Error(
+          throw new OneKeyLocalError(
             `Unsupported message type: ${dataType || 'undefined'}`,
           );
         }
@@ -200,8 +217,11 @@ export class KeyringQr extends KeyringQrBase {
     params: ISignTransactionParams,
   ): Promise<ISignedTxPro> {
     const encodedTx = params.unsignedTx.encodedTx as IEncodedTxEvm;
-    const { tx, serializedTxWithout0x, digest } = packUnsignedTxForSignEvm({
-      encodedTx,
+    // The air-gap firmware parses typed transactions as EIP-1559 only and
+    // fails to sign one whose access list is not empty, so the list is left
+    // out here. It only affects gas accounting, not what the tx executes.
+    const { tx, serializedTxWithout0x } = packUnsignedTxForSignEvm({
+      encodedTx: omit(encodedTx, 'accessList'),
     });
     let dataType = EAirGapDataTypeEvm.transaction;
     if (tx.type === TransactionTypes.eip1559) {
@@ -232,7 +252,6 @@ export class KeyringQr extends KeyringQrBase {
           checkIsDefined(signatureUr),
         );
         const signatureHex = signature.signature;
-        const origin = signature.origin || '';
 
         // const verifyMessageFn = verifyMessage;
         // // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -278,7 +297,7 @@ export class KeyringQr extends KeyringQrBase {
   }
 
   override async getVerifyAddressChainParams(
-    query: IQrWalletGetVerifyAddressChainParamsQuery,
+    _query: IQrWalletGetVerifyAddressChainParamsQuery,
   ): Promise<IQrWalletGetVerifyAddressChainParamsResult> {
     const chainId = await this.getNetworkChainId();
     return {
@@ -317,7 +336,7 @@ export class KeyringQr extends KeyringQrBase {
           if (childPathTemplate) {
             const xpub = airGapAccount?.extendedPublicKey;
             if (!xpub) {
-              throw new Error('xpub not found');
+              throw new OneKeyLocalError('xpub not found');
             }
             let hdk = HDKey.fromExtendedKey(xpub);
             const childPath = accountUtils.buildPathFromTemplate({
@@ -329,7 +348,7 @@ export class KeyringQr extends KeyringQrBase {
           }
 
           if (!publicKey) {
-            throw new Error('publicKey not found');
+            throw new OneKeyLocalError('publicKey not found');
           }
 
           const networkInfo = await this.getCoreApiNetworkInfo();
@@ -338,7 +357,7 @@ export class KeyringQr extends KeyringQrBase {
             networkInfo,
           });
           if (!addressInfo) {
-            throw new Error('addressInfo not found');
+            throw new OneKeyLocalError('addressInfo not found');
           }
           const { normalizedAddress } = await this.vault.validateAddress(
             addressInfo.address,

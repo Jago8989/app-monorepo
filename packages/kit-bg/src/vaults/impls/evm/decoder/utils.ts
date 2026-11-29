@@ -2,6 +2,7 @@ import { isNil, isString } from 'lodash';
 
 import { ethers } from '@onekeyhq/core/src/chains/evm/sdkEvm/ethers';
 import type { IEncodedTxEvm } from '@onekeyhq/core/src/chains/evm/types';
+import { checkIsEmptyData } from '@onekeyhq/shared/src/utils/evmUtils';
 
 export const InfiniteAmountText = 'Infinite';
 export const InfiniteAmountHex =
@@ -13,7 +14,7 @@ export function checkIsEvmNativeTransfer({
   tx: ethers.Transaction | IEncodedTxEvm;
 }) {
   const { data } = tx;
-  return !data || data === '0x' || data === '0x0' || data === '0';
+  return checkIsEmptyData(data);
 }
 
 function toBigNumberField(
@@ -29,7 +30,7 @@ function toBigNumberField(
       return ethers.BigNumber.from(defaultValue);
     }
     return ethers.BigNumber.from(value);
-  } catch (error) {
+  } catch (_error) {
     return ethers.BigNumber.from('0');
   }
 }

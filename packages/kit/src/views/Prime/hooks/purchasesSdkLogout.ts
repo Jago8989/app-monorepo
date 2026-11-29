@@ -1,0 +1,1 @@
+export { logoutPurchasesSdk } from './purchasesSdkLogoutWeb';

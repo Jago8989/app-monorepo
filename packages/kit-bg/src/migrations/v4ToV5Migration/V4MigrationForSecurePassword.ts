@@ -1,5 +1,5 @@
-import { encodeSensitiveText } from '@onekeyhq/core/src/secret';
-import secureStorageInstance from '@onekeyhq/shared/src/storage/instance/secureStorageInstance';
+import { encodeSensitiveTextAsync } from '@onekeyhq/core/src/secret';
+import appStorage from '@onekeyhq/shared/src/storage/appStorage';
 
 import { biologyAuthUtils } from '../../services/ServicePassword/biologyAuthUtils';
 
@@ -7,11 +7,10 @@ import { V4MigrationManagerBase } from './V4MigrationManagerBase';
 
 export class V4MigrationForSecurePassword extends V4MigrationManagerBase {
   private async getV4SecurePassword(): Promise<string> {
-    const v4SecurePassword = await secureStorageInstance.getSecureItem(
-      'password',
-    );
+    const v4SecurePassword =
+      await appStorage.secureStorage.getSecureItem('password');
     if (v4SecurePassword) {
-      return encodeSensitiveText({ text: v4SecurePassword });
+      return encodeSensitiveTextAsync({ text: v4SecurePassword });
     }
     return '';
   }

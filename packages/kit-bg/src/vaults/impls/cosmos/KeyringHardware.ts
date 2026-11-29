@@ -15,25 +15,130 @@ import type {
   ISignedMessagePro,
   ISignedTxPro,
 } from '@onekeyhq/core/src/types';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { convertDeviceResponse } from '@onekeyhq/shared/src/errors/utils/deviceErrorUtils';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
+import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
 
 import { KeyringHardwareBase } from '../../base/KeyringHardwareBase';
 
 import type { IDBAccount } from '../../../dbs/local/types';
 import type {
+  IBuildHwAllNetworkPrepareAccountsParams,
+  IHwSdkNetwork,
   IPrepareHardwareAccountsParams,
   ISignMessageParams,
   ISignTransactionParams,
 } from '../../types';
+import type { AllNetworkAddressParams } from '@onekeyfe/hd-core';
 
 export class KeyringHardware extends KeyringHardwareBase {
   override coreApi = coreChainApi.cosmos.hd;
 
+  override hwSdkNetwork: IHwSdkNetwork = 'cosmos';
+
+  override async buildHwAllNetworkPrepareAccountsParams(
+    params: IBuildHwAllNetworkPrepareAccountsParams,
+  ): Promise<AllNetworkAddressParams | undefined> {
+    return {
+      network: this.hwSdkNetwork,
+      path: params.path,
+      showOnOneKey: false,
+    };
+  }
+
+  override async prepareAccounts(
+    params: IPrepareHardwareAccountsParams,
+  ): Promise<IDBAccount[]> {
+    return this.basePrepareHdNormalAccounts(params, {
+      buildAddressesInfo: async ({ usedIndexes }) => {
+        const { curve } = await this.getNetworkInfo();
+        if (curve === 'ed25519') {
+          throw new HardwareError('ed25519 curve is not supported');
+        }
+
+        const publicKeys = await this.baseGetDeviceAccountPublicKeys({
+          params,
+          usedIndexes,
+          sdkGetPublicKeysFn: async ({
+            connectId: _connectId,
+            deviceId: _deviceId,
+            pathPrefix: _pathPrefix,
+            template,
+            showOnOnekeyFn: _showOnOnekeyFn,
+          }) => {
+            const buildFullPath = (p: { index: number }) =>
+              accountUtils.buildPathFromTemplate({
+                template,
+                index: p.index,
+              });
+
+            const allNetworkAccounts = await this.getAllNetworkPrepareAccounts({
+              params,
+              usedIndexes,
+              hwSdkNetwork: this.hwSdkNetwork,
+              buildPath: buildFullPath,
+              buildResultAccount: ({ account, index: _index }) => ({
+                path: account.path,
+                publicKey: account.payload?.publicKey || '',
+                __hwExtraInfo__: undefined,
+              }),
+            });
+            if (allNetworkAccounts) {
+              return allNetworkAccounts;
+            }
+            throw new OneKeyLocalError('use sdk allNetworkGetAddress instead');
+
+            // const sdk = await this.getHardwareSDKInstance();
+
+            // const response = await sdk.cosmosGetPublicKey(connectId, deviceId, {
+            //   ...params.deviceParams.deviceCommonParams, // passpharse params
+            //   bundle: usedIndexes.map((index, arrIndex) => ({
+            //     path: `${pathPrefix}/${index}`,
+            //     /**
+            //      * Search accounts not show detail at device.Only show on device when add accounts into wallet.
+            //      */
+            //     showOnOneKey: showOnOnekeyFn(arrIndex),
+            //     chainId: Number(chainId),
+            //   })),
+            // });
+            // return response;
+          },
+        });
+
+        const networkInfo = await this.getNetworkInfo();
+        const ret: ICoreApiGetAddressItem[] = [];
+        for (let i = 0; i < publicKeys.length; i += 1) {
+          const item = publicKeys[i];
+          const { path, publicKey, __hwExtraInfo__ } = item;
+          const pubkey = hexToBytes(hexUtils.addHexPrefix(publicKey));
+          const addressInfo: ICoreApiGetAddressItem = {
+            address: '',
+            path,
+            publicKey,
+            __hwExtraInfo__,
+            addresses: {
+              [this.networkId]: pubkeyToAddress(
+                curve,
+                networkInfo.addressPrefix,
+                pubkey,
+              ),
+            },
+          };
+          ret.push(addressInfo);
+        }
+        return ret;
+      },
+    });
+  }
+
   override async signTransaction(
     params: ISignTransactionParams,
   ): Promise<ISignedTxPro> {
-    const sdk = await this.getHardwareSDKInstance();
+    const sdk = await this.getHardwareSDKInstance({
+      connectId: params.deviceParams?.dbDevice?.connectId || '',
+    });
     const account = await this.vault.getAccount();
     const { unsignedTx, deviceParams } = params;
     const { dbDevice, deviceCommonParams } = checkIsDefined(deviceParams);
@@ -78,10 +183,10 @@ export class KeyringHardware extends KeyringHardwareBase {
 
         const messageData = Buffer.from(data).toString('base64');
         const unSignDoc = getADR36SignDoc(signer, messageData);
-        const encodedTx = TransactionWrapper.fromAminoSignDoc(
-          unSignDoc,
-          undefined,
-        );
+        const encodedTx = TransactionWrapper.fromAminoSignDoc({
+          signDoc: unSignDoc,
+          msg: undefined,
+        });
 
         const { rawTx } = await this.signTransaction({
           ...params,
@@ -97,69 +202,6 @@ export class KeyringHardware extends KeyringHardwareBase {
     return results;
   }
 
-  override async prepareAccounts(
-    params: IPrepareHardwareAccountsParams,
-  ): Promise<IDBAccount[]> {
-    const chainId = await this.getNetworkChainId();
-
-    return this.basePrepareHdNormalAccounts(params, {
-      buildAddressesInfo: async ({ usedIndexes }) => {
-        const { curve } = await this.getNetworkInfo();
-        if (curve === 'ed25519') {
-          throw new HardwareError('ed25519 curve is not supported');
-        }
-
-        const publicKeys = await this.baseGetDeviceAccountPublicKeys({
-          params,
-          usedIndexes,
-          sdkGetPublicKeysFn: async ({
-            connectId,
-            deviceId,
-            pathPrefix,
-            showOnOnekeyFn,
-          }) => {
-            const sdk = await this.getHardwareSDKInstance();
-
-            const response = await sdk.cosmosGetPublicKey(connectId, deviceId, {
-              ...params.deviceParams.deviceCommonParams, // passpharse params
-              bundle: usedIndexes.map((index, arrIndex) => ({
-                path: `${pathPrefix}/${index}`,
-                /**
-                 * Search accounts not show detail at device.Only show on device when add accounts into wallet.
-                 */
-                showOnOneKey: showOnOnekeyFn(arrIndex),
-                chainId: Number(chainId),
-              })),
-            });
-            return response;
-          },
-        });
-
-        const networkInfo = await this.getNetworkInfo();
-        const ret: ICoreApiGetAddressItem[] = [];
-        for (let i = 0; i < publicKeys.length; i += 1) {
-          const item = publicKeys[i];
-          const { path, publicKey } = item;
-          const pubkey = hexToBytes(`0x${publicKey}`);
-          const addressInfo: ICoreApiGetAddressItem = {
-            address: '',
-            path,
-            publicKey,
-            addresses: {
-              [this.networkId]: pubkeyToAddress(
-                curve,
-                networkInfo.addressPrefix,
-                pubkey,
-              ),
-            },
-          };
-          ret.push(addressInfo);
-        }
-        return ret;
-      },
-    });
-  }
-
   override async batchGetAddresses(params: IPrepareHardwareAccountsParams) {
     const { indexes } = params;
     const networkInfo = await this.getNetworkInfo();
@@ -173,7 +215,9 @@ export class KeyringHardware extends KeyringHardwareBase {
         pathSuffix,
         showOnOnekeyFn,
       }) => {
-        const sdk = await this.getHardwareSDKInstance();
+        const sdk = await this.getHardwareSDKInstance({
+          connectId,
+        });
 
         const response = await sdk.cosmosGetAddress(connectId, deviceId, {
           ...params.deviceParams.deviceCommonParams,

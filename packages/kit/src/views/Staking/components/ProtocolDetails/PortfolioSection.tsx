@@ -1,11 +1,16 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
+import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
 import { StyleSheet } from 'react-native';
 
+import type { IBadgeType, IPopoverProps } from '@onekeyhq/components';
 import {
   Alert,
+  Badge,
   Button,
+  Divider,
+  Icon,
   IconButton,
   NumberSizeableText,
   Popover,
@@ -16,9 +21,20 @@ import {
 } from '@onekeyhq/components';
 import { Token } from '@onekeyhq/kit/src/components/Token';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
 import { EEarnProviderEnum } from '@onekeyhq/shared/types/earn';
-import type { IStakeProtocolDetails } from '@onekeyhq/shared/types/staking';
+import type {
+  IEarnRewardNum,
+  IEarnTokenItem,
+  IEarnUnbondingDelegationList,
+  IStakeProtocolDetails,
+} from '@onekeyhq/shared/types/staking';
 import type { IToken } from '@onekeyhq/shared/types/token';
+
+import { StakingTestIDs } from '../../testIDs';
+import { formatApy, formatStakingDistanceToNowStrict } from '../utils';
+
+import { ProtocolRewards } from './ProtocolRewards';
 
 type IPortfolioItemProps = {
   tokenImageUri?: string;
@@ -28,11 +44,15 @@ type IPortfolioItemProps = {
   onPress?: () => Promise<void> | void;
   buttonText?: string;
   tooltip?: string;
+  renderTooltipContent?: IPopoverProps['renderContent'];
   disabled?: boolean;
   useLoading?: boolean;
+  badgeType?: IBadgeType;
+  badgeText?: string;
+  testID?: string;
 };
 
-const PortfolioItem = ({
+function PortfolioItem({
   tokenImageUri,
   tokenSymbol,
   amount,
@@ -40,9 +60,13 @@ const PortfolioItem = ({
   onPress,
   buttonText,
   tooltip,
+  renderTooltipContent,
   disabled,
   useLoading,
-}: IPortfolioItemProps) => {
+  badgeType,
+  badgeText,
+  testID,
+}: IPortfolioItemProps) {
   const [loading, setLoading] = useState(false);
   const handlePress = useCallback(async () => {
     try {
@@ -70,12 +94,13 @@ const PortfolioItem = ({
         <XStack gap="$1" ai="center">
           <SizableText size="$bodyLg">{statusText}</SizableText>
         </XStack>
-        {tooltip ? (
+        {tooltip || renderTooltipContent ? (
           <Popover
-            placement="bottom"
+            placement="top"
             title={statusText}
             renderTrigger={
               <IconButton
+                testID="staking-icon-btn"
                 iconColor="$iconSubdued"
                 size="small"
                 icon="InfoCircleOutline"
@@ -83,11 +108,20 @@ const PortfolioItem = ({
               />
             }
             renderContent={
-              <Stack p="$5">
-                <SizableText>{tooltip}</SizableText>
-              </Stack>
+              tooltip ? (
+                <Stack p="$5">
+                  <SizableText>{tooltip}</SizableText>
+                </Stack>
+              ) : (
+                renderTooltipContent || null
+              )
             }
           />
+        ) : null}
+        {badgeText ? (
+          <Badge badgeType={badgeType}>
+            <Badge.Text>{badgeText}</Badge.Text>
+          </Badge>
         ) : null}
       </XStack>
       {buttonText && onPress ? (
@@ -97,15 +131,70 @@ const PortfolioItem = ({
           variant="primary"
           onPress={handlePress}
           loading={loading}
+          testID={testID}
         >
           {buttonText}
         </Button>
       ) : null}
     </XStack>
   );
-};
+}
+
+export function TotalEarnedItem({
+  tokenSymbol,
+  totalEarned,
+  price,
+}: {
+  tokenSymbol: string;
+  totalEarned: string;
+  price: string | undefined;
+}) {
+  const intl = useIntl();
+  const tokenFiatValue = useMemo(() => {
+    const priceBN = new BigNumber(price || 0);
+    const totalEarnedBN = new BigNumber(totalEarned);
+    if (priceBN.isNaN() || totalEarnedBN.isNaN()) {
+      return '0';
+    }
+    return priceBN.multipliedBy(totalEarnedBN).toFixed();
+  }, [price, totalEarned]);
+  return (
+    <YStack>
+      <XStack>
+        <Icon name="ChartColumnarOutline" color="$iconSubdued" size="$6" />
+        <YStack pl="$2" pr="$1.5">
+          <NumberSizeableText
+            size="$bodyLgMedium"
+            formatter="balance"
+            formatterOptions={{ tokenSymbol }}
+          >
+            {totalEarned}
+          </NumberSizeableText>
+          <NumberSizeableText
+            size="$bodyMd"
+            color="$textSubdued"
+            formatter="balance"
+          >
+            {tokenFiatValue}
+          </NumberSizeableText>
+        </YStack>
+        <SizableText size="$bodyLg">
+          {intl.formatMessage({
+            id: ETranslations.earn_referral_total_earned,
+          })}
+        </SizableText>
+      </XStack>
+    </YStack>
+  );
+}
+
+interface IUnbondingDelegationListItem {
+  amount: string;
+  timestampLeft: number | string;
+}
 
 type IPortfolioInfoProps = {
+  details?: IStakeProtocolDetails;
   token: IToken;
   active?: string;
   pendingInactive?: string;
@@ -114,6 +203,12 @@ type IPortfolioInfoProps = {
   pendingActiveTooltip?: string;
   claimable?: string;
   rewards?: string;
+  rewardNum?: IEarnRewardNum;
+  rewardAssets?: Record<string, IEarnTokenItem>;
+
+  // falcon
+  preStakeActive?: string;
+  formalActive?: string;
 
   tooltipForClaimable?: string;
   labelForClaimable?: string;
@@ -121,20 +216,146 @@ type IPortfolioInfoProps = {
   minClaimableNum?: string;
   babylonOverflow?: string;
 
-  onClaim?: (params?: { isReward?: boolean }) => void;
+  showDetailWithdrawalRequested: boolean;
+  unbondingDelegationList?: IUnbondingDelegationListItem[];
+  updateFrequency: string;
+
+  waitingRebateRewardAmount: number;
+  totalRewardAmount: number;
+
+  onClaim?: (params?: {
+    amount: string;
+    claimTokenAddress?: string;
+    isReward?: boolean;
+    isMorphoClaim?: boolean;
+  }) => void;
   onWithdraw?: () => void;
   onPortfolioDetails?: () => void;
+  onHistory?: (params?: { filterType: string }) => void;
 };
 
+function PendingInactiveItem({
+  pendingInactive,
+  pendingInactivePeriod,
+  tokenSymbol,
+}: {
+  pendingInactive: string | number;
+  tokenSymbol: string;
+  pendingInactivePeriod: string | number;
+}) {
+  const intl = useIntl();
+  return (
+    <XStack jc="space-between">
+      <NumberSizeableText
+        size="$bodyLgMedium"
+        formatter="balance"
+        formatterOptions={{ tokenSymbol }}
+      >
+        {pendingInactive}
+      </NumberSizeableText>
+      <SizableText size="$bodyLgMedium">
+        {intl.formatMessage(
+          {
+            id: ETranslations.earn_number_days_left,
+          },
+          { number: pendingInactivePeriod },
+        )}
+      </SizableText>
+    </XStack>
+  );
+}
+
+// function _RewardAmountPopoverContent({
+//   totalRewardAmount,
+//   waitingRebateRewardAmount: _waitingRebateRewardAmount,
+//   tokenSymbol,
+//   onHistory,
+// }: {
+//   totalRewardAmount: number;
+//   waitingRebateRewardAmount: number;
+//   tokenSymbol: string;
+//   onHistory?: IPortfolioInfoProps['onHistory'];
+// }) {
+//   const { closePopover } = usePopoverContext();
+//   const handlePress = useCallback(async () => {
+//     await closePopover?.();
+//     setTimeout(() => {
+//       onHistory?.({ filterType: 'rebate' });
+//     }, 50);
+//   }, [closePopover, onHistory]);
+//   const intl = useIntl();
+//   return (
+//     <YStack p="$5">
+//       <XStack>
+//         <SizableText size="$bodyLgMedium">
+//           <NumberSizeableText
+//             size="$bodyLgMedium"
+//             formatter="balance"
+//             formatterOptions={{ tokenSymbol }}
+//           >
+//             {_waitingRebateRewardAmount}
+//           </NumberSizeableText>
+//           <SizableText size="$bodyLgMedium">
+//             {` ${intl.formatMessage({
+//               id: ETranslations.earn_referral_undistributed,
+//             })}`}
+//           </SizableText>
+//         </SizableText>
+//       </XStack>
+//       <XStack pt="$2">
+//         <SizableText size="$bodySm" color="$textSubdued">
+//           {intl.formatMessage({
+//             id: ETranslations.referral_earn_reward_tips,
+//           })}
+//         </SizableText>
+//       </XStack>
+//       <XStack jc="space-between" pt="$4">
+//         <SizableText size="$bodyMdMedium">
+//           <SizableText size="$bodyMdMedium">
+//             {`${intl.formatMessage({
+//               id: ETranslations.earn_referral_total_earned,
+//             })} `}
+//           </SizableText>
+//           <NumberSizeableText
+//             size="$bodyMdMedium"
+//             formatter="balance"
+//             formatterOptions={{ tokenSymbol }}
+//           >
+//             {totalRewardAmount}
+//           </NumberSizeableText>
+//         </SizableText>
+//         <XStack gap="$0.5" cursor="pointer" onPress={handlePress}>
+//           <SizableText size="$bodyMd" color="$textSubdued">
+//             {intl.formatMessage({
+//               id: ETranslations.global_history,
+//             })}
+//           </SizableText>
+//           <Icon
+//             name="ChevronRightSmallOutline"
+//             color="$iconSubdued"
+//             size="$5"
+//           />
+//         </XStack>
+//       </XStack>
+//     </YStack>
+//   );
+// }
+
 function PortfolioInfo({
+  details,
   token,
   active,
   pendingInactive,
-  pendingInactivePeriod,
   pendingActive,
   pendingActiveTooltip,
   claimable,
   rewards,
+  rewardNum,
+  rewardAssets,
+  updateFrequency,
+
+  preStakeActive,
+  formalActive,
 
   tooltipForClaimable,
   labelForClaimable,
@@ -146,20 +367,118 @@ function PortfolioInfo({
   onClaim,
   onWithdraw,
   onPortfolioDetails,
+
+  showDetailWithdrawalRequested,
+  unbondingDelegationList,
+
+  totalRewardAmount: _totalRewardAmount,
+  onHistory: _onHistory,
 }: IPortfolioInfoProps) {
   const intl = useIntl();
-  if (
-    Number(pendingInactive) > 0 ||
-    Number(claimable) > 0 ||
-    Number(pendingActive) > 0 ||
-    Number(babylonOverflow) > 0 ||
-    Number(active) > 0
-  ) {
-    const isLessThanMinClaimable = Boolean(
-      minClaimableNum && rewards && Number(rewards) < Number(minClaimableNum),
-    );
+
+  const showPortfolio = useMemo(() => {
+    const isPositive = (value?: string | number) =>
+      new BigNumber(value || 0).isGreaterThan(0);
+
+    const hasMultipleRewards =
+      rewardNum &&
+      Object.keys(rewardNum).length > 1 &&
+      Object.values(rewardNum).some(
+        (value) =>
+          new BigNumber(value.claimableNow).isGreaterThan(0) ||
+          new BigNumber(value.claimableNext).isGreaterThan(0),
+      );
+
     return (
-      <YStack gap="$6">
+      [
+        pendingInactive,
+        claimable,
+        pendingActive,
+        babylonOverflow,
+        active,
+        preStakeActive,
+        formalActive,
+      ].some(isPositive) || hasMultipleRewards
+    );
+  }, [
+    pendingInactive,
+    claimable,
+    pendingActive,
+    babylonOverflow,
+    active,
+    rewardNum,
+    preStakeActive,
+    formalActive,
+  ]);
+
+  const isLessThanMinClaimable = Boolean(
+    minClaimableNum && rewards && Number(rewards) < Number(minClaimableNum),
+  );
+
+  const isFalconProvider = earnUtils.isFalconProvider({
+    providerName: details?.provider.name ?? '',
+  });
+  const renderFalconPortfolio = useCallback(() => {
+    if (!isFalconProvider) {
+      return null;
+    }
+
+    return (
+      <>
+        {preStakeActive && Number(preStakeActive) ? (
+          <PortfolioItem
+            tokenImageUri={token.logoURI}
+            tokenSymbol={token.symbol}
+            amount={preStakeActive}
+            statusText={intl.formatMessage({
+              id: ETranslations.earn_active,
+            })}
+            badgeType="success"
+            badgeText={`${formatApy(
+              details?.provider?.apys?.fixed ?? 0,
+            )}% Fixed APY`}
+          />
+        ) : null}
+        {formalActive && Number(formalActive) ? (
+          <PortfolioItem
+            tokenImageUri={token.logoURI}
+            tokenSymbol={token.symbol}
+            amount={formalActive}
+            statusText={intl.formatMessage({
+              id: ETranslations.earn_active,
+            })}
+            badgeType="default"
+            badgeText={`${formatApy(
+              details?.provider?.apys?.weeklyNetApyWithoutFee ?? 0,
+            )}% APY`}
+          />
+        ) : null}
+        {/* {totalRewardAmount > 0 ? (
+          <TotalEarnedItem
+            tokenSymbol={token.symbol}
+            totalEarned={new BigNumber(totalRewardAmount).toFixed()}
+            price={details?.token.price}
+          />
+        ) : null} */}
+      </>
+    );
+  }, [
+    intl,
+    preStakeActive,
+    formalActive,
+    token.logoURI,
+    token.symbol,
+    details,
+    isFalconProvider,
+  ]);
+
+  if (!showPortfolio) {
+    return null;
+  }
+
+  return (
+    <>
+      <YStack gap="$6" testID={StakingTestIDs.portfolioSection}>
         <XStack justifyContent="space-between">
           <SizableText size="$headingLg">
             {intl.formatMessage({ id: ETranslations.earn_portfolio })}
@@ -169,6 +488,7 @@ function PortfolioInfo({
               variant="tertiary"
               iconAfter="ChevronRightOutline"
               onPress={onPortfolioDetails}
+              testID={StakingTestIDs.portfolioDetailsBtn}
             >
               {intl.formatMessage({ id: ETranslations.global_details })}
             </Button>
@@ -186,7 +506,7 @@ function PortfolioInfo({
               })}
             />
           ) : null}
-          {active && Number(active) ? (
+          {active && Number(active) && !isFalconProvider ? (
             <PortfolioItem
               tokenImageUri={token.logoURI}
               tokenSymbol={token.symbol}
@@ -196,7 +516,8 @@ function PortfolioInfo({
               })}
             />
           ) : null}
-          {pendingInactive && Number(pendingInactive) ? (
+          {renderFalconPortfolio()}
+          {unbondingDelegationList?.length && pendingInactive ? (
             <PortfolioItem
               tokenImageUri={token.logoURI}
               tokenSymbol={token.symbol}
@@ -204,15 +525,40 @@ function PortfolioInfo({
               statusText={intl.formatMessage({
                 id: ETranslations.earn_withdrawal_requested,
               })}
-              tooltip={
-                pendingInactivePeriod
-                  ? intl.formatMessage(
-                      {
-                        id: ETranslations.earn_withdrawal_up_to_number_days,
-                      },
-                      { number: pendingInactivePeriod },
-                    )
-                  : undefined
+              renderTooltipContent={
+                <YStack p="$5" gap="$4">
+                  {showDetailWithdrawalRequested ? (
+                    <>
+                      {unbondingDelegationList.map(
+                        ({ amount, timestampLeft }, index) => (
+                          <PendingInactiveItem
+                            key={index}
+                            tokenSymbol={token.symbol}
+                            pendingInactive={amount}
+                            pendingInactivePeriod={timestampLeft}
+                          />
+                        ),
+                      )}
+                      <SizableText size="$bodySm" color="$textSubdued">
+                        {intl.formatMessage({
+                          id: ETranslations.earn_staked_assets_available_after_period,
+                        })}
+                      </SizableText>
+                    </>
+                  ) : (
+                    <SizableText size="$bodyLg">
+                      {intl.formatMessage(
+                        {
+                          id: ETranslations.earn_withdrawal_up_to_number_days,
+                        },
+                        {
+                          number:
+                            unbondingDelegationList[0]?.timestampLeft || 1,
+                        },
+                      )}
+                    </SizableText>
+                  )}
+                </YStack>
               }
             />
           ) : null}
@@ -228,11 +574,12 @@ function PortfolioInfo({
                 })
               }
               useLoading
-              onPress={onClaim}
+              onPress={() => onClaim?.({ amount: claimable })}
               buttonText={intl.formatMessage({
                 id: ETranslations.earn_claim,
               })}
               tooltip={tooltipForClaimable}
+              testID={StakingTestIDs.portfolioClaimBtn}
             />
           ) : null}
           {rewards && Number(rewards) > 0 ? (
@@ -243,11 +590,12 @@ function PortfolioInfo({
               statusText={intl.formatMessage({
                 id: ETranslations.earn_rewards,
               })}
-              onPress={() => onClaim?.({ isReward: true })}
+              onPress={() => onClaim?.({ amount: rewards, isReward: true })}
               useLoading
               buttonText={intl.formatMessage({
                 id: ETranslations.earn_claim,
               })}
+              testID={StakingTestIDs.portfolioRewardsClaimBtn}
               tooltip={
                 isLessThanMinClaimable
                   ? intl.formatMessage(
@@ -261,6 +609,77 @@ function PortfolioInfo({
               disabled={isLessThanMinClaimable}
             />
           ) : null}
+          {/* {waitingRebateRewardAmount > 0 ? (
+            <PortfolioItem
+              tokenImageUri={token.logoURI}
+              tokenSymbol={token.symbol}
+              amount={String(waitingRebateRewardAmount)}
+              statusText={intl.formatMessage({
+                id: ETranslations.earn_referral_referral_reward,
+              })}
+              renderTooltipContent={
+                <RewardAmountPopoverContent
+                  onHistory={onHistory}
+                  tokenSymbol={token.symbol}
+                  totalRewardAmount={totalRewardAmount}
+                  waitingRebateRewardAmount={waitingRebateRewardAmount}
+                />
+              }
+            />
+          ) : null} */}
+          {/* {rewardNum && Object.keys(rewardNum).length > 0
+            ? Object.entries(rewardNum).map(([rewardTokenAddress, amount]) => {
+                const rewardToken = rewardAssets?.[rewardTokenAddress];
+
+                // defensive check
+                // if the reward token info is missing, log a warning and return null
+                if (!rewardToken?.info?.symbol || !rewardToken?.info?.logoURI) {
+                  console.warn(
+                    `Missing token info for reward token: ${rewardTokenAddress}`,
+                  );
+                  return null;
+                }
+
+                // check if the reward amount is a valid value
+                const rewardAmount = new BigNumber(amount || '0');
+                if (rewardAmount.isNaN() || rewardAmount.lte(0)) {
+                  return null;
+                }
+
+                return (
+                  <PortfolioItem
+                    key={rewardTokenAddress}
+                    tokenImageUri={rewardToken.info?.logoURI}
+                    tokenSymbol={rewardToken.info?.symbol}
+                    amount={amount}
+                    statusText={intl.formatMessage({
+                      id: ETranslations.earn_rewards,
+                    })}
+                    onPress={() =>
+                      onClaim?.({
+                        amount,
+                        isMorphoClaim: true,
+                        claimTokenAddress: rewardTokenAddress,
+                      })
+                    }
+                    useLoading
+                    buttonText={intl.formatMessage({
+                      id: ETranslations.earn_claim,
+                    })}
+                    disabled={false}
+                  />
+                );
+              })
+            : null} */}
+          {rewardNum && Object.keys(rewardNum).length > 0 ? (
+            <ProtocolRewards
+              rewardNum={rewardNum}
+              rewardAssets={rewardAssets}
+              onClaim={onClaim}
+              updateFrequency={updateFrequency}
+            />
+          ) : null}
+
           {Number(babylonOverflow) > 0 ? (
             <Alert
               fullBleed
@@ -284,9 +703,9 @@ function PortfolioInfo({
           ) : null}
         </YStack>
       </YStack>
-    );
-  }
-  return null;
+      <Divider />
+    </>
+  );
 }
 
 export const PortfolioSection = ({
@@ -294,11 +713,19 @@ export const PortfolioSection = ({
   onClaim,
   onWithdraw,
   onPortfolioDetails,
+  unbondingDelegationList,
+  onHistory,
 }: {
   details?: IStakeProtocolDetails;
-  onClaim?: (params?: { isReward?: boolean }) => void;
+  onClaim?: (params?: {
+    amount: string;
+    claimTokenAddress?: string;
+    isReward?: boolean;
+  }) => void;
   onWithdraw?: () => void;
   onPortfolioDetails?: () => void;
+  onHistory?: IPortfolioInfoProps['onHistory'];
+  unbondingDelegationList: IEarnUnbondingDelegationList;
 }) => {
   const intl = useIntl();
 
@@ -317,12 +744,16 @@ export const PortfolioSection = ({
     pendingActiveTooltip = intl.formatMessage({
       id: ETranslations.earn_pending_activation_tooltip_eth,
     });
-  } else if (details.pendingActivatePeriod) {
+  } else if (details.pendingActive && Number(details.pendingActive)) {
     pendingActiveTooltip = intl.formatMessage(
       {
         id: ETranslations.earn_pending_activation_tooltip,
       },
-      { number: details.pendingActivatePeriod },
+      {
+        number:
+          formatStakingDistanceToNowStrict(details?.provider?.stakingTime) ||
+          details.pendingActivatePeriod,
+      },
     );
   }
   if (
@@ -337,7 +768,7 @@ export const PortfolioSection = ({
   if (
     details.provider.name.toLowerCase() ===
       EEarnProviderEnum.Everstake.toLowerCase() &&
-    details.token.info.symbol.toLowerCase() === 'matic'
+    details.token.info.symbol.toLowerCase() === 'pol'
   ) {
     labelForClaimable = intl.formatMessage({
       id: ETranslations.earn_withdrawn,
@@ -353,6 +784,8 @@ export const PortfolioSection = ({
     pendingActiveTooltip,
     claimable: details.claimable,
     rewards: details.rewards,
+    rewardNum: details.rewardNum,
+    rewardAssets: details.rewardAssets,
     active: details.active,
     minClaimableNum: details.provider.minClaimableAmount,
     babylonOverflow:
@@ -362,14 +795,50 @@ export const PortfolioSection = ({
     token: details.token.info,
     labelForClaimable,
     tooltipForClaimable,
+    showDetailWithdrawalRequested: false,
+    updateFrequency: details.updateFrequency,
+    waitingRebateRewardAmount: Number(details.waitingRebateRewardAmount),
+    totalRewardAmount: Number(details.totalRewardAmount),
+    preStakeActive: details.preStakeActive,
+    formalActive: details.formalActive,
   };
+
+  let unbondingDelegationListResult: IUnbondingDelegationListItem[] = [];
+  if (
+    Array.isArray(unbondingDelegationList) &&
+    unbondingDelegationList.length > 0
+  ) {
+    unbondingDelegationListResult = unbondingDelegationList
+      .filter((i) => Number(i.timestampLeft) > 0)
+      .map(({ amount, timestampLeft }) => {
+        const timestampLeftNumber = Number(timestampLeft);
+        return {
+          amount,
+          timestampLeft: Math.ceil(timestampLeftNumber / 3600 / 24),
+        };
+      });
+    portfolio.showDetailWithdrawalRequested = true;
+  } else if (
+    portfolio.pendingInactive &&
+    Number(portfolio.pendingInactive) &&
+    portfolio.pendingInactivePeriod &&
+    Number(portfolio.pendingInactivePeriod)
+  ) {
+    unbondingDelegationListResult.push({
+      amount: portfolio.pendingInactive,
+      timestampLeft: portfolio.pendingInactivePeriod,
+    });
+  }
 
   return (
     <PortfolioInfo
       {...portfolio}
+      details={details}
+      unbondingDelegationList={unbondingDelegationListResult}
       onClaim={onClaim}
       onPortfolioDetails={onPortfolioDetails}
       onWithdraw={onWithdraw}
+      onHistory={onHistory}
     />
   );
 };

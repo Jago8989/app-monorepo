@@ -1,25 +1,26 @@
 import type { Ref } from 'react';
 import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
 
-import { TextArea as TMTextArea, getFontSize } from 'tamagui';
-
+import { getFontSize } from '@onekeyhq/components/src/shared/tamagui';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import { useSelectionColor } from '../../hooks';
-import { useScrollToLocation } from '../../layouts/ScrollView';
 import { getSharedInputStyles } from '../Input/sharedStyles';
 
+import { TextArea as TMTextArea } from './TamaguiTextArea';
+
+import type { ITextAreaProps as TextAreaProps } from './TamaguiTextArea';
 import type { IInputProps } from '../Input';
-import type {
-  NativeSyntheticEvent,
-  TextInput,
-  TextInputFocusEventData,
-} from 'react-native';
-import type { TextAreaProps } from 'tamagui';
+import type { TextInputFocusEvent, TextInputInstance } from 'react-native';
 
 export type ITextAreaProps = Pick<
   IInputProps,
-  'disabled' | 'editable' | 'error' | 'size'
+  | 'disabled'
+  | 'editable'
+  | 'error'
+  | 'size'
+  | 'onCompositionStart'
+  | 'onCompositionEnd'
 > &
   Omit<TextAreaProps, 'size'>;
 
@@ -33,9 +34,11 @@ function BaseTextArea(
     size,
     onFocus,
     verticalAlign,
+    testID,
+    children: _children,
     ...props
   }: ITextAreaProps,
-  forwardedRef: Ref<TextInput>,
+  forwardedRef: Ref<TextInputInstance>,
 ) {
   const sharedStyles = getSharedInputStyles({
     disabled,
@@ -43,17 +46,15 @@ function BaseTextArea(
     error,
     size,
   });
-  const ref = useRef<TextInput>(null);
-  useImperativeHandle(forwardedRef, () => ref.current as TextInput);
+  const ref = useRef<TextInputInstance>(null);
+  useImperativeHandle(forwardedRef, () => ref.current as TextInputInstance);
 
   const selectionColor = useSelectionColor();
-  const { scrollToView } = useScrollToLocation(ref);
   const handleFocus = useCallback(
-    async (e: NativeSyntheticEvent<TextInputFocusEventData>) => {
+    async (e: TextInputFocusEvent) => {
       onFocus?.(e);
-      scrollToView();
     },
-    [onFocus, scrollToView],
+    [onFocus],
   );
 
   return (
@@ -77,6 +78,7 @@ function BaseTextArea(
       borderCurve="continuous"
       editable={editable}
       verticalAlign={verticalAlign || defaultAlignVertical}
+      testID={testID}
       {...props}
     />
   );

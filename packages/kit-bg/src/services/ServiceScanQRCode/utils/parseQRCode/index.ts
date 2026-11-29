@@ -1,9 +1,14 @@
+import { OneKeyErrorAirGapInvalidQrCode } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import { UrScanRejectedError } from '@onekeyhq/shared/src/utils/boundedUr';
+import {
+  EQRCodeHandlerType,
+  PARSE_HANDLER_NAMES,
+} from '@onekeyhq/shared/types/qrCode';
 
-import { PARSE_HANDLERS, PARSE_HANDLER_NAMES } from './handlers';
+import { getParseHandler } from './handlers';
 import * as deeplinkHandler from './handlers/deeplink';
 import * as urlHandler from './handlers/url';
-import { EQRCodeHandlerType } from './type';
 
 import type {
   IBaseValue,
@@ -23,22 +28,31 @@ export const parseQRCode: IQRCodeHandlerParse<IBaseValue> = async (
   });
 
   for (const handlerName of handlerNames) {
-    const handler = PARSE_HANDLERS[handlerName];
     try {
-      const itemResult = await handler(value, {
-        ...options,
-        urlResult,
-        deeplinkResult,
-      });
-      if (itemResult) {
-        result = {
-          ...itemResult,
-          raw: value,
-        };
-        break;
+      const handler = await getParseHandler(handlerName);
+      if (handler) {
+        const itemResult = await handler(value, {
+          ...options,
+          urlResult,
+          deeplinkResult,
+        });
+        if (itemResult) {
+          result = {
+            ...itemResult,
+            raw: value,
+          };
+          break;
+        }
       }
-    } catch (e) {
-      console.warn('parse next', e);
+    } catch (error) {
+      // A code the scan can never accept ends it with a visible error; falling back to UNKNOWN
+      // would read as a silent cancel.
+      if (error instanceof UrScanRejectedError) {
+        throw new OneKeyErrorAirGapInvalidQrCode({ autoToast: true });
+      }
+      defaultLogger.app.error.log(
+        `[ScanQRCode] parse handler failed: ${handlerName}`,
+      );
     }
   }
   if (!result) {
@@ -50,7 +64,7 @@ export const parseQRCode: IQRCodeHandlerParse<IBaseValue> = async (
     !options?.qrWalletScene &&
     result.type !== EQRCodeHandlerType.ANIMATION_CODE
   ) {
-    defaultLogger.scanQrCode.parseQrCode.parsedQrCode(JSON.stringify(result));
+    defaultLogger.scanQrCode.parseQrCode.parsedQrCode(result.type);
   }
 
   return result;

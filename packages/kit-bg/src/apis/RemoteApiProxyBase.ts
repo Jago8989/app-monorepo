@@ -1,20 +1,28 @@
+/* eslint-disable no-restricted-syntax */
 /* eslint-disable @typescript-eslint/no-unsafe-return,  @typescript-eslint/no-unsafe-member-access */
 
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import platformEnvLite from '@onekeyhq/shared/src/platformEnvLite';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
 import type { IJsonRpcRequest } from '@onekeyfe/cross-inpage-provider-types';
 
 export function buildCallRemoteApiMethod<T extends IJsonRpcRequest>(
   moduleGetter: (module: any) => Promise<any>,
-  remoteApiType: 'webEmbedApi' | 'offscreenApi',
+  remoteApiType:
+    | 'webEmbedApi'
+    | 'offscreenApi'
+    | 'desktopApi'
+    | 'e2eeClientToClientApi',
 ) {
   return async function callRemoteApiMethod(message: T) {
     const { method, params = [] } = message;
     // @ts-ignore
     const module = message?.module as any;
     if (!module) {
-      throw new Error('callRemoteApiMethod ERROR: module is required');
+      throw new OneKeyLocalError(
+        'callRemoteApiMethod ERROR: module is required',
+      );
     }
     const moduleInstance: any = await moduleGetter(module);
     if (moduleInstance && moduleInstance[method]) {
@@ -32,18 +40,26 @@ export function buildCallRemoteApiMethod<T extends IJsonRpcRequest>(
 
     if (remoteApiType === 'webEmbedApi') {
       errorMessage += ' please run "yarn app:web-embed:build" again';
-      if (!platformEnv.isWebEmbed) {
-        throw new Error('webEmbedApi is only available in webEmbed');
+      if (!platformEnvLite.isWebEmbed) {
+        throw new OneKeyLocalError('webEmbedApi is only available in webEmbed');
       }
     }
 
     if (remoteApiType === 'offscreenApi') {
-      if (!platformEnv.isExtensionOffscreen) {
-        throw new Error('offscreenApi is only available in offscreen');
+      if (!platformEnvLite.isExtensionOffscreen) {
+        throw new OneKeyLocalError(
+          'offscreenApi is only available in offscreen',
+        );
       }
     }
 
-    throw new Error(errorMessage);
+    if (remoteApiType === 'desktopApi') {
+      if (!platformEnvLite.isDesktop) {
+        throw new OneKeyLocalError('desktopApi is only available in desktop');
+      }
+    }
+
+    throw new OneKeyLocalError(errorMessage);
   };
 }
 
@@ -93,7 +109,9 @@ abstract class RemoteApiProxyBase {
   ): any {
     const nameStr = name as string;
     if (this._moduleCreatedNames[nameStr]) {
-      throw new Error(`_createProxyService name duplicated. name=${nameStr}`);
+      throw new OneKeyLocalError(
+        `_createProxyService name duplicated. name=${nameStr}`,
+      );
     }
     this._moduleCreatedNames[nameStr] = true;
     const proxy: any = new Proxy(

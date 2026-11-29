@@ -1,57 +1,94 @@
-import { type FC, useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { useIntl } from 'react-intl';
 
 import {
   Form,
-  Icon,
   IconButton,
   Input,
   Page,
   SizableText,
+  Stack,
+  TextAreaInput,
   XStack,
-  useForm,
+  YStack,
+  useMedia,
 } from '@onekeyhq/components';
+import {
+  type IFormMode,
+  type IReValidateMode,
+  type UseFormReturn,
+  useForm,
+} from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import {
   AddressInput,
   type IAddressInputValue,
 } from '@onekeyhq/kit/src/components/AddressInput';
 import { ChainSelectorInput } from '@onekeyhq/kit/src/components/ChainSelectorInput';
+import { useValidateMemoField } from '@onekeyhq/kit/src/hooks/useValidateMemoField';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import type {
+  EChangeHistoryContentType,
+  EChangeHistoryEntityType,
+} from '@onekeyhq/shared/src/types/changeHistory';
+import { formatDate } from '@onekeyhq/shared/src/utils/dateUtils';
 
+import { buildChangeHistoryInputAddon } from '../../../components/ChangeHistoryDialog/ChangeHistoryDialog';
+import { useAccountData } from '../../../hooks/useAccountData';
 import { usePromiseResult } from '../../../hooks/usePromiseResult';
+import { AddressBookTestIDs } from '../testIDs';
 
 import type { IAddressItem } from '../type';
 
 type ICreateOrEditContentProps = {
   title?: string;
   item: IAddressItem;
+  isSubmitLoading?: boolean;
+  // Lock every field that is part of the entry's routing identity (network,
+  // address, memo, note). `name` stays editable. Routing fields are immutable
+  // post-create because the cloud sync layer keys items by (networkImpl +
+  // address) and chains like XRP/Cosmos/Algorand treat memo/note as part of
+  // the destination.
+  lockRoutingFields?: boolean;
   onSubmit: (item: IAddressItem) => Promise<void>;
   onRemove?: (item: IAddressItem) => void;
+  nameHistoryInfo?: {
+    entityId: string;
+    entityType: EChangeHistoryEntityType.AddressBook;
+    contentType: EChangeHistoryContentType.Name;
+  };
 };
 
 type IFormValues = Omit<IAddressItem, 'address'> & {
   address: IAddressInputValue;
 };
 
-export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
+function TimeRow({ title, time }: { title: string; time?: number }) {
+  if (!time) {
+    return null;
+  }
+  return (
+    <XStack jc="space-between">
+      <SizableText color="$textSubdued" size="$bodyMd">
+        {title}
+      </SizableText>
+      <SizableText size="$bodyMd">{formatDate(new Date(time))}</SizableText>
+    </XStack>
+  );
+}
+
+export function CreateOrEditContent({
   title,
   item,
   onSubmit,
   onRemove,
-}) => {
+  nameHistoryInfo,
+  isSubmitLoading,
+  lockRoutingFields,
+}: ICreateOrEditContentProps) {
   const intl = useIntl();
-  const form = useForm<IFormValues>({
-    defaultValues: {
-      id: item.id,
-      networkId: item.networkId,
-      name: item.name,
-      address: { raw: item.address, resolved: '' } as IAddressInputValue,
-    },
-    mode: 'onChange',
-    reValidateMode: 'onChange',
-  });
 
   const headerRight = useCallback(
     () =>
@@ -60,26 +97,51 @@ export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
           icon="DeleteOutline"
           variant="tertiary"
           onPress={() => onRemove(item)}
-          testID="address-form-remove"
+          testID={AddressBookTestIDs.formRemoveBtn}
         />
       ) : null,
     [onRemove, item],
   );
 
+  const formOption = useMemo(
+    () => ({
+      defaultValues: {
+        id: item.id,
+        networkId: item.networkId,
+        name: item.name,
+        memo: item.memo,
+        note: item.note,
+        address: { raw: item.address, resolved: '' } as IAddressInputValue,
+      },
+      mode: 'onChange' as IFormMode,
+      reValidateMode: 'onChange' as IReValidateMode,
+      onSubmit: async (form: UseFormReturn<IFormValues>) => {
+        const values = form.getValues();
+        await onSubmit?.({
+          id: values.id,
+          name: values.name,
+          networkId: values.networkId,
+          address: values.address.resolved ?? '',
+          memo: values.memo,
+          note: values.note,
+          isAllowListed: true,
+        });
+      },
+    }),
+    [
+      item.address,
+      item.id,
+      item.memo,
+      item.name,
+      item.networkId,
+      item.note,
+      onSubmit,
+    ],
+  );
+  const media = useMedia();
+  const form = useForm<IFormValues>(formOption);
   const networkId = form.watch('networkId');
   const pending = form.watch('address.pending');
-
-  const onSave = useCallback(
-    async (values: IFormValues) => {
-      await onSubmit?.({
-        id: values.id,
-        name: values.name,
-        networkId: values.networkId,
-        address: values.address.resolved ?? '',
-      });
-    },
-    [onSubmit],
-  );
 
   const { result: addressBookEnabledNetworkIds } = usePromiseResult(
     async () => {
@@ -92,8 +154,111 @@ export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
     { initResult: [] },
   );
 
+  const { vaultSettings } = useAccountData({
+    networkId,
+  });
+
+  const renderNoteForm = useCallback(() => {
+    if (!vaultSettings?.withNote) return null;
+    const maxLength = vaultSettings?.noteMaxLength ?? 512;
+    return (
+      <Form.Field
+        label={intl.formatMessage({
+          id: ETranslations.global_Note,
+        })}
+        optional
+        name="note"
+        rules={{
+          maxLength: {
+            value: maxLength,
+            message: intl.formatMessage(
+              {
+                id: ETranslations.send_memo_up_to_length,
+              },
+              {
+                number: maxLength,
+              },
+            ),
+          },
+        }}
+      >
+        <TextAreaInput
+          numberOfLines={2}
+          size={media.gtMd ? 'medium' : 'large'}
+          placeholder={intl.formatMessage({
+            id: ETranslations.global_Note,
+          })}
+          testID={AddressBookTestIDs.formNoteInput}
+          editable={!lockRoutingFields}
+        />
+      </Form.Field>
+    );
+  }, [
+    intl,
+    lockRoutingFields,
+    media.gtMd,
+    vaultSettings?.noteMaxLength,
+    vaultSettings?.withNote,
+  ]);
+
+  const validateMemoField = useValidateMemoField({
+    networkId,
+    numericOnlyMemo: vaultSettings?.numericOnlyMemo,
+    supportMemoValidation: vaultSettings?.supportMemoValidation,
+  });
+
+  const renderMemoForm = useCallback(() => {
+    if (!vaultSettings?.withMemo) return null;
+
+    const maxLength = vaultSettings?.memoMaxLength || 256;
+    const isNumericMemo = Boolean(vaultSettings?.numericOnlyMemo);
+
+    return (
+      <Form.Field
+        label={intl.formatMessage({ id: ETranslations.send_tag })}
+        optional
+        name="memo"
+        rules={{
+          maxLength: {
+            value: maxLength,
+            message: intl.formatMessage(
+              {
+                id: ETranslations.dapp_connect_msg_description_can_be_up_to_int_characters,
+              },
+              {
+                number: maxLength,
+              },
+            ),
+          },
+          validate: validateMemoField,
+        }}
+      >
+        <TextAreaInput
+          numberOfLines={2}
+          size={media.gtMd ? 'medium' : 'large'}
+          placeholder={intl.formatMessage({
+            id: ETranslations.send_tag_placeholder,
+          })}
+          testID={AddressBookTestIDs.formMemoInput}
+          keyboardType={
+            isNumericMemo && platformEnv.isNative ? 'number-pad' : undefined
+          }
+          editable={!lockRoutingFields}
+        />
+      </Form.Field>
+    );
+  }, [
+    intl,
+    lockRoutingFields,
+    media.gtMd,
+    validateMemoField,
+    vaultSettings?.memoMaxLength,
+    vaultSettings?.numericOnlyMemo,
+    vaultSettings?.withMemo,
+  ]);
+
   return (
-    <Page>
+    <Page scrollEnabled>
       <Page.Header title={title} headerRight={headerRight} />
       <Page.Body p="$4">
         <Form form={form}>
@@ -103,8 +268,20 @@ export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
             })}
             name="networkId"
             rules={{ required: true }}
+            description={
+              networkId.startsWith('evm--') ? (
+                <SizableText size="$bodyMd" pt="$1.5" color="$textSubdued">
+                  {intl.formatMessage({
+                    id: ETranslations.address_book_add_address_add_to_evm_chains,
+                  })}
+                </SizableText>
+              ) : null
+            }
           >
-            <ChainSelectorInput networkIds={addressBookEnabledNetworkIds} />
+            <ChainSelectorInput
+              networkIds={addressBookEnabledNetworkIds}
+              editable={!lockRoutingFields}
+            />
           </Form.Field>
           <Form.Field
             label={intl.formatMessage({
@@ -122,12 +299,17 @@ export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
                 value: 24,
                 message: intl.formatMessage(
                   {
-                    id: ETranslations.address_book_add_address_name_length_erro,
+                    id: ETranslations.address_book_add_address_name_length_error,
                   },
                   { 'num': 24 },
                 ),
               },
-              validate: async (text) => {
+              validate: async (text: string) => {
+                if (!text?.trim()) {
+                  return intl.formatMessage({
+                    id: ETranslations.address_book_add_address_name_empty_error,
+                  });
+                }
                 const searched =
                   await backgroundApiProxy.serviceAddressBook.findItem({
                     name: text,
@@ -140,15 +322,29 @@ export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
                 });
               },
             }}
-            testID="address-form-name-field"
+            testID={AddressBookTestIDs.formNameField}
           >
             <Input
               placeholder={intl.formatMessage({
                 id: ETranslations.address_book_add_address_name_required,
               })}
-              testID="address-form-name"
+              testID={AddressBookTestIDs.formNameInput}
+              flex={1}
+              addOns={
+                nameHistoryInfo?.entityId
+                  ? [
+                      buildChangeHistoryInputAddon({
+                        changeHistoryInfo: nameHistoryInfo,
+                        onChange: (t) => {
+                          form.setValue('name', t);
+                        },
+                      }),
+                    ]
+                  : undefined
+              }
             />
           </Form.Field>
+
           <Form.Field
             label={intl.formatMessage({
               id: ETranslations.address_book_add_address_address,
@@ -179,45 +375,65 @@ export const CreateOrEditContent: FC<ICreateOrEditContentProps> = ({
                 });
               },
             }}
-            description={
-              networkId.startsWith('evm--') ? (
-                <XStack alignItems="center" mt="$1">
-                  <Icon size="$4" name="CheckRadioSolid" />
-                  <SizableText size="$bodyMd" ml="$1">
-                    {intl.formatMessage({
-                      id: ETranslations.address_book_add_address_add_to_evm_chains,
-                    })}
-                  </SizableText>
-                </XStack>
-              ) : null
-            }
-            testID="address-form-address-field"
+            testID={AddressBookTestIDs.formAddressField}
           >
             <AddressInput
               networkId={networkId}
               placeholder={intl.formatMessage({
                 id: ETranslations.address_book_add_address_address,
               })}
+              editable={!lockRoutingFields}
               autoError={false}
-              testID="address-form-address"
+              testID={AddressBookTestIDs.formAddressInput}
               enableNameResolve
               enableAddressContract
             />
           </Form.Field>
+          {renderMemoForm()}
+          {renderNoteForm()}
         </Form>
+        <YStack gap="$2.5" pt="$5">
+          <TimeRow
+            title={intl.formatMessage({
+              id: ETranslations.address_book_edit_added_on,
+            })}
+            time={item.createdAt}
+          />
+          <TimeRow
+            title={intl.formatMessage({
+              id: ETranslations.address_book_edit_last_edited,
+            })}
+            time={item.updatedAt}
+          />
+        </YStack>
       </Page.Body>
-      <Page.Footer
-        onConfirmText={intl.formatMessage({
-          id: ETranslations.address_book_add_address_button_save,
-        })}
-        confirmButtonProps={{
-          variant: 'primary',
-          loading: form.formState.isSubmitting,
-          disabled: !form.formState.isValid || pending,
-          onPress: form.handleSubmit(onSave),
-          testID: 'address-form-save',
-        }}
-      />
+      <Page.Footer>
+        <Stack
+          bg="$bgApp"
+          flexDirection="column"
+          $gtMd={{ flexDirection: 'row', alignItems: 'center' }}
+        >
+          <Page.FooterActions
+            flex={platformEnv.isNative ? undefined : 1}
+            onConfirmText={
+              isSubmitLoading || form.formState.isSubmitting
+                ? intl.formatMessage({
+                    id: ETranslations.update_verifying,
+                  })
+                : intl.formatMessage({
+                    id: ETranslations.address_book_add_address_button_save,
+                  })
+            }
+            confirmButtonProps={{
+              variant: 'primary',
+              loading: isSubmitLoading || form.formState.isSubmitting,
+              disabled: !form.formState.isValid || pending,
+              onPress: form.submit,
+              testID: AddressBookTestIDs.formSaveBtn,
+            }}
+          />
+        </Stack>
+      </Page.Footer>
     </Page>
   );
-};
+}

@@ -16,6 +16,7 @@ import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import { EMessageTypesCommon } from '@onekeyhq/shared/types/message';
 
 import settings from '../vaults/impls/dot/settings';
+import { getVaultSettings } from '../vaults/settings';
 
 import ProviderApiBase from './ProviderApiBase';
 
@@ -66,7 +67,7 @@ class ProviderApiPolkadot extends ProviderApiBase {
       const params = await this.account({ origin, scope: 'polkadot' });
       const result = {
         method: 'wallet_events_accountChanged',
-        params,
+        params: this.accountsToInjectedAccount(params),
       };
       return result;
     };
@@ -97,22 +98,42 @@ class ProviderApiPolkadot extends ProviderApiBase {
       return true;
     }
 
-    const res = await this.backgroundApi.serviceDApp.openConnectionModal(
-      request,
-    );
+    const res =
+      await this.backgroundApi.serviceDApp.openConnectionModal(request);
 
     return !!res;
   }
 
+  private accountsToInjectedAccount(
+    account:
+      | {
+          address: string;
+          name: string;
+          networkId?: string;
+          id?: string;
+        }
+      | undefined,
+  ): InjectedAccount | undefined {
+    if (!account) {
+      return undefined;
+    }
+    return {
+      address: account.address,
+      genesisHash: null,
+      name: account.name,
+      type: 'ed25519',
+    };
+  }
+
   @providerApiMethod()
   public web3Enable(request: IJsBridgeMessagePayload): Promise<boolean> {
+    this.tryFocusPendingApprovalWindow(request);
     return this._queue.runExclusive(async () => {
       if (await this.account(request)) {
         return true;
       }
-      const res = await this.backgroundApi.serviceDApp.openConnectionModal(
-        request,
-      );
+      const res =
+        await this.backgroundApi.serviceDApp.openConnectionModal(request);
       return !!res;
     });
   }
@@ -125,21 +146,15 @@ class ProviderApiPolkadot extends ProviderApiBase {
     params: boolean,
   ): Promise<InjectedAccount[]> {
     let account = await this.account(request);
-
-    if (account) {
-      return [
-        {
-          address: account.address,
-          genesisHash: null,
-          name: account.name,
-          type: 'ed25519',
-        },
-      ];
+    let injectedAccount = this.accountsToInjectedAccount(account);
+    if (injectedAccount) {
+      return [injectedAccount];
     }
 
     account = await this.account(request);
-    if (account) {
-      return [account];
+    injectedAccount = this.accountsToInjectedAccount(account);
+    if (injectedAccount) {
+      return [injectedAccount];
     }
     return [];
   }
@@ -236,6 +251,27 @@ class ProviderApiPolkadot extends ProviderApiBase {
       request,
       params.address,
     );
+
+    const vaultSettings = await getVaultSettings({
+      networkId: accountInfo?.networkId ?? '',
+    });
+
+    let networkKeyRes;
+    for (const networkInfo of Object.keys(vaultSettings.networkInfo)) {
+      const { genesisHash } = vaultSettings.networkInfo[networkInfo];
+      if (genesisHash?.toLowerCase() === params.genesisHash?.toLowerCase()) {
+        networkKeyRes = networkInfo;
+        break;
+      }
+    }
+
+    if (!networkKeyRes) {
+      throw web3Errors.provider.custom({
+        code: 4002,
+        message: 'network not supported',
+      });
+    }
+
     const encodeTx: IEncodedTxDot = {
       ...params,
       metadataRpc: '' as `0x${string}`,
@@ -248,7 +284,7 @@ class ProviderApiPolkadot extends ProviderApiBase {
         encodedTx: encodeTx,
         signOnly: true,
         accountId: account.id,
-        networkId: accountInfo?.networkId ?? '',
+        networkId: networkKeyRes ?? '',
       });
 
     return Promise.resolve({

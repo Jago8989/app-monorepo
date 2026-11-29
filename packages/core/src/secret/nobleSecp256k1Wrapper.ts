@@ -1,11 +1,15 @@
 import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
 import * as necc from '@noble/secp256k1';
-import { crypto as bcrypto } from 'bitcoinjs-lib';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+
+function bcryptoSha256(buffer: Buffer): Buffer {
+  return Buffer.from(sha256(Uint8Array.from(buffer)));
+}
 necc.utils.sha256Sync = (...messages) => {
   const bufs = messages.map((m) => (Buffer.isBuffer(m) ? m : Buffer.from(m)));
-  return bcrypto.sha256(Buffer.concat(bufs));
+  return bcryptoSha256(Buffer.concat(bufs));
 };
 necc.utils.hmacSha256Sync = (key, ...messages) => {
   const hash = hmac.create(sha256, Buffer.from(key));
@@ -35,16 +39,16 @@ function normalizeScalar(scalar: bigint | number | string | Uint8Array) {
     num = BigInt(scalar);
   } else if (typeof scalar === 'string') {
     if (scalar.length !== 64)
-      throw new Error('Expected 32 bytes of private scalar');
+      throw new OneKeyLocalError('Expected 32 bytes of private scalar');
     num = hexToNumber(scalar);
   } else if (scalar instanceof Uint8Array) {
     if (scalar.length !== 32)
-      throw new Error('Expected 32 bytes of private scalar');
+      throw new OneKeyLocalError('Expected 32 bytes of private scalar');
     num = bytesToNumber(scalar);
   } else {
     throw new TypeError('Expected valid private scalar');
   }
-  if (num < 0) throw new Error('Expected private scalar >= 0');
+  if (num < 0) throw new OneKeyLocalError('Expected private scalar >= 0');
   return num;
 }
 const privateAdd = (privateKey: Uint8Array, tweak: Uint8Array) => {
@@ -68,7 +72,7 @@ const pointAddScalar = (
   const P = necc.Point.fromHex(p);
   const t = normalizeScalar(tweak);
   const Q = necc.Point.BASE.multiplyAndAddUnsafe(P, t, 1n);
-  if (!Q) throw new Error('Tweaked point at infinity');
+  if (!Q) throw new OneKeyLocalError('Tweaked point at infinity');
   return Q.toRawBytes(isCompressed);
 };
 const pointMultiply = (

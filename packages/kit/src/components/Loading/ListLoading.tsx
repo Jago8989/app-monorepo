@@ -1,15 +1,29 @@
-import { Skeleton, Stack, XStack } from '@onekeyhq/components';
+import {
+  type IStackProps,
+  type IXStackProps,
+  Skeleton,
+  Stack,
+  XStack,
+} from '@onekeyhq/components';
 
-import { ListItem } from '../ListItem';
+import { type IListItemProps, ListItem } from '../ListItem';
 
 function ListLoading({
   isTokenSelectorView,
+  listContainerProps,
+  listHeaderProps,
+  itemProps,
+  listCount,
 }: {
   isTokenSelectorView?: boolean;
+  itemProps?: IListItemProps;
+  listContainerProps?: IStackProps;
+  listHeaderProps?: IXStackProps;
+  listCount?: number;
 }) {
   if (!isTokenSelectorView) {
     return (
-      <Stack py="$3">
+      <Stack {...listContainerProps}>
         {/* Header */}
         <XStack
           gap="$3"
@@ -18,13 +32,9 @@ function ListLoading({
           $md={{
             display: 'none',
           }}
+          {...listHeaderProps}
         >
-          <XStack
-            flexGrow={1}
-            flexBasis={0}
-            gap={89}
-            spaceDirection="horizontal"
-          >
+          <XStack flexGrow={1} flexBasis={0} gap={89}>
             <Stack flexGrow={1} flexBasis={0} py="$1">
               <Skeleton h="$3" w="$12" />
             </Stack>
@@ -44,8 +54,8 @@ function ListLoading({
         </XStack>
 
         {/* Items */}
-        {[...Array(5)].map((_, index) => (
-          <ListItem key={index}>
+        {[...Array(listCount ?? 5)].map((_, index) => (
+          <ListItem key={index} {...itemProps}>
             <Stack>
               <Skeleton
                 radius="round"
@@ -131,9 +141,9 @@ function ListLoading({
   }
 
   return (
-    <Stack py="$3">
-      {[...Array(3)].map((_, index) => (
-        <ListItem key={index}>
+    <Stack {...listContainerProps}>
+      {[...Array(listCount ?? 3)].map((_, index) => (
+        <ListItem key={index} {...itemProps}>
           <Stack>
             <Skeleton radius="round" w="$10" h="$10" />
           </Stack>
@@ -159,7 +169,7 @@ function ListLoading({
 
 function NFTListLoadingView() {
   return (
-    <XStack p="$2.5" flexWrap="wrap">
+    <XStack flexWrap="wrap">
       {[...Array(6)].map((_, index) => (
         <Stack
           key={index}
@@ -199,9 +209,38 @@ function NFTListLoadingView() {
 }
 
 function HistoryLoadingView({ tableLayout }: { tableLayout?: boolean }) {
+  if (tableLayout) {
+    return (
+      <Stack py="$3">
+        <Stack px="$pagePadding" py="$2">
+          <Skeleton.BodySm />
+        </Stack>
+        {[...Array(3)].map((_, index) => (
+          <ListItem key={index} py="$3">
+            <XStack flexGrow={1} flexBasis={0} gap="$3">
+              <Skeleton radius="round" w="$10" h="$10" />
+              <Stack gap="$1">
+                <Skeleton.BodyMd />
+                <Skeleton.BodyMd />
+              </Stack>
+            </XStack>
+            <Stack flexGrow={1} flexBasis={0} gap="$1">
+              <Skeleton.BodyMd />
+              <Skeleton.BodyMd />
+            </Stack>
+            <Stack flexGrow={0.6} flexBasis={0} gap="$1">
+              <Skeleton.BodyMd />
+              <Skeleton.BodyMd />
+            </Stack>
+          </ListItem>
+        ))}
+      </Stack>
+    );
+  }
+
   return (
     <Stack py="$3">
-      {[...Array(5)].map((_, index) => (
+      {[...Array(3)].map((_, index) => (
         <ListItem key={index}>
           <XStack flexGrow={1} flexBasis={0} gap="$3">
             <Stack>
@@ -209,7 +248,7 @@ function HistoryLoadingView({ tableLayout }: { tableLayout?: boolean }) {
             </Stack>
             <Stack>
               <Stack py="$1">
-                <Skeleton h={tableLayout ? '$3' : '$4'} w="$32" />
+                <Skeleton h="$4" w="$32" />
               </Stack>
               <Stack py="$1">
                 <Skeleton h="$3" w="$24" />
@@ -217,23 +256,13 @@ function HistoryLoadingView({ tableLayout }: { tableLayout?: boolean }) {
             </Stack>
           </XStack>
           <Stack flexGrow={1} flexBasis={0}>
-            <Stack alignItems={tableLayout ? 'unset' : 'flex-end'} py="$1">
-              <Skeleton h={tableLayout ? '$3' : '$4'} w="$16" />
+            <Stack alignItems="flex-end" py="$1">
+              <Skeleton h="$4" w="$16" />
             </Stack>
-            <Stack alignItems={tableLayout ? 'unset' : 'flex-end'} py="$1">
+            <Stack alignItems="flex-end" py="$1">
               <Skeleton h="$3" w="$12" />
             </Stack>
           </Stack>
-          {tableLayout ? (
-            <Stack flexGrow={1} flexBasis={0}>
-              <Stack alignItems={tableLayout ? 'unset' : 'flex-end'} py="$1">
-                <Skeleton h={tableLayout ? '$3' : '$4'} w="$16" />
-              </Stack>
-              <Stack alignItems={tableLayout ? 'unset' : 'flex-end'} py="$1">
-                <Skeleton h="$3" w="$12" />
-              </Stack>
-            </Stack>
-          ) : null}
         </ListItem>
       ))}
     </Stack>

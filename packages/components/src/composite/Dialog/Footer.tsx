@@ -1,4 +1,3 @@
-import type { PropsWithChildren } from 'react';
 import {
   memo,
   useCallback,
@@ -9,16 +8,11 @@ import {
 } from 'react';
 
 import { useIntl } from 'react-intl';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-} from 'react-native-reanimated';
 
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
-import { useKeyboardEvent, useSafeAreaInsets } from '../../hooks';
 import { Button, XStack } from '../../primitives';
 
 import { DialogContext } from './context';
@@ -26,25 +20,47 @@ import { useDialogInstance } from './hooks';
 
 import type { IDialogFooterProps } from './type';
 
+const mdSizeLargeStyle = { size: 'large' } as any;
+
+// `Dialog.Form` is lazy: it registers its form after the rest of the dialog has
+// mounted, and registers a fresh one whenever it remounts. Subscribing once to
+// whatever `getForm()` happened to return at mount therefore left `disabledOn`
+// watching a form nobody types into, and the confirm button stayed disabled for
+// the life of the dialog no matter what the user entered — the lock screen's
+// reset dialog could not be confirmed at all (OK-62416). Follow the dialog's
+// own registration announcement instead of assuming a single, early form.
 const useConfirmButtonDisabled = (
   props: IDialogFooterProps['confirmButtonProps'],
 ) => {
   const { disabledOn, disabled } = props || {};
   const { getForm } = useDialogInstance();
+  const { dialogInstance } = useContext(DialogContext);
+  const subscribeFormChange = dialogInstance?.subscribeFormChange;
   const [, updateStatus] = useState(0);
   useEffect(() => {
-    const form = getForm();
-    if (form && disabledOn) {
-      const subscription = form.watch(() => {
+    if (!disabledOn) {
+      return;
+    }
+    let subscription: { unsubscribe: () => void } | undefined;
+    const watchCurrentForm = () => {
+      subscription?.unsubscribe();
+      subscription = getForm()?.watch(() => {
         updateStatus((i) => i + 1);
       });
-      return () => {
-        if (subscription) {
-          subscription.unsubscribe();
-        }
-      };
-    }
-  }, [disabledOn, getForm]);
+    };
+    watchCurrentForm();
+    const unsubscribeFormChange = subscribeFormChange?.(() => {
+      watchCurrentForm();
+      // The form this button reads is a different object now, so its value has
+      // never been through `disabledOn` — re-evaluate rather than wait for a
+      // change `watch` would report.
+      updateStatus((i) => i + 1);
+    });
+    return () => {
+      unsubscribeFormChange?.();
+      subscription?.unsubscribe();
+    };
+  }, [disabledOn, getForm, subscribeFormChange]);
   return typeof disabled !== 'undefined' ? disabled : disabledOn?.({ getForm });
 };
 
@@ -59,8 +75,15 @@ const useDialogFooterProps = (props: IDialogFooterProps) => {
 
   const { onConfirm, ...restProps } = footerRef.props || props || {};
 
+  const trackIdValue = (restProps as IDialogFooterProps)?.trackID;
+
   const handleConfirm = useCallback(async () => {
-    const { close, ref } = dialogInstance;
+    if (trackIdValue) {
+      defaultLogger.ui.dialog.dialogConfirm({
+        trackId: trackIdValue,
+      });
+    }
+    const { close, ref, isExist } = dialogInstance;
     const form = ref.current;
     if (form) {
       const isValidated = await form.trigger();
@@ -75,12 +98,13 @@ const useDialogFooterProps = (props: IDialogFooterProps) => {
             onConfirm?.({
               close: (extra) => {
                 resolve(false);
-                void close(extra);
+                return close(extra);
               },
               preventClose: () => {
                 resolve(false);
               },
               getForm: () => dialogInstance.ref.current,
+              isExist,
             }),
           )
             .catch((error) => {
@@ -92,42 +116,14 @@ const useDialogFooterProps = (props: IDialogFooterProps) => {
         })
       : true;
     if (result) {
-      void close();
+      void close({ flag: 'confirm' });
     }
-  }, [onConfirm, dialogInstance]);
+  }, [trackIdValue, onConfirm, dialogInstance]);
 
   return {
     props: restProps,
     onConfirm: handleConfirm,
   };
-};
-
-const DEFAULT_KEYBOARD_HEIGHT = 330;
-const useSafeKeyboardAnimationStyle = () => {
-  const { bottom } = useSafeAreaInsets();
-  const keyboardHeightValue = useSharedValue(0);
-  const animatedStyles = useAnimatedStyle(() => ({
-    paddingBottom: keyboardHeightValue.value + bottom,
-  }));
-
-  useKeyboardEvent({
-    keyboardWillShow: (e) => {
-      const height = e.endCoordinates.height;
-      const keyboardHeight = height < 0 ? DEFAULT_KEYBOARD_HEIGHT : height;
-      keyboardHeightValue.value = keyboardHeight - bottom;
-    },
-    keyboardWillHide: () => {
-      keyboardHeightValue.value = 0;
-    },
-  });
-  return platformEnv.isNative ? animatedStyles : undefined;
-};
-
-const DialogFooterContainer = ({ children }: PropsWithChildren) => {
-  const safeKeyboardAnimationStyle = useSafeKeyboardAnimationStyle();
-  return (
-    <Animated.View style={safeKeyboardAnimationStyle}>{children}</Animated.View>
-  );
 };
 
 export function Footer(props: IDialogFooterProps) {
@@ -153,6 +149,8 @@ export function Footer(props: IDialogFooterProps) {
     confirmButtonProps = {},
     onCancelText,
     tone,
+    leadingContent,
+    extraContent,
   } = restProps;
   const { onCancel } = props;
   const { disabled, disabledOn, ...restConfirmButtonProps } =
@@ -162,18 +160,16 @@ export function Footer(props: IDialogFooterProps) {
     disabledOn,
   });
   return (
-    <DialogFooterContainer>
+    <>
       {showFooter ? (
         <XStack p="$5" pt="$0" gap="$2.5" {...footerProps}>
+          {leadingContent}
           {showCancelButton ? (
             <Button
               flexGrow={1}
               flexBasis={0}
-              $md={
-                {
-                  size: 'large',
-                } as any
-              }
+              $md={mdSizeLargeStyle}
+              testID="dialog-cancel-btn"
               onPress={onCancel}
               {...cancelButtonProps}
             >
@@ -188,11 +184,8 @@ export function Footer(props: IDialogFooterProps) {
               flexBasis={0}
               loading={confirmLoading}
               disabled={confirmButtonDisabled}
-              $md={
-                {
-                  size: 'large',
-                } as any
-              }
+              $md={mdSizeLargeStyle}
+              testID="dialog-confirm-btn"
               {...restConfirmButtonProps}
               onPress={onConfirmWithLoading}
             >
@@ -202,7 +195,8 @@ export function Footer(props: IDialogFooterProps) {
           ) : null}
         </XStack>
       ) : null}
-    </DialogFooterContainer>
+      {extraContent}
+    </>
   );
 }
 
@@ -218,6 +212,9 @@ function BasicFooterAction({
   onCancelText,
   confirmButtonProps = {},
   tone,
+  trackID,
+  leadingContent,
+  extraContent,
 }: IDialogFooterProps) {
   const intl = useIntl();
   const { footerRef } = useContext(DialogContext);
@@ -234,7 +231,10 @@ function BasicFooterAction({
       onConfirmText,
       confirmButtonProps,
       onCancelText,
+      trackID,
       tone,
+      leadingContent,
+      extraContent,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -254,7 +254,10 @@ function BasicFooterAction({
       confirmButtonProps,
       onCancelText:
         onCancelText || intl.formatMessage({ id: ETranslations.global_cancel }),
+      trackID,
       tone,
+      leadingContent,
+      extraContent,
     };
     footerRef.notifyUpdate?.();
   }, [
@@ -268,9 +271,12 @@ function BasicFooterAction({
     onConfirmText,
     confirmButtonProps,
     onCancelText,
+    trackID,
     tone,
     footerRef,
     intl,
+    leadingContent,
+    extraContent,
   ]);
   return null;
 }

@@ -5,11 +5,12 @@ import blake from 'blakejs';
 import {
   NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
-import { decrypt, uncompressPublicKey } from '../../secret';
+import { decryptAsync, uncompressPublicKey } from '../../secret';
 import {
   ECoreApiExportedSecretKeyType,
   type ICoreApiGetAddressItem,
@@ -69,7 +70,7 @@ async function signTransaction(
       list.map((item) => Buffer.from(item)),
       totalLength,
     );
-  // In @zondax/izari-filecoin AddressSecp256k1 fromString static fucntion
+  // In @zondax/izari-filecoin AddressSecp256k1 fromString static function
   // When comparing the check sum of the address,
   // The format of both sides is Buffer and Uint8Array,
   // Resulting in different comparison results of the same checksum
@@ -143,12 +144,17 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
     if (keyType === ECoreApiExportedSecretKeyType.privateKey) {
-      const privateKeyBase64 = decrypt(password, privateKeyRaw).toString(
-        'base64',
-      );
+      const privateKeyBase64 = (
+        await decryptAsync({
+          password,
+          data: privateKeyRaw,
+          kdfBackend: query.kdfBackend,
+          enablePbkdf2Cache: query.enablePbkdf2Cache,
+        })
+      ).toString('base64');
       return Buffer.from(
         JSON.stringify({
           'Type': 'secp256k1',
@@ -156,7 +162,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
         }),
       ).toString('hex');
     }
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 
   override async getPrivateKeys(
@@ -219,6 +225,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       address: '',
       addresses: { [networkInfo.networkId]: address },
       publicKey: pubHex,
+      __hwExtraInfo__: undefined,
     });
   }
 

@@ -9,14 +9,16 @@ import {
 import BigNumber from 'bignumber.js';
 import * as BitcoinJS from 'bitcoinjs-lib';
 import { Psbt, Transaction, payments } from 'bitcoinjs-lib';
-import { toXOnly } from 'bitcoinjs-lib/src/psbt/bip371';
 import { isEmpty } from 'lodash';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 
 import { EAddressEncodings } from '../../../types';
+
+import { toXOnly } from './bip371';
 
 import type { ICoreApiSignBtcExtraInfo, IUnsignedTxPro } from '../../../types';
 import type {
@@ -24,10 +26,7 @@ import type {
   IBtcForkTransactionMixin,
   IEncodedTxBtc,
 } from '../types';
-import type {
-  Bip32Derivation,
-  TapBip32Derivation,
-} from 'bip174/src/lib/interfaces';
+import type { Bip32Derivation, TapBip32Derivation } from 'bip174';
 
 export function formatPsbtHex(psbtHex: string) {
   let formatData = '';
@@ -38,8 +37,8 @@ export function formatPsbtHex(psbtHex: string) {
       BitcoinJS.Psbt.fromHex(psbtHex);
       formatData = psbtHex;
     }
-  } catch (e) {
-    throw new Error('invalid psbt');
+  } catch (_e) {
+    throw new OneKeyLocalError('invalid psbt');
   }
   return formatData;
 }
@@ -48,6 +47,50 @@ export function toPsbtNetwork(
   network: IServerNetwork,
 ): BitcoinJS.networks.Network {
   return getBtcForkNetwork(network.code);
+}
+
+export function getPsbtInputUtxo({
+  psbt,
+  index,
+}: {
+  psbt: Psbt;
+  index: number;
+}): { script: Uint8Array; value: bigint } {
+  const input = psbt.data.inputs[index];
+  const txInput = psbt.txInputs[index];
+  if (!input || !txInput) {
+    throw new OneKeyLocalError(`Missing PSBT input #${index}`);
+  }
+  if (input.nonWitnessUtxo) {
+    const parent = Transaction.fromBuffer(input.nonWitnessUtxo);
+    if (!Buffer.from(parent.getHash()).equals(Buffer.from(txInput.hash))) {
+      throw new OneKeyLocalError(
+        `Non-witness UTXO hash does not match input #${index}`,
+      );
+    }
+    const prevout = parent.outs[txInput.index];
+    if (!prevout) {
+      throw new OneKeyLocalError(
+        `Non-witness UTXO has no output #${txInput.index} for input #${index}`,
+      );
+    }
+    if (
+      input.witnessUtxo &&
+      (input.witnessUtxo.value !== prevout.value ||
+        !Buffer.from(input.witnessUtxo.script).equals(
+          Buffer.from(prevout.script),
+        ))
+    ) {
+      throw new OneKeyLocalError(
+        `Conflicting UTXO records for input #${index}`,
+      );
+    }
+    return prevout;
+  }
+  if (!input.witnessUtxo) {
+    throw new OneKeyLocalError(`Missing UTXO for input #${index}`);
+  }
+  return input.witnessUtxo;
 }
 
 // psbtToTx
@@ -59,24 +102,10 @@ export function decodedPsbt({
   psbtNetwork: BitcoinJS.networks.Network;
 }) {
   const inputs = psbt.txInputs.map((input, index) => {
+    // oxlint-disable-next-line unicorn/no-array-reverse
     const txid = Buffer.from(input.hash).reverse().toString('hex');
-    let value: number | undefined = 0;
-    let script: Buffer | undefined;
-    const v = psbt.data.inputs[index];
-    if (v.witnessUtxo) {
-      script = v.witnessUtxo?.script;
-      value = v.witnessUtxo?.value;
-    } else if (v.nonWitnessUtxo) {
-      const tx = Transaction.fromBuffer(v.nonWitnessUtxo);
-      const output = tx.outs[input.index];
-      script = output.script;
-      value = output.value;
-    }
-
-    let address = '';
-    if (script) {
-      address = scriptPkToAddress(script, psbtNetwork);
-    }
+    const { value, script } = getPsbtInputUtxo({ psbt, index });
+    const address = scriptPkToAddress(Buffer.from(script), psbtNetwork);
 
     return {
       txid,
@@ -89,8 +118,8 @@ export function decodedPsbt({
   const outputs = psbt.txOutputs.map((output) => {
     let address = '';
     try {
-      address = scriptPkToAddress(output.script, psbtNetwork);
-    } catch (err) {
+      address = scriptPkToAddress(Buffer.from(output.script), psbtNetwork);
+    } catch (_err) {
       //
     }
 
@@ -100,9 +129,12 @@ export function decodedPsbt({
     };
   });
 
-  const inputValue = inputs.reduce((sum, input) => sum + input.value, 0);
-  const outputValue = outputs.reduce((sum, output) => sum + output.value, 0);
-  const fee = inputValue - outputValue;
+  const inputValue = inputs.reduce((sum, input) => sum + input.value, 0n);
+  const outputValue = outputs.reduce(
+    (sum, output) => sum + BigInt(output.value),
+    0n,
+  );
+  const fee = Number(inputValue - outputValue);
 
   const result = {
     inputInfos: inputs,
@@ -202,7 +234,7 @@ export async function buildPsbt({
         case EAddressEncodings.P2PKH: {
           if (isInputMixin) {
             if (!txid) {
-              throw new Error('txid is required for p2pkh input');
+              throw new OneKeyLocalError('txid is required for p2pkh input');
             }
             const nonWitnessPrevTxs = checkIsDefined(
               btcExtraInfo?.nonWitnessPrevTxs,
@@ -222,7 +254,7 @@ export async function buildPsbt({
             );
             mixin.witnessUtxo = {
               script: payment.output as Buffer,
-              value,
+              value: BigInt(value),
             };
           }
           break;
@@ -238,7 +270,7 @@ export async function buildPsbt({
           if (isInputMixin) {
             mixin.witnessUtxo = {
               script: payment.output as Buffer,
-              value,
+              value: BigInt(value),
             };
           }
           mixin.redeemScript = payment.redeem?.output as Buffer;
@@ -255,7 +287,7 @@ export async function buildPsbt({
           if (isInputMixin) {
             mixin.witnessUtxo = {
               script: payment.output as Buffer,
-              value,
+              value: BigInt(value),
             };
           }
           mixin.tapInternalKey = payment.internalPubkey;
@@ -275,7 +307,9 @@ export async function buildPsbt({
 
     const encoding = inputAddressesEncodings[i];
     if (!encoding) {
-      throw new Error(`inputAddressesEncodings missing encoding at index ${i}`);
+      throw new OneKeyLocalError(
+        `inputAddressesEncodings missing encoding at index ${i}`,
+      );
     }
 
     const inputValue = new BigNumber(input.value).toNumber();
@@ -306,7 +340,7 @@ export async function buildPsbt({
       });
       psbt.addOutput({
         script: checkIsDefined(embed.output),
-        value: 0,
+        value: 0n,
       });
     } else {
       const outputValue: number = new BigNumber(output.value).toNumber();
@@ -322,14 +356,14 @@ export async function buildPsbt({
             value: outputValue,
             txid: undefined,
           });
-        } catch (error) {
+        } catch (_error) {
           //
         }
       }
 
       psbt.addOutput({
         address: output.address,
-        value: outputValue,
+        value: BigInt(outputValue),
         ...mixinOutput,
       });
     }

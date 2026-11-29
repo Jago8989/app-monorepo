@@ -4,6 +4,8 @@ import type {
   ISendSelectedFeeInfo,
 } from '@onekeyhq/shared/types/fee';
 import { EFeeType, ESendFeeStatus } from '@onekeyhq/shared/types/fee';
+import type { EUtxoSelectionStrategy } from '@onekeyhq/shared/types/send';
+import type { IDecodedTx } from '@onekeyhq/shared/types/tx';
 
 import { createJotaiContext } from '../../utils/createJotaiContext';
 
@@ -21,6 +23,10 @@ export {
 
 export const { atom: unsignedTxsAtom, use: useUnsignedTxsAtom } = contextAtom<
   IUnsignedTxPro[]
+>([]);
+
+export const { atom: decodedTxsAtom, use: useDecodedTxsAtom } = contextAtom<
+  IDecodedTx[]
 >([]);
 
 export const { atom: sendSelectedFeeAtom, use: useSendSelectedFeeAtom } =
@@ -90,8 +96,10 @@ export const { atom: nativeTokenInfoAtom, use: useNativeTokenInfoAtom } =
 export const { atom: sendTxStatusAtom, use: useSendTxStatusAtom } =
   contextAtom<{
     isInsufficientNativeBalance?: boolean;
+    isSubmitting?: boolean;
   }>({
     isInsufficientNativeBalance: false,
+    isSubmitting: false,
   });
 
 export const { atom: preCheckTxStatusAtom, use: usePreCheckTxStatusAtom } =
@@ -106,9 +114,30 @@ export const { atom: isSinglePresetAtom, use: useIsSinglePresetAtom } =
 
 export const { atom: tokenApproveInfoAtom, use: useTokenApproveInfoAtom } =
   contextAtom<{
-    allowance: string;
-    isUnlimited: boolean;
+    originalAllowance: string;
+    originalIsUnlimited: boolean;
   }>({
-    allowance: '',
-    isUnlimited: false,
+    originalAllowance: '',
+    originalIsUnlimited: false,
   });
+
+export const { atom: txAdvancedSettingsAtom, use: useTxAdvancedSettingsAtom } =
+  contextAtom<{
+    nonce: string;
+    dataChanged: boolean;
+  }>({
+    nonce: '',
+    dataChanged: false,
+  });
+
+export interface ISelectedUTXOsAtomValue {
+  networkId: string;
+  accountId: string;
+  selectedUtxoKeys: string[]; // Format: "txid:vout"
+  selectedUtxoTotalValue: string; // Total value of selected UTXOs (in smallest unit, e.g. satoshi)
+  utxoSelectionStrategy: EUtxoSelectionStrategy; // UTXO selection strategy
+  timestamp: number;
+}
+
+export const { atom: selectedUTXOsAtom, use: useSelectedUTXOsAtom } =
+  contextAtom<ISelectedUTXOsAtomValue | null>(null);

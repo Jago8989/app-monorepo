@@ -87,7 +87,7 @@ export function SuggestedAndExploreSection({
                   (_i, idx) =>
                     ({
                       dappId: `first-${idx}`,
-                    } as IDApp),
+                    }) as IDApp,
                 ),
                 chunkSize,
               )}
@@ -145,7 +145,7 @@ export function SuggestedAndExploreSection({
       $platform-native={{
         pb: '$16',
       }}
-      tag="section"
+      render="section"
     >
       <DashboardSectionHeader>
         <DashboardSectionHeader.Heading

@@ -1,4 +1,4 @@
-import { deleteDB, openDB } from 'idb';
+import { openDB } from 'idb';
 import { difference, isNil } from 'lodash';
 
 import {
@@ -8,6 +8,9 @@ import {
   WALLET_TYPE_IMPORTED,
   WALLET_TYPE_WATCHING,
 } from '@onekeyhq/shared/src/consts/dbConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import { IndexedDBPromised } from '@onekeyhq/shared/src/IndexedDBPromised';
+import { travelModeManager } from '@onekeyhq/shared/src/travelMode';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
 
 import { V4LocalDbBase } from '../V4LocalDbBase';
@@ -27,15 +30,18 @@ import type {
 import type { IDBPDatabase, IDBPObjectStore, IDBPTransaction } from 'idb';
 
 export class V4LocalDbIndexed extends V4LocalDbBase {
-  constructor() {
-    super();
-    this.readyDb = this._openDb();
+  private realDbPromise: Promise<V4IndexedDBAgent> | undefined;
+
+  protected override getReadyDbForAdmittedOperation(): Promise<V4IndexedDBAgent> {
+    return this.getRealDb();
   }
 
-  protected override readyDb: Promise<V4IndexedDBAgent>;
-
   async reset(): Promise<void> {
-    return this.deleteIndexedDb();
+    const environment = await travelModeManager.getRuntimeEnvironment();
+    return environment.persistence.run({
+      operation: () => this.deleteIndexedDb(),
+      onBlocked: () => undefined,
+    });
   }
 
   // ---------------------------------------------- private methods
@@ -65,6 +71,7 @@ export class V4LocalDbIndexed extends V4LocalDbBase {
 
     // delete removed stores
     const storeNamesToRemove = difference(currentStoreNames, storeNamesToAdd);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     for (const name of storeNamesToRemove) {
       // removeObjectStore / removeTable
       // db.deleteObjectStore(name);
@@ -125,7 +132,7 @@ export class V4LocalDbIndexed extends V4LocalDbBase {
       alwaysCreate: true,
     });
     if (!tx.stores) {
-      throw new Error('tx.stores is undefined');
+      throw new OneKeyLocalError('tx.stores is undefined');
     }
     const { context: contextStore, wallets: walletStore } = tx.stores;
     await Promise.all([
@@ -218,9 +225,15 @@ export class V4LocalDbIndexed extends V4LocalDbBase {
 
   // ---------------------------------------------- public methods
 
-  async deleteIndexedDb() {
-    const db = await this.readyDb;
-    db.indexed.close();
-    return deleteDB(V4_INDEXED_DB_NAME);
+  private getRealDb(): Promise<V4IndexedDBAgent> {
+    this.realDbPromise ??= this._openDb();
+    return this.realDbPromise;
+  }
+
+  private async deleteIndexedDb() {
+    await IndexedDBPromised.clearDatabaseForReset(
+      globalThis.indexedDB,
+      V4_INDEXED_DB_NAME,
+    );
   }
 }

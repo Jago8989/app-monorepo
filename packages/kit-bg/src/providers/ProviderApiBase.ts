@@ -8,6 +8,7 @@ import {
   backgroundClass,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import { throwMethodNotFound } from '@onekeyhq/shared/src/background/backgroundUtils';
+import type { INetworkAccount } from '@onekeyhq/shared/types/account';
 
 import type { IBackgroundApi } from '../apis/IBackgroundApi';
 import type {
@@ -75,16 +76,49 @@ abstract class ProviderApiBase {
     //  throwMethodNotFound
   }
 
+  // A repeated connect click from the same dapp queues behind the
+  // provider-level mutex (each provider wraps its connect entry in a
+  // Semaphore) and never reaches ServiceDApp.openModal, so connect entries
+  // call this BEFORE acquiring their mutex to surface the pending approval
+  // window (same-origin only, checked inside ServiceDApp).
+  protected tryFocusPendingApprovalWindow(request: IJsBridgeMessagePayload) {
+    this.backgroundApi.serviceDApp.tryOpenExistingExtensionWindow({
+      origin: request.origin,
+    });
+  }
+
   getAccountsInfo = async (request: IJsBridgeMessagePayload) => {
     const accountsInfo =
       await this.backgroundApi.serviceDApp.dAppGetConnectedAccountsInfo(
         request,
       );
-    if (!accountsInfo) {
+    if (!accountsInfo?.length) {
       throw web3Errors.provider.unauthorized();
     }
     return accountsInfo;
   };
+
+  protected assertAccountAddress(
+    account: INetworkAccount,
+    address: unknown,
+    normalize?: (value: string) => string,
+  ) {
+    const accountAddress = account.addressDetail.normalizedAddress;
+    if (typeof address === 'string' && address && accountAddress) {
+      try {
+        if (
+          normalize
+            ? normalize(address) === normalize(accountAddress)
+            : address === accountAddress
+        ) {
+          return;
+        }
+      } catch {
+        // Invalid address encodings cannot authorize a signing account.
+      }
+    }
+    throw web3Errors.provider.unauthorized();
+  }
 
   notifyNetworkChangedToDappSite = debounce(
     (targetOrigin: string) => {
@@ -105,19 +139,18 @@ abstract class ProviderApiBase {
   );
 
   async _getConnectedNetworkName(request: IJsBridgeMessagePayload) {
-    const networks = await this.backgroundApi.serviceDApp.getConnectedNetworks(
-      request,
-    );
+    const networks =
+      await this.backgroundApi.serviceDApp.getConnectedNetworks(request);
     if (!networks?.[0]) {
       return null;
     }
     let networkName = '';
     if (request.origin) {
-      const prevNetworkId = this.connectedNetworkCache[`${request.origin}`];
+      const prevNetworkId = this.connectedNetworkCache[request.origin];
       if (prevNetworkId && prevNetworkId !== networks?.[0]?.id) {
         networkName = networks?.[0]?.name;
       }
-      this.connectedNetworkCache[`${request.origin}`] = networks?.[0]?.id;
+      this.connectedNetworkCache[request.origin] = networks?.[0]?.id;
     }
     return networkName;
   }

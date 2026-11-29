@@ -1,3 +1,5 @@
+import { EDeviceType } from '@onekeyfe/hd-shared';
+
 import { EAddressEncodings } from '@onekeyhq/core/src/types';
 import {
   COINNAME_NEURAI,
@@ -24,6 +26,17 @@ const accountDeriveInfo: IAccountDeriveInfoMapBase = {
 
 const settings: IVaultSettings = {
   ...settingsBtc,
+  // Clear inherited [ledger] — Ledger does not support Neurai.
+  supportedThirdPartyVendors: undefined,
+
+  supportedDeviceTypes: [
+    EDeviceType.Classic,
+    EDeviceType.Classic1s,
+    EDeviceType.ClassicPure,
+    EDeviceType.Mini,
+    EDeviceType.Touch,
+    EDeviceType.Pro,
+  ],
 
   importedAccountEnabled: true,
   hardwareAccountEnabled: true,
@@ -41,6 +54,11 @@ const settings: IVaultSettings = {
   estimatedFeePollingInterval: 60,
   mergeDeriveAssetsEnabled: false,
   qrAccountEnabled: false,
+  replaceTxEnabled: false,
+  coinControlEnabled: false,
+
+  createAllDeriveTypeAccountsByDefault: false,
+  enabledInternalSignAndVerify: false,
 };
 
 export default Object.freeze(settings);

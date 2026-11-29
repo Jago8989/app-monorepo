@@ -1,163 +1,79 @@
-import { useCallback, useMemo } from 'react';
+import type { ComponentProps } from 'react';
+import { useMemo } from 'react';
 
-import type { IStackProps } from '@onekeyhq/components';
-import {
-  ListView,
-  renderNestedScrollView,
-  useMedia,
-} from '@onekeyhq/components';
-import { EmptyNFT, EmptySearch } from '@onekeyhq/kit/src/components/Empty';
-import { NFTListLoadingView } from '@onekeyhq/kit/src/components/Loading';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import { useTabListScroll } from '@onekeyhq/kit/src/hooks/useTabListScroll';
-import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
-import { useSearchKeyAtom } from '@onekeyhq/kit/src/states/jotai/contexts/nftList';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import {
-  EModalAssetDetailRoutes,
-  EModalRoutes,
-} from '@onekeyhq/shared/src/routes';
-import { getFilteredNftsBySearchKey } from '@onekeyhq/shared/src/utils/nftUtils';
-import type { IAccountNFT } from '@onekeyhq/shared/types/nft';
+import type { ListView } from '@onekeyhq/components';
+import { useScrollContentTabBarOffset, useStyle } from '@onekeyhq/components';
+import { AppPagerContent } from '@onekeyhq/kit/src/components/AppPager/AppPagerContent';
+import { useAppPagerPage } from '@onekeyhq/kit/src/components/AppPager/useAppPagerPage';
+import useActiveTabDAppInfo from '@onekeyhq/kit/src/views/DAppConnection/hooks/useActiveTabDAppInfo';
 
-import { NFTListHeader } from './NFTListHeader';
-import { NFTListItem } from './NFTListItem';
+import { NFTListView as SharedNFTListView } from './NativeNFTList';
 
-import type { ListRenderItemInfo } from 'react-native';
+import type { ViewStyle } from 'react-native';
 
-type IProps = {
-  data: IAccountNFT[];
-  isLoading?: boolean;
+type IProps = Omit<
+  ComponentProps<typeof SharedNFTListView>,
+  'webScrollHost' | 'webContentPadding' | 'webContentWidth'
+> & {
   inTabList?: boolean;
-  initialized?: boolean;
-  onRefresh?: () => void;
-  isAllNetworks?: boolean;
+  listViewStyleProps?: Pick<
+    ComponentProps<typeof ListView>,
+    | 'ListHeaderComponentStyle'
+    | 'ListFooterComponentStyle'
+    | 'contentContainerStyle'
+  >;
 };
 
-const useMumColumns: () => {
-  numColumns: number;
-  flexBasis: IStackProps['flexBasis'];
-} = () => {
-  const { gtSm, gtLg, gtXl, gt2xl } = useMedia();
-  return useMemo(() => {
-    if (gt2xl) {
-      return {
-        flexBasis: '14.2857142857%',
-        numColumns: 7,
-      };
-    }
-
-    if (gtXl) {
-      return {
-        flexBasis: '16.666666%',
-        numColumns: 6,
-      };
-    }
-
-    if (gtLg) {
-      return {
-        flexBasis: '25%',
-        numColumns: 4,
-      };
-    }
-
-    if (gtSm) {
-      return {
-        flexBasis: '33.333333%',
-        numColumns: 3,
-      };
-    }
-
-    return {
-      flexBasis: '50%',
-      numColumns: 2,
-    };
-  }, [gt2xl, gtLg, gtSm, gtXl]);
-};
-
-function NFTListView(props: IProps) {
+export function NFTListView({ listViewStyleProps, ...props }: IProps) {
   const {
-    data,
-    isLoading,
-    initialized,
-    inTabList = false,
-    isAllNetworks,
-  } = props;
-
-  const [searchKey] = useSearchKeyAtom();
-
-  const filteredNfts = getFilteredNftsBySearchKey({ nfts: data, searchKey });
-
-  const navigation = useAppNavigation();
-  const {
-    activeAccount: { account, network, wallet },
-  } = useActiveAccount({ num: 0 });
-
-  const handleOnPressNFT = useCallback(
-    (nft: IAccountNFT) => {
-      if (!account || !network || !wallet) return;
-      navigation.pushModal(EModalRoutes.MainModal, {
-        screen: EModalAssetDetailRoutes.NFTDetails,
-        params: {
-          networkId: nft.networkId ?? network.id,
-          accountId: nft.accountId ?? account.id,
-          walletId: wallet.id,
-          collectionAddress: nft.collectionAddress,
-          itemId: nft.itemId,
-        },
-      });
-    },
-    [account, navigation, network, wallet],
-  );
-
-  const { flexBasis, numColumns } = useMumColumns();
-
-  const handleRenderItem = useCallback(
-    ({ item }: ListRenderItemInfo<IAccountNFT>) => (
-      <NFTListItem
-        nft={item}
-        flexBasis={flexBasis}
-        key={`${item.collectionAddress}-${item.itemId}`}
-        onPress={handleOnPressNFT}
-        isAllNetworks={isAllNetworks}
-      />
-    ),
-    [flexBasis, handleOnPressNFT, isAllNetworks],
-  );
-
-  const { listViewProps, listViewRef, onLayout } =
-    useTabListScroll<IAccountNFT>({
-      inTabList,
-    });
-  const contentContainerStyle = useMemo(
-    () => ({
-      pb: '$6',
+    owner: scrollElement,
+    isFocused: isFocusedTab,
+    width,
+  } = useAppPagerPage();
+  const tabBarHeight = useScrollContentTabBarOffset();
+  const { result: activeDApp } = useActiveTabDAppInfo();
+  const contentStyle = useStyle(
+    {
+      mt: '$3',
+      pb: activeDApp?.showFloatingPanel ? '$16' : (tabBarHeight ?? '$6'),
       px: '$2.5',
-    }),
-    [],
-  );
-
-  if (!initialized && isLoading) {
-    return <NFTListLoadingView />;
-  }
-
+      ...listViewStyleProps?.contentContainerStyle,
+    },
+    { resolveValues: 'value' },
+  ) as ViewStyle;
+  const webContentPadding = useMemo(() => {
+    let horizontal = 10;
+    if (typeof contentStyle.paddingHorizontal === 'number')
+      horizontal = contentStyle.paddingHorizontal;
+    else if (typeof contentStyle.paddingLeft === 'number')
+      horizontal = contentStyle.paddingLeft;
+    let bottom = activeDApp?.showFloatingPanel ? 64 : (tabBarHeight ?? 24);
+    if (typeof contentStyle.paddingBottom === 'number')
+      bottom = contentStyle.paddingBottom;
+    return {
+      horizontal,
+      top:
+        typeof contentStyle.marginTop === 'number'
+          ? contentStyle.marginTop
+          : 12,
+      bottom,
+    };
+  }, [
+    contentStyle.paddingHorizontal,
+    contentStyle.paddingLeft,
+    contentStyle.marginTop,
+    contentStyle.paddingBottom,
+    activeDApp?.showFloatingPanel,
+    tabBarHeight,
+  ]);
   return (
-    <ListView
-      {...listViewProps}
-      ref={listViewRef}
-      renderScrollComponent={renderNestedScrollView}
-      // Changing numColumns on the fly is not supported.
-      //  Change the key prop in FlatList when changing the number of columns to force a fresh render of the component.
-      key={numColumns}
-      onLayout={onLayout}
-      contentContainerStyle={contentContainerStyle}
-      numColumns={numColumns}
-      data={filteredNfts}
-      renderItem={handleRenderItem}
-      ListHeaderComponent={<NFTListHeader filteredNfts={filteredNfts} />}
-      ListEmptyComponent={searchKey ? <EmptySearch /> : <EmptyNFT />}
-    />
+    <AppPagerContent>
+      <SharedNFTListView
+        {...props}
+        webScrollHost={isFocusedTab ? (scrollElement ?? null) : null}
+        webContentPadding={webContentPadding}
+        webContentWidth={width}
+      />
+    </AppPagerContent>
   );
 }
-
-export { NFTListView };

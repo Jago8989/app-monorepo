@@ -1,18 +1,20 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
-import {
-  SUI_TYPE_ARG,
-  TransactionBlock,
-  builder,
-  isValidSuiAddress,
-} from '@mysten/sui.js';
+import { Transaction } from '@mysten/sui/transactions';
+import { SUI_TYPE_ARG, isValidSuiAddress } from '@mysten/sui/utils';
 import BigNumber from 'bignumber.js';
-import { get, isEmpty } from 'lodash';
+import { isEmpty } from 'lodash';
 
 import type { IEncodedTxSui } from '@onekeyhq/core/src/chains/sui/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
-import type { ISignedTxPro, IUnsignedTxPro } from '@onekeyhq/core/src/types';
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
-import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
@@ -24,13 +26,25 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
-import { EOnChainHistoryTxType } from '@onekeyhq/shared/types/history';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
+import type {
+  IEstimateGasParams,
+  IServerEstimateFeeResponse,
+} from '@onekeyhq/shared/types/fee';
+import type {
+  IInternalDappTxParams,
+  IStakeTxSui,
+} from '@onekeyhq/shared/types/staking';
+import { IStakeTx } from '@onekeyhq/shared/types/staking';
 import {
   EDecodedTxActionType,
-  EDecodedTxDirection,
   EDecodedTxStatus,
   type IDecodedTx,
   type IDecodedTxAction,
+  type IDecodedTxTransferInfo,
 } from '@onekeyhq/shared/types/tx';
 
 import { VaultBase } from '../../base/VaultBase';
@@ -41,21 +55,20 @@ import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
 import { OneKeySuiClient } from './sdkSui/ClientSui';
-import { createCoinSendTransaction } from './sdkSui/coin-helper';
-import { SuiJsonRpcClient } from './sdkSui/SuiJsonRpcClient';
-import {
-  moveCallTxnName,
-  normalizeSuiCoinType,
-  waitPendingTransaction,
-} from './sdkSui/utils';
+import { OneKeySuiTransport } from './sdkSui/SuiTransport';
+import transactionUtils, { ESuiTransactionType } from './sdkSui/transactions';
+import { waitPendingTransaction } from './sdkSui/utils';
 
+import type { ITransferDetail } from './sdkSui/transactions';
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBroadcastTransactionParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
+  IBuildOkxSwapEncodedTxParams,
   IBuildUnsignedTxParams,
   IGetPrivateKeyFromImportedParams,
   IGetPrivateKeyFromImportedResult,
@@ -63,12 +76,30 @@ import type {
   IValidateGeneralInputParams,
 } from '../../types';
 import type {
-  SuiGasData,
+  SuiJsonRpcClientOptions,
   SuiTransactionBlockResponse,
   SuiTransactionBlockResponseOptions,
-  TransactionBlockInput,
-  TransferObjectsTransaction,
-} from '@mysten/sui.js';
+} from '@mysten/sui/jsonRpc';
+
+type ISuiKnownClientNetwork = 'mainnet' | 'testnet' | 'devnet' | 'localnet';
+
+const SUI_KNOWN_CLIENT_NETWORKS = new Set<ISuiKnownClientNetwork>([
+  'mainnet',
+  'testnet',
+  'devnet',
+  'localnet',
+]);
+
+function isSuiKnownClientNetwork(
+  network: string,
+): network is ISuiKnownClientNetwork {
+  return SUI_KNOWN_CLIENT_NETWORKS.has(network as ISuiKnownClientNetwork);
+}
+
+function getTransferActionAddress(addresses: string[]) {
+  const uniqueAddresses = Array.from(new Set(addresses.filter(Boolean)));
+  return uniqueAddresses.length === 1 ? uniqueAddresses[0] : '';
+}
 
 export default class Vault extends VaultBase {
   override coreApi = coreChainApi.sui.hd;
@@ -92,13 +123,19 @@ export default class Vault extends VaultBase {
     return this.getClientCache();
   }
 
-  getSuiClient() {
-    const rpcClient = new SuiJsonRpcClient({
+  async getSuiClientNetwork(): Promise<SuiJsonRpcClientOptions['network']> {
+    const chainId = await this.getNetworkChainId();
+    return chainId && isSuiKnownClientNetwork(chainId) ? chainId : 'mainnet';
+  }
+
+  async getSuiClient() {
+    const transport = new OneKeySuiTransport({
       backgroundApi: this.backgroundApi,
       networkId: this.networkId,
     });
-    return new OneKeySuiClient(undefined, {
-      rpcClient,
+    return new OneKeySuiClient({
+      network: await this.getSuiClientNetwork(),
+      transport,
     });
   }
 
@@ -130,7 +167,9 @@ export default class Vault extends VaultBase {
     }
     const transferInfo = transfersInfo[0];
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
     const { to, amount, tokenInfo } = transferInfo;
     const account = await this.getAccount();
@@ -148,16 +187,18 @@ export default class Vault extends VaultBase {
       .shiftedBy(tokenInfo.decimals)
       .toFixed();
     const client = await this.getClient();
-    const transaction = await createCoinSendTransaction({
+    const transaction = await transactionUtils.createTokenTransaction({
       client,
-      address: sender,
-      to: recipient,
+      sender,
+      recipient,
       amount: amountValue,
-      coinType: normalizeSuiCoinType(tokenInfo.address),
+      coinType: tokenInfo.address,
     });
 
     return {
-      rawTx: transaction.serialize(),
+      // resolve coinWithBalance intents locally so rawTx only contains
+      // standard commands for downstream consumers (fee estimation, signing)
+      rawTx: await transaction.toJSON({ client }),
       sender: account.address,
     };
   }
@@ -168,116 +209,129 @@ export default class Vault extends VaultBase {
     const { unsignedTx } = params;
     const encodedTx = unsignedTx?.encodedTx as IEncodedTxSui;
     const { swapInfo } = unsignedTx;
-    const transactionBlock = TransactionBlock.from(encodedTx.rawTx);
-    if (!transactionBlock) {
-      throw new OneKeyInternalError('Failed to decode transaction');
-    }
+
+    const tx = Transaction.from(encodedTx.rawTx);
+    tx.setSender(tx.getData().sender ?? (await this.getAccountAddress()));
+
+    const transactionType = transactionUtils.analyzeTransactionType(tx);
 
     const network = await this.getNetwork();
     const account = await this.getAccount();
-    const { inputs, transactions, gasConfig } = transactionBlock.blockData;
-    let gasLimit = '0';
-    if (gasConfig.budget) {
-      gasLimit = gasConfig.budget.toString() ?? '0';
-    }
-
     let actions: IDecodedTxAction[] = [];
-    let toAddress = '';
 
-    try {
-      for (const transaction of transactions) {
-        switch (transaction.kind) {
-          case 'TransferObjects': {
-            const { action, to } = await this._buildTxActionFromTransferObjects(
-              {
-                transaction,
-                transactions,
-                inputs,
-                payments: gasConfig.payment,
-              },
-            );
-            if (action) {
-              actions.push(action);
-            }
-            toAddress = to;
-            break;
-          }
-          case 'MoveCall': {
-            if (transaction.kind !== 'MoveCall') break;
-            const args: string[] = [];
-            let argInput;
-            for (const arg of transaction.arguments ?? []) {
-              switch (arg.kind) {
-                case 'Input':
-                case 'Result':
-                case 'NestedResult':
-                  argInput = inputs[arg.index];
-                  if (argInput.type === 'pure') {
-                    const argValue = get(
-                      argInput.value,
-                      'Pure',
-                      argInput.value,
-                    );
+    if (transactionType === ESuiTransactionType.TokenTransfer) {
+      console.log('unsignedTx.transfersInfo: ', unsignedTx.transfersInfo);
+      if (unsignedTx.transfersInfo?.[0]) {
+        const { from, to, amount, tokenInfo } = unsignedTx.transfersInfo[0];
+        const token = await this.backgroundApi.serviceToken.getToken({
+          networkId: this.networkId,
+          accountId: this.accountId,
+          tokenIdOnNetwork: tokenInfo?.address ?? '',
+        });
+        const action = await this.buildTxTransferAssetAction({
+          from,
+          to,
+          transfers: [
+            {
+              from,
+              to,
+              amount,
+              icon: token?.logoURI ?? '',
+              symbol: token?.symbol ?? '',
+              name: token?.name ?? '',
+              tokenIdOnNetwork: token?.address ?? '',
+              isNative: token?.isNative,
+            },
+          ],
+        });
+        actions.push(action);
+      } else {
+        let transfers: ITransferDetail[];
+        try {
+          // use dry-run result to create action
+          const client = await this.getClient();
+          const dryRunResult = await client.dryRunTransactionBlock({
+            transactionBlock: await tx.build({ client }),
+          });
+          transfers = transactionUtils.parseTransferDetails({
+            balanceChanges: dryRunResult.balanceChanges,
+          });
+        } catch (error) {
+          transfers = [];
+        }
 
-                    try {
-                      args.push(builder.de('vector<u8>', argValue));
-                    } catch (e) {
-                      try {
-                        // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
-                        args.push(argValue.toString());
-                      } catch (error) {
-                        // ignore
-                      }
-                    }
-                  } else if (argInput.type === 'object') {
-                    try {
-                      args.push(JSON.stringify(argInput.value));
-                    } catch (e) {
-                      args.push('unable to parse object');
-                    }
+        if (transfers.length > 0) {
+          const parsedTransfers = (
+            await Promise.all(
+              transfers.map(
+                async (transfer): Promise<IDecodedTxTransferInfo | null> => {
+                  const token = await this.backgroundApi.serviceToken.getToken({
+                    networkId: this.networkId,
+                    accountId: this.accountId,
+                    tokenIdOnNetwork: transfer.tokenAddress,
+                  });
+                  if (
+                    token?.decimals === undefined ||
+                    token?.decimals === null ||
+                    Number.isNaN(token?.decimals)
+                  ) {
+                    return null;
                   }
-                  break;
+                  const parsedTransfer: IDecodedTxTransferInfo = {
+                    from: transfer.from,
+                    to: transfer.to,
+                    amount: new BigNumber(transfer.amount)
+                      .shiftedBy(-token.decimals)
+                      .toFixed(),
+                    icon: token?.logoURI ?? '',
+                    symbol: token?.symbol ?? '',
+                    name: token?.name ?? '',
+                    tokenIdOnNetwork: token?.address ?? '',
+                  };
+                  if (token.isNative !== undefined) {
+                    parsedTransfer.isNative = token.isNative;
+                  }
+                  return parsedTransfer;
+                },
+              ),
+            )
+          ).filter(
+            (transfer): transfer is IDecodedTxTransferInfo => transfer !== null,
+          );
 
-                default:
-              }
-            }
-
-            const callName = moveCallTxnName(transaction.target).split('::');
-            toAddress = `${callName?.[1]}::${callName?.[2]}`;
-            actions.push({
-              type: EDecodedTxActionType.FUNCTION_CALL,
-              'functionCall': {
-                from: account.address,
-                to: `${callName?.[1]}::${callName?.[2]}`,
-                functionName: callName?.[0] ?? '',
-                args,
-                icon: network.logoURI ?? '',
-              },
+          if (parsedTransfers.length > 0) {
+            const action = await this.buildTxTransferAssetAction({
+              from: getTransferActionAddress(
+                parsedTransfers.map((transfer) => transfer.from),
+              ),
+              to: getTransferActionAddress(
+                parsedTransfers.map((transfer) => transfer.to),
+              ),
+              transfers: parsedTransfers,
             });
-            break;
+            actions.push(action);
           }
-          case 'MakeMoveVec':
-          case 'SplitCoins':
-          case 'MergeCoins':
-            break;
-          default:
-            actions.push({
-              type: EDecodedTxActionType.UNKNOWN,
-              direction: EDecodedTxDirection.OTHER,
-              unknownAction: {
-                from: account.address,
-                to: '',
-                icon: network.logoURI ?? '',
-              },
-            });
-            break;
         }
       }
-    } catch (e) {
-      // ignore parse error
+    } else if (transactionType === ESuiTransactionType.ContractInteraction) {
+      const contractInfo = transactionUtils.parseMoveCall(tx);
+      if (contractInfo) {
+        actions.push({
+          type: EDecodedTxActionType.FUNCTION_CALL,
+          functionCall: {
+            from: account.address,
+            to: contractInfo.contractTo,
+            functionName: contractInfo.contractName,
+            icon: network.logoURI ?? '',
+            args: [],
+          },
+        });
+      }
     }
 
     if (swapInfo) {
+      const toAddress =
+        unsignedTx.transfersInfo?.[0]?.to || actions?.[0]?.assetTransfer?.to;
       actions = [
         await this.buildInternalSwapAction({
           swapInfo,
@@ -336,32 +390,35 @@ export default class Vault extends VaultBase {
     // max send
     if (nativeAmountInfo?.maxSendAmount) {
       const { rawTx } = encodedTx;
-      const oldTx = TransactionBlock.from(rawTx);
+      const oldTx = Transaction.from(rawTx);
 
-      const transferObject = oldTx.blockData.transactions.find((transaction) =>
-        transaction.kind === 'TransferObjects' ? transaction : undefined,
-      );
-
-      if (!transferObject || transferObject.kind !== 'TransferObjects') {
+      const transactionType = transactionUtils.analyzeTransactionType(oldTx);
+      if (transactionType !== ESuiTransactionType.TokenTransfer) {
         return Promise.resolve(unsignedTx);
       }
 
-      const to = get(transferObject.address, 'value');
-      if (!to) {
+      if (!unsignedTx.transfersInfo?.[0]?.to) {
         throw new OneKeyInternalError('Invalid transfer object');
       }
 
-      const newTx = await createCoinSendTransaction({
+      // maxSendAmount is human-readable; convert to base units (MIST)
+      const network = await this.getNetwork();
+      const maxSendAmountValue = new BigNumber(nativeAmountInfo.maxSendAmount)
+        .shiftedBy(network.decimals)
+        .toFixed(0, BigNumber.ROUND_FLOOR);
+
+      // max send logic
+      const newTx = await transactionUtils.createTokenTransaction({
         client,
-        address: oldTx.blockData.sender ?? (await this.getAccountAddress()),
-        to,
-        amount: '100',
+        sender: oldTx.getData().sender ?? (await this.getAccountAddress()),
+        recipient: unsignedTx.transfersInfo[0].to,
+        amount: maxSendAmountValue,
         coinType: SUI_TYPE_ARG,
-        isPayAllSui: true,
+        maxSendNativeToken: true,
       });
       const newEncodedTx = {
         ...encodedTx,
-        rawTx: newTx.serialize(),
+        rawTx: await newTx.toJSON({ client }),
       };
       return {
         ...unsignedTx,
@@ -369,13 +426,14 @@ export default class Vault extends VaultBase {
       };
     }
 
-    if (feeInfo?.gas?.gasLimit && feeInfo?.gas?.gasPrice) {
-      const newTx = TransactionBlock.from(encodedTx.rawTx);
-      newTx.blockData.gasConfig.price = feeInfo.gas.gasPrice;
-      newTx.blockData.gasConfig.budget = feeInfo.gas.gasLimit;
+    if (feeInfo?.feeBudget?.budget && feeInfo?.feeBudget?.gasPrice) {
+      const newTx = Transaction.from(encodedTx.rawTx);
+      // feeBudget values are integer MIST; setGas* strictly validate u64 since @mysten/sui 2.x
+      newTx.setGasPrice(BigInt(feeInfo.feeBudget.gasPrice));
+      newTx.setGasBudget(BigInt(feeInfo.feeBudget.budget));
       const newEncodedTx = {
         ...encodedTx,
-        rawTx: newTx.serialize(),
+        rawTx: await newTx.toJSON({ client }),
       };
       return {
         ...unsignedTx,
@@ -386,6 +444,102 @@ export default class Vault extends VaultBase {
     return Promise.resolve(unsignedTx);
   }
 
+  override async estimateFee(
+    params: IEstimateGasParams,
+  ): Promise<IServerEstimateFeeResponse> {
+    const customRpcInfo =
+      await this.backgroundApi.serviceCustomRpc.getCustomRpcForNetwork(
+        this.networkId,
+      );
+    if (customRpcInfo?.rpc && customRpcInfo?.enabled) {
+      return this.estimateFeeByRpc(params, customRpcInfo.rpc);
+    }
+
+    return this.estimateFeeByApi(params);
+  }
+
+  // Estimate the Sui gas budget through RPC when the active network requires it.
+  override async estimateFeeByRpc(
+    params: IEstimateGasParams,
+    rpcUrl?: string,
+  ): Promise<IServerEstimateFeeResponse> {
+    const encodedTx = params.encodedTx as IEncodedTxSui;
+    if (!encodedTx?.rawTx) {
+      throw new OneKeyLocalError('estimateFeeByRpc: encodedTx is required');
+    }
+    const client = rpcUrl
+      ? new OneKeySuiClient({
+          network: await this.getSuiClientNetwork(),
+          url: rpcUrl,
+        })
+      : await this.getClient();
+    const network = await this.getNetwork();
+
+    const tx = Transaction.from(encodedTx.rawTx);
+    tx.setSender(
+      tx.getData().sender ??
+        encodedTx.sender ??
+        (await this.getAccountAddress()),
+    );
+
+    // max-send leaves no coin objects for gas, so build() throws "No valid gas
+    // coins"; fall back to a gasless build (empty gas payment) so the dry-run
+    // can still return the estimated fee.
+    let transactionBlock: Awaited<ReturnType<typeof tx.build>>;
+    try {
+      transactionBlock = await tx.build({ client });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message?.includes('No valid gas coins')
+      ) {
+        tx.setGasPayment([]);
+        transactionBlock = await tx.build({ client });
+      } else {
+        throw error;
+      }
+    }
+
+    const [gasPrice, dryRun] = await Promise.all([
+      client.getReferenceGasPrice(),
+      client.dryRunTransactionBlock({ transactionBlock }),
+    ]);
+
+    const { computationCost, storageCost, storageRebate } =
+      dryRun.effects.gasUsed;
+
+    // budget mirrors @mysten/sui computeGasBudget (GAS_SAFE_OVERHEAD = 1000)
+    const gasPriceBN = new BigNumber(gasPrice.toString());
+    const baseWithOverhead = new BigNumber(computationCost).plus(
+      gasPriceBN.times(1000),
+    );
+    const budget = BigNumber.maximum(
+      baseWithOverhead.plus(storageCost).minus(storageRebate),
+      baseWithOverhead,
+    ).toFixed(0);
+
+    return {
+      data: {
+        data: {
+          isEIP1559: false,
+          feeDecimals: network.decimals,
+          feeSymbol: network.symbol,
+          nativeDecimals: network.decimals,
+          nativeSymbol: network.symbol,
+          feeBudget: [
+            {
+              budget,
+              gasPrice: gasPriceBN.toFixed(0),
+              computationCost,
+              storageCost,
+              storageRebate,
+            },
+          ],
+        },
+      },
+    };
+  }
+
   override async broadcastTransaction(
     params: IBroadcastTransactionParams,
   ): Promise<ISignedTxPro> {
@@ -393,13 +547,14 @@ export default class Vault extends VaultBase {
       const { signature, publicKey, rawTx, encodedTx } = params.signedTx;
 
       if (!signature) {
-        throw new Error('signature is empty');
+        throw new OneKeyLocalError('signature is empty');
       }
       if (!publicKey) {
-        throw new Error('publicKey is empty');
+        throw new OneKeyLocalError('publicKey is empty');
       }
 
       const txid = await this.backgroundApi.serviceSend.broadcastTransaction({
+        ...params,
         accountId: this.accountId,
         networkId: this.networkId,
         signedTx: params.signedTx,
@@ -477,192 +632,120 @@ export default class Vault extends VaultBase {
     return result;
   }
 
-  async _buildTxActionFromTransferObjects({
-    transaction,
-    transactions,
-    inputs,
-    payments,
-  }: {
-    transaction: TransferObjectsTransaction;
-    transactions: TransactionBlock['blockData']['transactions'];
-    inputs: TransactionBlockInput[];
-    payments?: SuiGasData['payment'] | undefined;
-  }): Promise<{
-    action: IDecodedTxAction | undefined;
-    to: string;
-  }> {
-    if (transaction.kind !== 'TransferObjects') {
-      throw new Error('Invalid transaction kind');
-    }
-
-    const client = await this.getClient();
-    let amount = new BigNumber('0');
-    let coinType = SUI_TYPE_ARG;
-    for (const obj of transaction.objects) {
-      if (obj.kind === 'GasCoin' && payments) {
-        // payment all
-        coinType = SUI_TYPE_ARG;
-
-        const objectIds = payments?.reduce((acc, current) => {
-          if (current.objectId) {
-            acc.push(current.objectId);
-          }
-          return acc;
-        }, [] as string[]);
-
-        const objects = await client.multiGetObjects({
-          ids: objectIds,
-          options: {
-            showType: true,
-            showOwner: true,
-            showContent: true,
-          },
-        });
-
-        amount = objects.reduce((acc, current) => {
-          let temp = acc;
-          const content = current.data?.content;
-          if (content?.dataType === 'moveObject') {
-            const balance = content.fields?.balance;
-            temp = temp.plus(new BigNumber(balance));
-          }
-          return temp;
-        }, new BigNumber(0));
-      } else if (obj.kind === 'Result') {
-        const result = transactions[obj.index];
-        if (result.kind === 'SplitCoins' && result.coin.kind === 'Input') {
-          const object = await client.getObject({
-            id: result.coin.value,
-            options: {
-              showType: true,
-              showOwner: true,
-              showContent: true,
-            },
-          });
-
-          const regex = /<([^>]+)>/;
-          const match = object.data?.type?.match(regex);
-
-          if (match) {
-            const extracted = match[1];
-            if (object.data?.type?.startsWith('0x2::coin::Coin<')) {
-              coinType = extracted;
-            }
-          }
-
-          amount = result.amounts.reduce((acc, current) => {
-            let newAmount = acc;
-            if (current.kind === 'Input') {
-              newAmount = newAmount.plus(new BigNumber(current.value));
-            }
-            return newAmount;
-          }, new BigNumber(0));
-          break;
-        }
-        if (result.kind === 'SplitCoins' && result.coin.kind === 'GasCoin') {
-          amount = result.amounts.reduce((acc, item) => {
-            let current = acc;
-            if (item.kind === 'Input') {
-              current = current.plus(new BigNumber(item.value));
-            }
-            return current;
-          }, new BigNumber(0));
-          break;
-        }
-      } else if (obj.kind === 'Input') {
-        const inputResult = inputs[obj.index];
-        if (inputResult.type === 'pure') {
-          amount = new BigNumber(inputResult.value);
-          break;
-        }
-        if (inputResult.type === 'object') {
-          // NFT
-        }
-      } else if (obj.kind === 'NestedResult') {
-        const inputResult = inputs[obj.index];
-        amount.plus(new BigNumber(inputResult.value ?? '0'));
-      }
-    }
-
-    let to = '';
-    if (transaction.address.kind === 'Input') {
-      if (transaction.address.value) {
-        const argValue = get(transaction.address.value, 'Pure', undefined);
-        if (argValue) {
-          try {
-            to = builder.de('vector<u8>', argValue);
-          } catch (e) {
-            try {
-              // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
-              to = argValue.toString();
-            } catch (error) {
-              // ignore
-            }
-          }
-        } else {
-          to = transaction.address.value;
-        }
-      } else {
-        const input = inputs[transaction.address.index];
-        const addressValue = get(input?.value, 'Pure', undefined);
-        try {
-          to = builder.de(
-            'vector<u8>',
-            new Uint8Array(Buffer.from(addressValue)),
-          );
-        } catch (e) {
-          try {
-            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
-            to = `0x${bufferUtils.bytesToHex(Buffer.from(addressValue))}`;
-          } catch (error) {
-            // ignore
-          }
-        }
-      }
-    }
-
-    const isNative = coinType === SUI_TYPE_ARG;
-    const { address: sender } = await this.getAccount();
-    const token = await this.backgroundApi.serviceToken.getToken({
-      accountId: this.accountId,
-      networkId: this.networkId,
-      tokenIdOnNetwork: coinType,
-    });
-
-    if (!token)
-      return {
-        action: undefined,
-        to,
-      };
-
-    const transfer = {
-      from: sender,
-      to,
-      amount: amount.shiftedBy(-token.decimals).toFixed(),
-      icon: token.logoURI ?? '',
-      name: token.name,
-      symbol: token.symbol,
-      tokenIdOnNetwork: coinType,
-      isNative,
-    };
-
-    const action = await this.buildTxTransferAssetAction({
-      from: sender,
-      to,
-      transfers: [transfer],
-    });
-
-    return {
-      action,
-      to,
-    };
-  }
-
   async waitPendingTransaction(
     txId: string,
     options?: SuiTransactionBlockResponseOptions,
   ): Promise<SuiTransactionBlockResponse | undefined> {
     const client = await this.getClient();
     return waitPendingTransaction(client, txId, options);
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new OneKeySuiClient({
+      network: await this.getSuiClientNetwork(),
+      url: params.rpcUrl,
+    });
+    const start = performance.now();
+    const latestBlock = await client.getTotalTransactionBlocks();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: Number(latestBlock),
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    try {
+      const { customRpcInfo, signedTx } = params;
+      const { signature, publicKey, rawTx, encodedTx } = signedTx;
+
+      const rpcUrl = customRpcInfo.rpc;
+      if (!rpcUrl) {
+        throw new OneKeyInternalError('Invalid rpc url');
+      }
+
+      if (!signature) {
+        throw new OneKeyLocalError('signature is empty');
+      }
+      if (!publicKey) {
+        throw new OneKeyLocalError('publicKey is empty');
+      }
+
+      const client = new OneKeySuiClient({
+        network: await this.getSuiClientNetwork(),
+        url: rpcUrl,
+      });
+
+      const response = await client.executeTransactionBlock({
+        transactionBlock: rawTx,
+        signature,
+        requestType: (signedTx.encodedTx as IEncodedTxSui).requestType,
+      });
+      const txid = response.digest;
+
+      console.log('broadcastTransaction Done:', {
+        txid,
+        rawTx,
+      });
+
+      return {
+        ...params.signedTx,
+        txid,
+      };
+    } catch (error: any) {
+      const { errorCode, message }: { errorCode: any; message: string } =
+        error || {};
+
+      // payAllSui problem https://github.com/MystenLabs/sui/issues/6364
+      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
+      const errorMessage = `${errorCode ?? ''} ${message}`;
+      if (message.indexOf('Insufficient gas:') !== -1) {
+        // TODO: need to i18n insufficient fee message
+        throw new OneKeyInternalError('msg__broadcast_tx_Insufficient_fee');
+      } else {
+        throw new OneKeyInternalError(errorMessage);
+      }
+    }
+  }
+
+  override async buildOkxSwapEncodedTx(
+    params: IBuildOkxSwapEncodedTxParams,
+  ): Promise<IEncodedTxSui> {
+    const accountAddress = await this.getAccountAddress();
+    if (params.okxTx.from !== accountAddress) {
+      throw new OneKeyInternalError('Invalid from address');
+    }
+    const encodedTx = {
+      rawTx: Transaction.from(params.okxTx.data).serialize(),
+      sender: params.okxTx.from,
+    };
+    return Promise.resolve(encodedTx);
+  }
+
+  override async buildInternalDappEncodedTx(
+    params: IInternalDappTxParams,
+  ): Promise<IEncodedTxSui> {
+    const { internalDappTx, internalDappType } = params;
+    const account = await this.getAccount();
+    let transaction: Transaction | undefined;
+    const tx = internalDappTx as IStakeTxSui;
+
+    if (internalDappType === 'swap') {
+      transaction = Transaction.from(internalDappTx as IStakeTxSui);
+    } else {
+      const transactionBytes = Buffer.from(tx, 'base64');
+      transaction = Transaction.fromKind(transactionBytes);
+    }
+    if (!transaction) {
+      throw new OneKeyInternalError('Invalid internal dapp transaction');
+    }
+    transaction.setSender(account.address);
+    return Promise.resolve({
+      rawTx: transaction.serialize(),
+      sender: account.address,
+    });
   }
 }

@@ -1,16 +1,25 @@
-import { useCallback, useContext, useMemo, useState } from 'react';
+import { useCallback, useContext, useMemo, useRef, useState } from 'react';
 
-import { InteractionManager } from 'react-native';
-import { useMedia, withStaticProperties } from 'tamagui';
+import { Keyboard } from 'react-native';
 
+import { useOverlayWidthClass } from '@onekeyhq/components/src/hooks/useOverlayWidthClass';
+import { useMedia } from '@onekeyhq/components/src/hooks/useStyle';
+import { withStaticProperties } from '@onekeyhq/components/src/shared/tamagui';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
 import { Popover, Trigger } from '../../actions';
 import { ListView, SectionList } from '../../layouts';
 import { Heading, Icon, SizableText, Stack, XStack } from '../../primitives';
+import { assertOverlayProps } from '../../shared/assertOverlayProps';
 import { Input } from '../Input';
 
 import { SelectContext } from './context';
+import {
+  SELECT_SEARCHABLE_PANEL_HEIGHT,
+  SelectSearchableList,
+} from './SelectSearchableList';
+import { isSelectSearchSheet } from './selectSearchPresentation';
 
 import type { IContextType } from './context';
 import type {
@@ -21,14 +30,14 @@ import type {
   ISelectSection,
   ISelectTriggerProps,
 } from './type';
-import type { IListViewProps, ISectionListProps } from '../../layouts';
+import type { IListViewProps } from '../../layouts';
 import type { GestureResponderEvent } from 'react-native';
 
-const useTriggerLabel = (value: string) => {
+const useTriggerItem = (value: string | number | undefined | boolean) => {
   const { sections, items } = useContext(SelectContext);
   return useMemo(() => {
     if (!value) {
-      return '';
+      return undefined;
     }
 
     if (sections) {
@@ -37,7 +46,7 @@ const useTriggerLabel = (value: string) => {
         for (let j = 0; j < section.data.length; j += 1) {
           const item = section.data[j];
           if (item.value === value) {
-            return item.label;
+            return item;
           }
         }
       }
@@ -47,20 +56,28 @@ const useTriggerLabel = (value: string) => {
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (item.value === value) {
-          return item.label;
+          return item;
         }
       }
     }
 
-    return '';
+    return undefined;
   }, [items, sections, value]);
 };
 
 function SelectTrigger({ renderTrigger }: ISelectTriggerProps) {
   const { changeOpenStatus, value, placeholder, disabled, labelInValue } =
     useContext(SelectContext);
+
   const handleTriggerPressed = useCallback(() => {
-    changeOpenStatus?.(true);
+    if (platformEnv.isNative && Keyboard.isVisible()) {
+      Keyboard.dismiss();
+      setTimeout(() => {
+        changeOpenStatus?.(true);
+      }, 100);
+    } else {
+      changeOpenStatus?.(true);
+    }
   }, [changeOpenStatus]);
   const renderTriggerOnPress = useCallback(
     (event: GestureResponderEvent) => {
@@ -72,13 +89,18 @@ function SelectTrigger({ renderTrigger }: ISelectTriggerProps) {
   const renderValue = labelInValue
     ? (value as ISelectItem)?.value
     : (value as string);
-  const label = useTriggerLabel(renderValue);
+  const item = useTriggerItem(renderValue);
   return (
-    <Trigger onPress={handleTriggerPressed} disabled={disabled}>
+    <Trigger
+      testID="select-trigger"
+      onPress={handleTriggerPressed}
+      disabled={disabled}
+    >
       {renderTrigger({
         onPress: renderTriggerOnPress,
         value: renderValue,
-        label,
+        label: item?.label ?? '',
+        labelComponent: item?.labelComponent,
         placeholder,
         disabled,
       })}
@@ -86,24 +108,33 @@ function SelectTrigger({ renderTrigger }: ISelectTriggerProps) {
   );
 }
 
+const selectItemGtMdStyle = {
+  size: '$bodyMd' as const,
+};
+
 function SelectItemView({
   label,
+  labelComponent,
   description,
-}: {
-  label: string;
-  description?: string;
-}) {
+}: Pick<ISelectItem, 'label' | 'labelComponent' | 'description'>) {
   return (
     <>
-      <SizableText
-        $gtMd={{
-          size: '$bodyMd',
-        }}
-      >
-        {label}
-      </SizableText>
+      {labelComponent ?? (
+        <SizableText
+          size="$bodyLg"
+          $gtMd={selectItemGtMdStyle}
+          numberOfLines={2}
+        >
+          {label}
+        </SizableText>
+      )}
       {description ? (
-        <SizableText mt="$0.5" size="$bodyMd" color="$textSubdued">
+        <SizableText
+          mt="$0.5"
+          size="$bodyMd"
+          color="$textSubdued"
+          numberOfLines={2}
+        >
           {description}
         </SizableText>
       ) : null}
@@ -111,39 +142,50 @@ function SelectItemView({
   );
 }
 
+const selectItemMdStyle = {
+  py: '$2.5' as const,
+  borderRadius: '$3' as const,
+};
+
+const selectItemHoverStyle = { bg: '$bgHover' as const };
+const selectItemPressStyle = { bg: '$bgActive' as const };
+
 function SelectItem({
   onSelect,
   value,
   label,
+  labelComponent,
   leading,
   selectedValue,
   description,
+  disabled,
   testID = '',
 }: ISelectItemProps) {
   const { md } = useMedia();
   const handleSelect = useCallback(() => {
+    if (disabled) return;
     onSelect({
       value,
       label,
     });
-  }, [label, onSelect, value]);
+  }, [disabled, label, onSelect, value]);
   return useMemo(
     () => (
       <XStack
-        key={value}
+        key={String(value)}
         px="$2"
         py="$1.5"
         borderRadius="$2"
-        $md={{
-          py: '$2.5',
-          borderRadius: '$3',
-        }}
+        $md={selectItemMdStyle}
         borderCurve="continuous"
-        hoverStyle={{ bg: '$bgHover' }}
-        pressStyle={{ bg: '$bgActive' }}
+        opacity={disabled ? 0.5 : 1}
+        hoverStyle={disabled ? undefined : selectItemHoverStyle}
+        pressStyle={disabled ? undefined : selectItemPressStyle}
         onPress={handleSelect}
         testID={testID}
+        accessibilityLabel={labelComponent ? label : undefined}
         alignItems="center"
+        cursor={disabled ? 'not-allowed' : undefined}
       >
         {leading ? (
           <Stack alignContent="center" justifyContent="center" pr="$3">
@@ -151,7 +193,11 @@ function SelectItem({
           </Stack>
         ) : null}
         <Stack flex={1} userSelect="none">
-          <SelectItemView label={label} description={description} />
+          <SelectItemView
+            label={label}
+            labelComponent={labelComponent}
+            description={description}
+          />
         </Stack>
         {selectedValue === value ? (
           <Icon
@@ -167,13 +213,17 @@ function SelectItem({
               mr: '$0.5',
             })}
           />
-        ) : null}
+        ) : (
+          <Stack w={labelComponent && !md ? '$6' : '$8'} h={1} />
+        )}
       </XStack>
     ),
     [
       description,
+      disabled,
       handleSelect,
       label,
+      labelComponent,
       leading,
       md,
       selectedValue,
@@ -197,10 +247,20 @@ const useRenderPopoverTrigger = () => {
   );
 };
 
+const sectionHeaderMdStyle = {
+  size: '$headingSm' as const,
+  py: '$2.5' as const,
+};
+
 const requestIdleCallback = (callback: () => void) => {
   setTimeout(callback, 150);
 };
 
+/**
+ * Renders the dropdown content for the select component, displaying a list or sectioned list of selectable items within a popover.
+ *
+ * The content adapts to the presence of sections or a flat item list, and configures popover behavior and layout based on the number of items. Selection changes are deferred until after the dropdown closes.
+ */
 function SelectContent() {
   const {
     changeOpenStatus,
@@ -214,20 +274,52 @@ function SelectContent() {
     floatingPanelProps,
     placement,
     labelInValue,
+    waitForChangeBeforeClose,
+    usingPercentSnapPoints: usingPercentSnapPointsFromContext,
     offset,
+    searchable,
+    searchPlaceholder,
   } = useContext(SelectContext);
+  const isSelectingRef = useRef(false);
+  const selectionGenerationRef = useRef(0);
   const handleSelect = useCallback(
     (item: ISelectItem) => {
+      if (isSelectingRef.current) {
+        return;
+      }
+      const nextValue = labelInValue ? item : item.value;
+      if (waitForChangeBeforeClose) {
+        const selectionGeneration = (selectionGenerationRef.current += 1);
+        isSelectingRef.current = true;
+        void (async () => {
+          try {
+            await onValueChange?.(nextValue);
+          } finally {
+            if (selectionGeneration === selectionGenerationRef.current) {
+              isSelectingRef.current = false;
+              changeOpenStatus?.(false);
+            }
+          }
+        })();
+        return;
+      }
       changeOpenStatus?.(false);
       requestIdleCallback(() => {
-        onValueChange?.(labelInValue ? item : item.value);
+        void onValueChange?.(nextValue);
       });
     },
-    [changeOpenStatus, labelInValue, onValueChange],
+    [changeOpenStatus, labelInValue, onValueChange, waitForChangeBeforeClose],
   );
 
   const handleOpenChange = useCallback(
     (openStatus: boolean) => {
+      if (!openStatus) {
+        // Closing the sheet cancels its pending selection lifecycle. The async
+        // work itself may continue, but its stale finally block must not lock
+        // or close a newly reopened Select instance.
+        selectionGenerationRef.current += 1;
+        isSelectingRef.current = false;
+      }
       changeOpenStatus?.(openStatus);
     },
     [changeOpenStatus],
@@ -239,7 +331,7 @@ function SelectContent() {
         {...item}
         onSelect={handleSelect}
         selectedValue={(value as ISelectItem)?.value || (value as string)}
-        testID={`select-item-${item.value}`}
+        testID={`select-item-${String(item.value)}`}
       />
     ),
     [handleSelect, value],
@@ -249,7 +341,7 @@ function SelectContent() {
     ({ section }: { section: ISelectSection }) => (
       <Heading
         size="$headingXs"
-        $md={{ size: '$headingSm', py: '$2.5' }}
+        $md={sectionHeaderMdStyle}
         py="$1.5"
         px="$2"
         color="$textSubdued"
@@ -262,12 +354,37 @@ function SelectContent() {
 
   const keyExtractor = useCallback(
     (item: ISelectItem, index: number) =>
-      `${item.value}-${item.label}-${index}`,
+      `${String(item.value)}-${item.label}-${index}`,
     [],
   );
 
+  const sectionSeparator = useMemo(() => <Stack h="$2" />, []);
+  const popoverTrigger = useRenderPopoverTrigger();
+  const isExpandedWindow = useOverlayWidthClass() === 'expanded';
+  const isSearchSheet = isSelectSearchSheet({
+    hasPopoverTrigger: Boolean(popoverTrigger),
+    isExpandedWindow,
+  });
+  const renderContentVersion = waitForChangeBeforeClose
+    ? `${String(isOpen)}-${String((value as ISelectItem)?.value ?? value)}`
+    : isOpen;
+
   const renderContent = useMemo(
     () => {
+      if (searchable && !sections) {
+        if (!isOpen) {
+          return null;
+        }
+        return (
+          <SelectSearchableList
+            items={items}
+            renderItem={renderItem}
+            extraData={value}
+            searchPlaceholder={searchPlaceholder}
+            isSheet={isSearchSheet}
+          />
+        );
+      }
       const listProps = {
         keyExtractor,
         estimatedItemSize: '$6',
@@ -285,10 +402,8 @@ function SelectContent() {
         <SectionList
           sections={sections}
           renderSectionHeader={renderSectionHeader}
-          {...(listProps as Omit<
-            ISectionListProps<any>,
-            'sections' | 'renderSectionHeader'
-          >)}
+          SectionSeparatorComponent={sectionSeparator}
+          {...(listProps as any)}
         />
       ) : (
         <ListView
@@ -297,27 +412,53 @@ function SelectContent() {
         />
       );
     },
+    // Select lists are normally frozen while open. The wait mode is the one
+    // exception: its selected check must follow the value that settles before
+    // the sheet closes. isSearchSheet still updates so a resize that swaps the
+    // open web panel and sheet does not keep the previous search layout.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isOpen],
+    [renderContentVersion, isSearchSheet],
   );
 
-  const popoverTrigger = useRenderPopoverTrigger();
+  const usingPercentSnapPoints =
+    usingPercentSnapPointsFromContext ||
+    Boolean(searchable) ||
+    Boolean(items?.length && items.length > 10);
+  const mergedSheetProps = useMemo(
+    () => ({
+      dismissOnSnapToBottom: true,
+      snapPointsMode: usingPercentSnapPoints
+        ? ('percent' as const)
+        : ('fit' as const),
+      snapPoints: usingPercentSnapPoints ? [65] : undefined,
+      ...sheetProps,
+    }),
+    [usingPercentSnapPoints, sheetProps],
+  );
+  const mergedFloatingPanelProps = useMemo(
+    () => ({
+      maxHeight: platformEnv.isNative ? undefined : '60vh',
+      width: '$56',
+      ...(searchable && !isSearchSheet
+        ? {
+            height: SELECT_SEARCHABLE_PANEL_HEIGHT,
+            maxHeight: SELECT_SEARCHABLE_PANEL_HEIGHT,
+          }
+        : null),
+      ...floatingPanelProps,
+    }),
+    [floatingPanelProps, isSearchSheet, searchable],
+  );
   return (
     <Popover
       title={title || ''}
       open={isOpen}
       onOpenChange={handleOpenChange}
-      keepChildrenMounted
-      sheetProps={{
-        dismissOnSnapToBottom: true,
-        snapPointsMode: 'fit',
-        ...sheetProps,
-      }}
-      floatingPanelProps={{
-        maxHeight: platformEnv.isNative ? undefined : '60vh',
-        width: '$56',
-        ...floatingPanelProps,
-      }}
+      keepChildrenMounted={platformEnv.isNative ? false : 'lazy'}
+      mountNativePortalBeforeOpen
+      sheetProps={mergedSheetProps}
+      sheetContentScrollable={!searchable || Boolean(sections)}
+      floatingPanelProps={mergedFloatingPanelProps}
       placement={placement}
       renderTrigger={popoverTrigger}
       renderContent={renderContent}
@@ -326,31 +467,46 @@ function SelectContent() {
   );
 }
 
-function SelectFrame<T extends string | ISelectItem>({
-  items,
-  placeholder,
-  value,
-  onChange,
-  onOpenChange,
-  children,
-  title,
-  disabled,
-  sections,
-  sheetProps,
-  offset,
-  labelInValue = false,
-  floatingPanelProps,
-  placement = 'bottom-start',
-}: ISelectProps<T>) {
-  const [isOpen, setIsOpen] = useState(false);
+function SelectFrame<
+  T extends string | number | boolean | undefined | ISelectItem,
+>(props: ISelectProps<T>) {
+  assertOverlayProps('Select', props);
+  const {
+    items,
+    placeholder,
+    value,
+    open: openProp,
+    onChange,
+    onOpenChange,
+    children,
+    title,
+    disabled,
+    sections,
+    sheetProps,
+    offset,
+    labelInValue = false,
+    floatingPanelProps,
+    placement = platformEnv.isNative ? 'bottom-start' : undefined,
+    usingPercentSnapPoints,
+    waitForChangeBeforeClose,
+    searchable,
+    searchPlaceholder,
+  } = props;
+  const [isOpenInternal, setIsOpenInternal] = useState(false);
+  const isControlled = openProp !== undefined;
+  const isOpen = isControlled ? openProp : isOpenInternal;
   const changeOpenStatus = useCallback(
     (openStatus: boolean) => {
-      setIsOpen(openStatus);
-      void InteractionManager.runAfterInteractions(() => {
+      if (isControlled) {
         onOpenChange?.(openStatus);
-      });
+      } else {
+        setIsOpenInternal(openStatus);
+        void timerUtils.setTimeoutPromised(() => {
+          onOpenChange?.(openStatus);
+        });
+      }
     },
-    [onOpenChange],
+    [isControlled, onOpenChange],
   );
   // eslint-disable-next-line no-bitwise
   const context = useMemo(
@@ -369,6 +525,10 @@ function SelectFrame<T extends string | ISelectItem>({
       floatingPanelProps,
       placement,
       offset,
+      usingPercentSnapPoints,
+      waitForChangeBeforeClose,
+      searchable,
+      searchPlaceholder,
     }),
     [
       isOpen,
@@ -385,6 +545,10 @@ function SelectFrame<T extends string | ISelectItem>({
       floatingPanelProps,
       placement,
       offset,
+      usingPercentSnapPoints,
+      waitForChangeBeforeClose,
+      searchable,
+      searchPlaceholder,
     ],
   );
   return (
@@ -394,18 +558,32 @@ function SelectFrame<T extends string | ISelectItem>({
   );
 }
 
-function BasicSelect<T extends string | ISelectItem>({
+function BasicSelect<
+  T extends string | number | boolean | undefined | ISelectItem,
+>({
   renderTrigger,
   testID = '',
   defaultTriggerInputProps,
   ...props
 }: ISelectProps<T>) {
   const media = useMedia();
+  const defaultChevronTop = media.gtMd ? '$2' : '$3';
+  const isSmallTrigger = defaultTriggerInputProps?.size === 'small';
   const defaultRenderTrigger = useCallback(
-    ({ label, placeholder, disabled }: ISelectRenderTriggerProps) => (
-      <>
+    ({
+      label,
+      labelComponent,
+      placeholder,
+      disabled,
+    }: ISelectRenderTriggerProps) => (
+      <Stack
+        position="relative"
+        flex={1}
+        flexBasis={platformEnv.isNative ? undefined : 'auto'}
+      >
         <Input
-          value={label}
+          value={labelComponent ? '' : label}
+          accessibilityLabel={labelComponent ? label : undefined}
           disabled={disabled}
           placeholder={placeholder}
           readonly
@@ -413,6 +591,19 @@ function BasicSelect<T extends string | ISelectItem>({
           testID={`${testID}-input`}
           {...defaultTriggerInputProps}
         />
+        {labelComponent ? (
+          <Stack
+            position="absolute"
+            left="$3"
+            right="$8"
+            top={0}
+            bottom={0}
+            justifyContent="center"
+            pointerEvents="none"
+          >
+            {labelComponent}
+          </Stack>
+        ) : null}
         {/* <Icon
           name="ChevronBottomSolid"
           position="absolute"
@@ -422,13 +613,14 @@ function BasicSelect<T extends string | ISelectItem>({
         <Icon
           name="ChevronDownSmallOutline"
           color="$iconSubdued"
+          size={isSmallTrigger ? '$4.5' : undefined}
           position="absolute"
           right="$3"
-          top={media.gtMd ? '$2' : '$3'}
+          top={isSmallTrigger ? 5 : defaultChevronTop}
         />
-      </>
+      </Stack>
     ),
-    [defaultTriggerInputProps, media.gtMd, testID],
+    [defaultChevronTop, defaultTriggerInputProps, isSmallTrigger, testID],
   );
   return (
     <SelectFrame {...props}>
@@ -437,6 +629,8 @@ function BasicSelect<T extends string | ISelectItem>({
     </SelectFrame>
   );
 }
+
+export { SELECT_SEARCHABLE_PANEL_HEIGHT };
 
 export const Select = withStaticProperties(BasicSelect, {
   Frame: SelectFrame,

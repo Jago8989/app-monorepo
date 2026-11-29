@@ -1,12 +1,30 @@
 import { useCallback, useMemo } from 'react';
 
+import { useIntl } from 'react-intl';
+
 import type { IButtonProps } from '@onekeyhq/components';
-import { IconButton, SizableText, Stack, XStack } from '@onekeyhq/components';
+import {
+  IconButton,
+  SizableText,
+  Stack,
+  Toast,
+  XStack,
+  resetAccountManagerStacksModal,
+} from '@onekeyhq/components';
 import { AccountAvatar } from '@onekeyhq/kit/src/components/AccountAvatar';
 import { AccountSelectorCreateAddressButton } from '@onekeyhq/kit/src/components/AccountSelector/AccountSelectorCreateAddressButton';
+import { WalletLocalSecretEnvelopeStatus } from '@onekeyhq/kit/src/components/AccountSelector/WalletLocalSecretEnvelopeStatus';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import { useAccountSelectorActions } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import type { IListItemTextProps } from '@onekeyhq/kit/src/components/ListItem';
+import {
+  useAccountSelectorSceneInfo,
+  useActiveAccount,
+} from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useAccountSelectorActions } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector/actions';
+import {
+  HOME_TOKEN_LIST_PREWARM_TAP_TIMEOUT_MS,
+  prewarmHomeTokenListOwnerWithin,
+} from '@onekeyhq/kit/src/states/jotai/contexts/tokenList/cells/prewarmOwnerFrames';
 import type {
   IDBAccount,
   IDBDevice,
@@ -17,12 +35,23 @@ import type {
   IAccountSelectorAccountsListSectionData,
   IAccountSelectorSelectedAccount,
 } from '@onekeyhq/kit-bg/src/dbs/simple/entity/SimpleDbEntityAccountSelector';
-import { useIndexedAccountAddressCreationStateAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import {
+  useAccountSelectorDeFiMapAtom,
+  useAccountSelectorValuesMapAtom,
+  useIndexedAccountAddressCreationStateAtom,
+  useSettingsPersistAtom,
+} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type { INetworkDeriveInfo } from '@onekeyhq/kit-bg/src/vaults/types';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
+import type { IServerNetwork } from '@onekeyhq/shared/types';
 
 import { AccountEditButton } from '../../../components/AccountEdit';
+import { useAccountSelectorAvatarNetwork } from '../../../hooks/useAccountSelectorAvatarNetwork';
+import { AccountManagerTestIDs } from '../../../testIDs';
 
 import { AccountAddress } from './AccountAddress';
 import { AccountValueWithSpotlight } from './AccountValue';
@@ -30,6 +59,7 @@ import { AccountValueWithSpotlight } from './AccountValue';
 function PlusButton({ onPress, loading }: IButtonProps) {
   return (
     <IconButton
+      testID="account-manager-plus-button-icon-btn"
       borderWidth={0}
       borderRadius="$2"
       variant="tertiary"
@@ -49,11 +79,15 @@ export function AccountSelectorAccountListItem({
   index,
   isOthersUniversal,
   selectedAccount,
-  accountsValue,
   linkNetwork,
-  editMode,
+  allowSelectEmptyAccount,
+  editable,
   accountsCount,
   focusedWalletInfo,
+  mergeDeriveAssetsEnabled,
+  hideAddress,
+  enabledNetworksCompatibleWithWalletId,
+  networkInfoMap,
 }: {
   num: number;
   linkedNetworkId: string | undefined;
@@ -62,13 +96,9 @@ export function AccountSelectorAccountListItem({
   index: number;
   isOthersUniversal: boolean;
   selectedAccount: IAccountSelectorSelectedAccount;
-  accountsValue: {
-    accountId: string;
-    value: Record<string, string> | string | undefined;
-    currency: string | undefined;
-  }[];
   linkNetwork: boolean | undefined;
-  editMode: boolean;
+  allowSelectEmptyAccount: boolean | undefined;
+  editable: boolean;
   accountsCount: number;
   focusedWalletInfo:
     | {
@@ -76,11 +106,27 @@ export function AccountSelectorAccountListItem({
         device: IDBDevice | undefined;
       }
     | undefined;
+  mergeDeriveAssetsEnabled: boolean | undefined;
+  hideAddress?: boolean;
+  enabledNetworksCompatibleWithWalletId: IServerNetwork[];
+  networkInfoMap: Record<string, INetworkDeriveInfo>;
 }) {
+  const intl = useIntl();
   const actions = useAccountSelectorActions();
-  const navigation = useAppNavigation();
+  const { sceneName } = useAccountSelectorSceneInfo();
+  const canPrewarmHomeTokenList = sceneName === EAccountSelectorSceneName.home;
+  const {
+    activeAccount: { network },
+  } = useActiveAccount({
+    num,
+  });
 
   const [addressCreationState] = useIndexedAccountAddressCreationStateAtom();
+  const [valuesMapAll] = useAccountSelectorValuesMapAtom();
+  const [{ currencyInfo }] = useSettingsPersistAtom();
+  const [deFiMapAll] = useAccountSelectorDeFiMapAtom();
+  const valuesMap = useMemo(() => valuesMapAll[num], [valuesMapAll, num]);
+  const deFiMap = useMemo(() => deFiMapAll[num], [deFiMapAll, num]);
 
   const account = useMemo(
     () => (isOthersUniversal ? (item as IDBAccount) : undefined),
@@ -95,7 +141,7 @@ export function AccountSelectorAccountListItem({
     () =>
       Boolean(
         addressCreationState?.indexedAccountId === indexedAccount?.id &&
-          addressCreationState?.walletId === focusedWalletInfo?.wallet?.id,
+        addressCreationState?.walletId === focusedWalletInfo?.wallet?.id,
       ),
     [
       addressCreationState?.indexedAccountId,
@@ -109,6 +155,7 @@ export function AccountSelectorAccountListItem({
     linkedNetworkId: string | undefined;
     address: string;
     isEmptyAddress: boolean;
+    hideAddress?: boolean;
   } => {
     let address: string | undefined;
     let allowEmptyAddress = false;
@@ -132,13 +179,14 @@ export function AccountSelectorAccountListItem({
       !allowEmptyAddress
     ) {
       // TODO custom style
-      return {
+      const r = {
         linkedNetworkId,
         address: '',
         isEmptyAddress: true,
       };
+      return r;
     }
-    return {
+    const r = {
       linkedNetworkId: undefined,
       address: address
         ? accountUtils.shortenAddress({
@@ -146,20 +194,27 @@ export function AccountSelectorAccountListItem({
           })
         : '',
       isEmptyAddress: false,
+      hideAddress: isOthersUniversal ? false : hideAddress,
     };
+    return r;
   }, [
     account?.address,
     indexedAccount?.associateAccount,
     isOthersUniversal,
     linkedNetworkId,
+    hideAddress,
   ]);
 
   const subTitleInfo = useMemo(() => buildSubTitleInfo(), [buildSubTitleInfo]);
 
-  // TODO performance
   const accountValue = useMemo(
-    () => accountsValue?.find((i) => i.accountId === item.id),
-    [accountsValue, item.id],
+    () => valuesMap?.[item.id],
+    [valuesMap, item.id],
+  );
+
+  const accountDeFiOverview = useMemo(
+    () => deFiMap?.[item.id],
+    [deFiMap, item.id],
   );
 
   const shouldShowCreateAddressButton = useMemo(
@@ -167,29 +222,18 @@ export function AccountSelectorAccountListItem({
     [linkNetwork, subTitleInfo.isEmptyAddress],
   );
 
+  const { avatarNetworkId } = useAccountSelectorAvatarNetwork({
+    linkedNetworkId,
+    selectedAccount,
+    isOthersUniversal,
+    account,
+    indexedAccount,
+    linkNetwork,
+  });
+
   const actionButton = useMemo(() => {
-    if (editMode) {
-      return (
-        <>
-          {/* TODO rename to AccountEditTrigger */}
-          <AccountEditButton
-            accountsCount={accountsCount}
-            indexedAccount={indexedAccount}
-            firstIndexedAccount={
-              isOthersUniversal
-                ? undefined
-                : (section?.firstAccount as IDBIndexedAccount)
-            }
-            account={account}
-            firstAccount={
-              isOthersUniversal
-                ? (section?.firstAccount as IDBAccount)
-                : undefined
-            }
-            wallet={focusedWalletInfo?.wallet}
-          />
-        </>
-      );
+    if (isCreatingAddress) {
+      return null;
     }
     if (shouldShowCreateAddressButton) {
       return (
@@ -206,123 +250,207 @@ export function AccountSelectorAccountListItem({
         />
       );
     }
+    if (editable) {
+      return (
+        <AccountEditButton
+          avatarNetworkId={avatarNetworkId}
+          accountsCount={accountsCount}
+          indexedAccount={indexedAccount}
+          firstIndexedAccount={
+            isOthersUniversal
+              ? undefined
+              : (section?.firstAccount as IDBIndexedAccount)
+          }
+          account={account}
+          firstAccount={
+            isOthersUniversal
+              ? (section?.firstAccount as IDBAccount)
+              : undefined
+          }
+          wallet={focusedWalletInfo?.wallet}
+          networkId={linkedNetworkId ?? network?.id}
+        />
+      );
+    }
     return null;
   }, [
-    editMode,
+    isCreatingAddress,
+    editable,
+    shouldShowCreateAddressButton,
+    avatarNetworkId,
     accountsCount,
     indexedAccount,
     isOthersUniversal,
     section?.firstAccount,
     account,
     focusedWalletInfo?.wallet,
-    shouldShowCreateAddressButton,
-    num,
     linkedNetworkId,
+    network?.id,
+    num,
     selectedAccount.deriveType,
   ]);
 
-  const avatarNetworkId: string | undefined = useMemo(() => {
-    let _avatarNetworkId: string | undefined;
-    if (isOthersUniversal && account) {
-      _avatarNetworkId = accountUtils.getAccountCompatibleNetwork({
-        account,
-        networkId: linkNetwork
-          ? selectedAccount?.networkId
-          : account.createAtNetwork,
-      });
+  const isSelected = useMemo(() => {
+    if (isOthersUniversal) {
+      return selectedAccount.othersWalletAccountId === item.id;
     }
-    if (!_avatarNetworkId && indexedAccount && linkNetwork) {
-      _avatarNetworkId = selectedAccount?.networkId;
-    }
-    return _avatarNetworkId;
+    return selectedAccount.indexedAccountId === item.id;
   }, [
-    account,
-    indexedAccount,
     isOthersUniversal,
-    linkNetwork,
-    selectedAccount?.networkId,
+    selectedAccount.othersWalletAccountId,
+    selectedAccount.indexedAccountId,
+    item.id,
   ]);
 
   const canConfirmAccountSelectPress = useMemo(
-    () => !editMode && !shouldShowCreateAddressButton,
-    [editMode, shouldShowCreateAddressButton],
+    () => allowSelectEmptyAccount || !shouldShowCreateAddressButton,
+    [allowSelectEmptyAccount, shouldShowCreateAddressButton],
   );
 
   const renderAccountValue = useCallback(() => {
-    if (platformEnv.isE2E || (linkNetwork && !subTitleInfo.address))
+    // Gate on isEmptyAddress (the "address not created yet" signal that also
+    // drives the create-address button) instead of the address string:
+    // created Lightning accounts have an empty address text but should still
+    // show their value, like BTC/LTC accounts that hide the address.
+    if (
+      platformEnv.isWebDappMode ||
+      platformEnv.isE2E ||
+      (linkNetwork && subTitleInfo.isEmptyAddress)
+    )
       return null;
 
     return (
-      <>
+      <Stack flexShrink={1}>
         <AccountValueWithSpotlight
+          walletId={focusedWalletInfo?.wallet?.id ?? ''}
+          enabledNetworksCompatibleWithWalletId={
+            enabledNetworksCompatibleWithWalletId
+          }
+          networkInfoMap={networkInfoMap}
           isOthersUniversal={isOthersUniversal}
           index={index}
           accountValue={accountValue}
-          linkedAccountId={indexedAccount?.associateAccount?.id}
-          linkedNetworkId={avatarNetworkId}
+          accountDeFiOverview={accountDeFiOverview}
+          indexedAccountId={indexedAccount?.id}
+          linkedAccountId={indexedAccount?.associateAccount?.id ?? item.id}
+          linkedNetworkId={avatarNetworkId ?? network?.id}
+          mergeDeriveAssetsEnabled={mergeDeriveAssetsEnabled}
         />
-        {subTitleInfo.address ? (
-          <Stack
-            mx="$1.5"
-            w="$1"
-            h="$1"
-            bg="$iconSubdued"
-            borderRadius="$full"
-          />
-        ) : null}
-      </>
+      </Stack>
     );
   }, [
     linkNetwork,
-    subTitleInfo.address,
+    subTitleInfo.isEmptyAddress,
+    enabledNetworksCompatibleWithWalletId,
+    networkInfoMap,
+    focusedWalletInfo?.wallet?.id,
     isOthersUniversal,
     index,
     accountValue,
+    indexedAccount?.id,
     indexedAccount?.associateAccount?.id,
+    item.id,
     avatarNetworkId,
+    network?.id,
+    mergeDeriveAssetsEnabled,
+    accountDeFiOverview,
   ]);
 
+  const renderAccountAddress = useCallback(() => {
+    return (
+      <AccountAddress
+        num={num}
+        linkedNetworkId={subTitleInfo.linkedNetworkId}
+        address={accountUtils.shortenAddress({
+          address: subTitleInfo.address,
+          leadingLength: 6,
+          trailingLength: 4,
+        })}
+        isEmptyAddress={subTitleInfo.isEmptyAddress}
+        hideAddress={subTitleInfo.hideAddress}
+        showSplitter={!(platformEnv.isWebDappMode || platformEnv.isE2E)}
+      />
+    );
+  }, [
+    num,
+    subTitleInfo.address,
+    subTitleInfo.hideAddress,
+    subTitleInfo.isEmptyAddress,
+    subTitleInfo.linkedNetworkId,
+  ]);
+
+  // ListItem renders this prop as a component, so an inline arrow would be a
+  // new element type on every render and React would remount the whole text
+  // subtree instead of updating it in place.
+  const renderItemText = useCallback(
+    (textProps: IListItemTextProps) => (
+      <ListItem.Text
+        {...textProps}
+        flex={1}
+        // Without minWidth={0} the flex column keeps Yoga's default
+        // `min-width: auto`, so it can't shrink below the intrinsic width of
+        // its widest line (the value + address subtitle). On Android that
+        // forces the column to overflow and the name's numberOfLines={1}
+        // gets truncated against that inflated width — even short "Account #XX"
+        // names get cut off (OK-56318). iOS lays this out without the issue.
+        // Mirrors the working WebAccountPanelListItem pattern.
+        minWidth={0}
+        overflow="hidden"
+        pr="$8"
+        primary={
+          <SizableText size="$bodyLg" numberOfLines={1}>
+            {item.name}
+          </SizableText>
+        }
+        secondary={
+          <XStack
+            key={`${focusedWalletInfo?.wallet?.id || ''}-${item.id}-${
+              subTitleInfo.address
+            }`}
+            alignItems="center"
+          >
+            {renderAccountValue()}
+            {renderAccountAddress()}
+          </XStack>
+        }
+      />
+    ),
+    [
+      focusedWalletInfo?.wallet?.id,
+      item.id,
+      item.name,
+      renderAccountAddress,
+      renderAccountValue,
+      subTitleInfo.address,
+    ],
+  );
+
   return (
-    <ListItem
-      testID={`account-item-index-${index}`}
-      key={item.id}
-      renderAvatar={
-        <AccountAvatar
-          loading={<AccountAvatar.Loading w="$10" h="$10" />}
-          indexedAccount={indexedAccount}
-          account={account as any}
-          networkId={avatarNetworkId}
-        />
-      }
-      renderItemText={(textProps) => (
-        <ListItem.Text
-          {...textProps}
-          flex={1}
-          primary={
-            <SizableText size="$bodyLgMedium" numberOfLines={1}>
-              {item.name}
-            </SizableText>
-          }
-          secondary={
-            <XStack alignItems="center">
-              {renderAccountValue()}
-              <AccountAddress
-                num={num}
-                linkedNetworkId={subTitleInfo.linkedNetworkId}
-                address={subTitleInfo.address}
-                isEmptyAddress={subTitleInfo.isEmptyAddress}
-              />
-            </XStack>
-          }
-        />
-      )}
-      {...(!editMode && {
-        onPress: canConfirmAccountSelectPress
-          ? async () => {
-              // show CreateAddress Button here, disabled confirmAccountSelect()
-              if (shouldShowCreateAddressButton) {
-                return;
-              }
+    <Stack>
+      {isOthersUniversal ? (
+        <WalletLocalSecretEnvelopeStatus credentialId={item.id} />
+      ) : null}
+      <ListItem
+        testID={AccountManagerTestIDs.accountItem(index)}
+        key={item.id}
+        renderAvatar={
+          <AccountAvatar
+            loading={<AccountAvatar.Loading w="$8" h="$8" />}
+            loadingStrategy="static"
+            size="medium"
+            indexedAccount={indexedAccount}
+            account={account as any}
+            networkId={avatarNetworkId}
+          />
+        }
+        renderItemText={renderItemText}
+        {...(canConfirmAccountSelectPress && {
+          onPress: async () => {
+            // show CreateAddress Button here, disabled confirmAccountSelect()
+            if (!allowSelectEmptyAccount && shouldShowCreateAddressButton) {
+              return;
+            }
+            try {
               if (isOthersUniversal) {
                 let autoChangeToAccountMatchedNetworkId = avatarNetworkId;
                 if (
@@ -334,41 +462,88 @@ export function AccountSelectorAccountListItem({
                   autoChangeToAccountMatchedNetworkId =
                     selectedAccount?.networkId;
                 }
-                await actions.current.confirmAccountSelect({
+                // Only home consumes these frames; other scenes must not
+                // wait on home-only cache work before publishing selection.
+                if (canPrewarmHomeTokenList) {
+                  await prewarmHomeTokenListOwnerWithin(
+                    {
+                      networkId:
+                        autoChangeToAccountMatchedNetworkId ??
+                        selectedAccount?.networkId,
+                      deriveType: selectedAccount?.deriveType,
+                      othersWalletAccountId: account?.id,
+                      currencyId: currencyInfo.id,
+                    },
+                    HOME_TOKEN_LIST_PREWARM_TAP_TIMEOUT_MS,
+                  );
+                }
+                const confirmed = await actions.current.confirmAccountSelect({
                   num,
                   indexedAccount: undefined,
                   othersWalletAccount: account,
                   autoChangeToAccountMatchedNetworkId,
+                  entry: 'accountList:othersWallet',
+                  reason: 'userSelectAccount',
                 });
+                if (!confirmed) {
+                  return;
+                }
               } else if (focusedWalletInfo) {
-                await actions.current.confirmAccountSelect({
+                if (canPrewarmHomeTokenList) {
+                  await prewarmHomeTokenListOwnerWithin(
+                    {
+                      networkId: selectedAccount?.networkId,
+                      deriveType: selectedAccount?.deriveType,
+                      indexedAccountId: indexedAccount?.id,
+                      currencyId: currencyInfo.id,
+                    },
+                    HOME_TOKEN_LIST_PREWARM_TAP_TIMEOUT_MS,
+                  );
+                }
+                const confirmed = await actions.current.confirmAccountSelect({
                   num,
                   indexedAccount,
                   othersWalletAccount: undefined,
                   autoChangeToAccountMatchedNetworkId: undefined,
+                  entry: 'accountList:indexedAccount',
+                  reason: 'userSelectAccount',
                 });
+                if (!confirmed) {
+                  return;
+                }
               }
-              navigation.popStack();
+            } catch {
+              // confirmAccountSelect rejects when persisting the selection
+              // fails. Keep the selector open - the selection is not saved
+              // yet, and on the extension popup a selection that never
+              // reached storage is lost once the popup is dismissed - and
+              // surface the failure instead of leaving an unhandled
+              // rejection behind a stuck modal.
+              Toast.error({
+                title: intl.formatMessage({
+                  id: ETranslations.global_an_error_occurred,
+                }),
+                message: intl.formatMessage({
+                  id: ETranslations.global_an_error_occurred_desc,
+                }),
+              });
+              return;
             }
-          : undefined,
-        isLoading: isCreatingAddress,
-        // TODO useMemo
-        checkMark: (() => {
-          if (isCreatingAddress) {
-            return undefined;
-          }
-          // show CreateAddress Button here, hide checkMark
-          if (shouldShowCreateAddressButton) {
-            return undefined;
-          }
-          return isOthersUniversal
-            ? selectedAccount.othersWalletAccountId === item.id
-            : selectedAccount.indexedAccountId === item.id;
-        })(),
-        userSelect: 'none',
-      })}
-    >
-      {actionButton}
-    </ListItem>
+            resetAccountManagerStacksModal();
+          },
+          isLoading: isCreatingAddress,
+          userSelect: 'none',
+        })}
+        {...(isSelected && {
+          bg: '$bgActive',
+        })}
+      />
+      {isCreatingAddress ? null : (
+        /* The value of top should be change if the height of the item is changed, since we can not use percentage value in translateY for keeping the Icon central aligned in React Native */
+        <Stack position="absolute" right="$5" top={18}>
+          {actionButton}
+        </Stack>
+      )}
+    </Stack>
   );
 }

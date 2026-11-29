@@ -4,6 +4,7 @@ import {
 } from '@onekeyhq/core/src/chains/bch/sdkBch';
 import { validateBtcAddress } from '@onekeyhq/core/src/chains/btc/sdkBtc';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 
 import VaultBtc from '../btc/Vault';
 
@@ -36,26 +37,35 @@ export default class Vault extends VaultBtc {
         network,
       });
     }
-    const addressValidationResult = validateBtcAddress({
-      address: decodeAddress(address),
-      network,
-    });
 
-    const bchAddress = encodeAddress(
-      addressValidationResult.normalizedAddress ??
-        addressValidationResult.displayAddress,
-    );
+    try {
+      const addressValidationResult = validateBtcAddress({
+        address: decodeAddress(address),
+        network,
+      });
 
-    if (!bchAddress) {
-      throw new Error('Invalid BCH address');
+      const bchAddress = encodeAddress(
+        addressValidationResult.normalizedAddress ??
+          addressValidationResult.displayAddress,
+      );
+
+      if (!bchAddress) {
+        throw new OneKeyLocalError('Invalid BCH address');
+      }
+
+      const result = {
+        ...addressValidationResult,
+        normalizedAddress: bchAddress,
+        displayAddress: bchAddress,
+      };
+      return result;
+    } catch (_e) {
+      return Promise.resolve({
+        isValid: false,
+        normalizedAddress: '',
+        displayAddress: '',
+      });
     }
-
-    const result = {
-      ...addressValidationResult,
-      normalizedAddress: bchAddress,
-      displayAddress: bchAddress,
-    };
-    return result;
   }
 
   override getBlockbookCoinName() {

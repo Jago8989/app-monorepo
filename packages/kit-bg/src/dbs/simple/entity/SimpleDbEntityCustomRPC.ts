@@ -1,3 +1,5 @@
+import { cloneDeep } from 'lodash';
+
 import { backgroundMethod } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import type { IDBCustomRpc } from '@onekeyhq/shared/types/customRpc';
 
@@ -14,11 +16,11 @@ export class SimpleDbEntityCustomRpc extends SimpleDbEntityBase<ICustomRpcDBStru
 
   @backgroundMethod()
   async addCustomRpc({ rpcInfo }: { rpcInfo: IDBCustomRpc }) {
-    await this.setRawData(({ rawData }) => {
+    await this.setRawData((rawData) => {
       const data: ICustomRpcDBStruct = {
-        data: { ...(rawData?.data || {}) },
+        data: { ...rawData?.data },
       };
-      let updatedAt = Date.now();
+      let updatedAt = rpcInfo.updatedAt ?? Date.now();
       if (
         data.data[rpcInfo.networkId]?.updatedAt &&
         data.data[rpcInfo.networkId]?.rpc === rpcInfo.rpc
@@ -35,9 +37,9 @@ export class SimpleDbEntityCustomRpc extends SimpleDbEntityBase<ICustomRpcDBStru
 
   @backgroundMethod()
   async deleteCustomRpc(networkId: string) {
-    await this.setRawData(({ rawData }) => {
+    await this.setRawData((rawData) => {
       const data: ICustomRpcDBStruct = {
-        data: { ...(rawData?.data || {}) },
+        data: { ...rawData?.data },
       };
       delete data.data[networkId];
       return data;
@@ -50,9 +52,9 @@ export class SimpleDbEntityCustomRpc extends SimpleDbEntityBase<ICustomRpcDBStru
     enabled: boolean;
   }): Promise<void> {
     const { networkId, enabled } = params;
-    await this.setRawData(({ rawData }) => {
+    await this.setRawData((rawData) => {
       const data: ICustomRpcDBStruct = {
-        data: { ...(rawData?.data || {}) },
+        data: { ...rawData?.data },
       };
       if (data.data[networkId]) {
         data.data[networkId] = {
@@ -68,7 +70,7 @@ export class SimpleDbEntityCustomRpc extends SimpleDbEntityBase<ICustomRpcDBStru
   @backgroundMethod()
   async getAllCustomRpc(): Promise<IDBCustomRpc[]> {
     const rawData = await this.getRawData();
-    return Object.values(rawData?.data || {}).sort(
+    return Object.values(rawData?.data || {}).toSorted(
       (a, b) => (b?.updatedAt ?? 0) - (a?.updatedAt ?? 0),
     );
   }
@@ -78,6 +80,6 @@ export class SimpleDbEntityCustomRpc extends SimpleDbEntityBase<ICustomRpcDBStru
     networkId: string,
   ): Promise<IDBCustomRpc | undefined> {
     const rawData = await this.getRawData();
-    return rawData?.data?.[networkId];
+    return cloneDeep(rawData?.data?.[networkId]);
   }
 }

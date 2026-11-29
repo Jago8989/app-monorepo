@@ -2,14 +2,8 @@ import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import {
-  Button,
-  Form,
-  Stack,
-  Toast,
-  YStack,
-  useForm,
-} from '@onekeyhq/components';
+import { Button, Form, Stack, Toast, YStack } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import {
   AddressInput,
@@ -85,7 +79,6 @@ const Demo1 = () => {
 };
 
 const Demo2 = ({ networkId, num = 0 }: { networkId: string; num: number }) => {
-  const intl = useIntl();
   const form = useForm<IAddressFormValues>({
     defaultValues: {
       name: '',
@@ -146,9 +139,8 @@ const Demo2 = ({ networkId, num = 0 }: { networkId: string; num: number }) => {
 
 const AddressInputGallery = () => (
   <Layout
-    description=".."
-    suggestions={['...']}
-    boundaryConditions={['...']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="AddressInput"
     elements={[
       {
         title: 'AddressInput',

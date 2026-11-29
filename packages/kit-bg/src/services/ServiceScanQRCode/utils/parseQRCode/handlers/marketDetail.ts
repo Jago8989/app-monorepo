@@ -1,9 +1,9 @@
 import {
   WEB_APP_URL,
   WEB_APP_URL_DEV,
+  WEB_APP_URL_SHORT,
 } from '@onekeyhq/shared/src/config/appConfig';
-
-import { EQRCodeHandlerType } from '../type';
+import { EQRCodeHandlerType } from '@onekeyhq/shared/types/qrCode';
 
 import type { IMarketDetailValue, IQRCodeHandler } from '../type';
 
@@ -18,7 +18,7 @@ const marketDetail: IQRCodeHandler<IMarketDetailValue> = async (
   if (urlValue?.data?.urlParamList) {
     const origin = urlValue?.data?.origin;
     if (
-      [WEB_APP_URL, WEB_APP_URL_DEV].includes(origin) &&
+      [WEB_APP_URL, WEB_APP_URL_DEV, WEB_APP_URL_SHORT].includes(origin) &&
       urlValue?.data?.pathname.startsWith('/market/tokens/')
     ) {
       const coinGeckoId = urlValue?.data?.pathname

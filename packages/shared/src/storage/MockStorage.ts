@@ -1,5 +1,5 @@
 /* eslint-disable  @typescript-eslint/no-unused-vars */
-import type { AsyncStorageStatic } from '@react-native-async-storage/async-storage';
+import type { AsyncStorageStatic } from './appStorageTypes';
 
 // ExtensionUi redux-persist use MockStorage to do nothing
 // redux-persist actual storage logic is running at Ext background
@@ -64,7 +64,7 @@ class MockStorage implements AsyncStorageStatic {
   }
 
   multiMerge(
-    keyValuePairs: string[][],
+    keyValuePairs: readonly (readonly [string, string])[],
     callback?: (errors?: Error[]) => void,
   ): Promise<void> {
     return Promise.resolve(undefined);
@@ -75,7 +75,7 @@ class MockStorage implements AsyncStorageStatic {
   }
 
   multiSet(
-    keyValuePairs: string[][],
+    keyValuePairs: readonly (readonly [string, string])[],
     callback?: (errors?: Error[]) => void,
   ): Promise<void> {
     return Promise.resolve(undefined);

@@ -8,22 +8,27 @@ import type {
   IFeeInfoUnit,
   ISendSelectedFeeInfo,
 } from '@onekeyhq/shared/types/fee';
+import type { IDecodedTx } from '@onekeyhq/shared/types/tx';
 
 import { ContextJotaiActionsBase } from '../../utils/ContextJotaiActionsBase';
 
 import {
+  type ISelectedUTXOsAtomValue,
   contextAtomMethod,
   customFeeAtom,
+  decodedTxsAtom,
   isSinglePresetAtom,
   nativeTokenInfoAtom,
   nativeTokenTransferAmountAtom,
   nativeTokenTransferAmountToUpdateAtom,
   preCheckTxStatusAtom,
+  selectedUTXOsAtom,
   sendFeeStatusAtom,
   sendSelectedFeeAtom,
   sendSelectedFeeInfoAtom,
   sendTxStatusAtom,
   tokenApproveInfoAtom,
+  txAdvancedSettingsAtom,
   unsignedTxsAtom,
 } from './atoms';
 
@@ -39,6 +44,10 @@ class ContextJotaiActionsSendConfirm extends ContextJotaiActionsBase {
       set(unsignedTxsAtom(), unsignedTxs);
     },
   );
+
+  updateDecodedTxs = contextAtomMethod((get, set, decodedTxs: IDecodedTx[]) => {
+    set(decodedTxsAtom(), decodedTxs);
+  });
 
   updateSendSelectedFee = contextAtomMethod(
     (
@@ -122,9 +131,13 @@ class ContextJotaiActionsSendConfirm extends ContextJotaiActionsBase {
       set,
       status: {
         isInsufficientNativeBalance?: boolean;
+        isSubmitting?: boolean;
       },
     ) => {
-      set(sendTxStatusAtom(), status);
+      set(sendTxStatusAtom(), {
+        ...get(sendTxStatusAtom()),
+        ...status,
+      });
     },
   );
 
@@ -133,10 +146,36 @@ class ContextJotaiActionsSendConfirm extends ContextJotaiActionsBase {
   });
 
   updateTokenApproveInfo = contextAtomMethod(
-    (get, set, payload: { allowance: string; isUnlimited: boolean }) => {
+    (
+      get,
+      set,
+      payload: {
+        originalAllowance: string;
+        originalIsUnlimited: boolean;
+      },
+    ) => {
       set(tokenApproveInfoAtom(), payload);
     },
   );
+
+  updateTxAdvancedSettings = contextAtomMethod(
+    (get, set, payload: { nonce?: string; dataChanged?: boolean }) => {
+      set(txAdvancedSettingsAtom(), {
+        ...get(txAdvancedSettingsAtom()),
+        ...payload,
+      });
+    },
+  );
+
+  updateSelectedUTXOs = contextAtomMethod(
+    (get, set, value: ISelectedUTXOsAtomValue | null) => {
+      set(selectedUTXOsAtom(), value);
+    },
+  );
+
+  clearSelectedUTXOs = contextAtomMethod((get, set) => {
+    set(selectedUTXOsAtom(), null);
+  });
 }
 
 const createActions = memoFn(() => {
@@ -160,7 +199,10 @@ export function useSendConfirmActions() {
   const updateIsSinglePreset = actions.updateIsSinglePreset.use();
   const updatePreCheckTxStatus = actions.updatePreCheckTxStatus.use();
   const updateTokenApproveInfo = actions.updateTokenApproveInfo.use();
-
+  const updateTxAdvancedSettings = actions.updateTxAdvancedSettings.use();
+  const updateDecodedTxs = actions.updateDecodedTxs.use();
+  const updateSelectedUTXOs = actions.updateSelectedUTXOs.use();
+  const clearSelectedUTXOs = actions.clearSelectedUTXOs.use();
   return useRef({
     updateUnsignedTxs,
     updateSendSelectedFee,
@@ -174,5 +216,9 @@ export function useSendConfirmActions() {
     updateIsSinglePreset,
     updatePreCheckTxStatus,
     updateTokenApproveInfo,
+    updateTxAdvancedSettings,
+    updateDecodedTxs,
+    updateSelectedUTXOs,
+    clearSelectedUTXOs,
   });
 }

@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 
-import { HardwareErrorCode } from '@onekeyfe/hd-shared';
+import { EDeviceType, HardwareErrorCode } from '@onekeyfe/hd-shared';
 import { useIntl } from 'react-intl';
 
 import type { IKeyOfIcons } from '@onekeyhq/components';
@@ -24,8 +24,10 @@ import {
 import {
   ECustomOneKeyHardwareError,
   type IOneKeyError,
+  ONEKEY_WEBUSB_DEVICE_ACCESS_ERROR_CODE,
 } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import { isHardwareErrorByCode } from '@onekeyhq/shared/src/errors/utils/deviceErrorUtils';
+import { shouldHideFirmwareUpdateInternalError } from '@onekeyhq/shared/src/errors/utils/firmwareUpdateErrorUtils';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { openUrlExternal } from '@onekeyhq/shared/src/utils/openUrlUtils';
 import type { ICheckAllFirmwareReleaseResult } from '@onekeyhq/shared/types/device';
@@ -33,6 +35,8 @@ import { EFirmwareUpdateTipMessages } from '@onekeyhq/shared/types/device';
 
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
 import ImgEnterBootGuideMini from '../assets/enter-boot-guide-mini.png';
+import { resolveFirmwareUpdateErrorPresentation } from '../componentsV2/firmwareUpdateErrorPresentation';
+import { FirmwareUpdateTestIDs } from '../testIDs';
 
 import { FirmwareUpdateBaseMessageView } from './FirmwareUpdateBaseMessageView';
 import { FirmwareUpdatePageFooter } from './FirmwareUpdatePageLayout';
@@ -93,6 +97,10 @@ function ShouldUpdateBridge({
         onConfirmText={intl.formatMessage({
           id: ETranslations.global_view_tutorial,
         })}
+        confirmButtonProps={{
+          iconAfter: 'ArrowTopRightOutline',
+          testID: FirmwareUpdateTestIDs.viewTutorialBtn,
+        }}
       />
     </Stack>
   );
@@ -119,6 +127,10 @@ function ShouldUpdateByWeb() {
         onConfirmText={intl.formatMessage({
           id: ETranslations.global_visit_website,
         })}
+        confirmButtonProps={{
+          iconAfter: 'ArrowTopRightOutline',
+          testID: FirmwareUpdateTestIDs.visitWebsiteBtn,
+        }}
       />
     </Stack>
   );
@@ -145,6 +157,10 @@ function HowToUpdateFullResource() {
         onConfirmText={intl.formatMessage({
           id: ETranslations.global_view_tutorial,
         })}
+        confirmButtonProps={{
+          iconAfter: 'ArrowTopRightOutline',
+          testID: FirmwareUpdateTestIDs.viewTutorialBtn,
+        }}
       />
     </Stack>
   );
@@ -156,7 +172,7 @@ export function EnterBootModeGuide({
   deviceType: IDeviceType | undefined;
 }) {
   const intl = useIntl();
-  if (deviceType === 'mini') {
+  if (deviceType === EDeviceType.Mini) {
     return (
       <Stack mb="$6">
         <Image w={353} h={224} source={ImgEnterBootGuideMini} />
@@ -203,6 +219,10 @@ export function useFirmwareUpdateErrors({
   const defaultRetryText = intl.formatMessage({
     id: ETranslations.global_retry,
   });
+  const firmwareUpdateCode = error?.payload?.params?.firmwareUpdateCode;
+  const hasInternalFirmwareUpdateFailureCode =
+    typeof firmwareUpdateCode === 'string' &&
+    firmwareUpdateCode.startsWith('Firmware');
   return useMemo<{
     content: React.ReactNode;
     detail?: React.ReactNode;
@@ -213,8 +233,50 @@ export function useFirmwareUpdateErrors({
       isHardwareErrorByCode({
         error,
         code: [
+          HardwareErrorCode.BridgeNeedsPermission,
+          ONEKEY_WEBUSB_DEVICE_ACCESS_ERROR_CODE,
+          HardwareErrorCode.BlePoweredOff,
+          HardwareErrorCode.BleUnsupported,
+          ECustomOneKeyHardwareError.FirmwareUpdateRequiresUsbTransport,
+          HardwareErrorCode.DeviceCheckDeviceIdError,
+        ],
+      })
+    ) {
+      const presentation = resolveFirmwareUpdateErrorPresentation({
+        error,
+        result,
+        lastFirmwareTipMessage,
+        intl,
+      });
+      const { action } = presentation;
+      return {
+        content: (
+          <CommonError
+            title={presentation.title}
+            message={presentation.message}
+          />
+        ),
+        detail: presentation.tutorialUrl ? (
+          <RichSizeableText
+            size="$bodyMd"
+            color="$textSubdued"
+            linkList={{ url: { url: presentation.tutorialUrl } }}
+          >
+            {ETranslations.update_follow_online_tutorial_to_proceed_manually}
+          </RichSizeableText>
+        ) : undefined,
+        onRetryHandler:
+          action.kind === 'link' ? () => openUrlExternal(action.url) : onRetry,
+        retryText: action.kind === 'link' ? action.text : defaultRetryText,
+      };
+    }
+    if (
+      isHardwareErrorByCode({
+        error,
+        code: [
           HardwareErrorCode.PinCancelled,
           HardwareErrorCode.ActionCancelled,
+          HardwareErrorCode.CallQueueActionCancelled,
           HardwareErrorCode.DeviceInterruptedFromOutside,
         ],
       })
@@ -228,6 +290,26 @@ export function useFirmwareUpdateErrors({
             })}
             message={intl.formatMessage({
               id: ETranslations.update_operation_canceled_desc,
+            })}
+          />
+        ),
+        onRetryHandler: onRetry,
+        retryText: defaultRetryText,
+      };
+    }
+
+    if (
+      isHardwareErrorByCode({
+        error,
+        code: HardwareErrorCode.BleUnavailableWhileUsbConnected,
+      })
+    ) {
+      return {
+        content: (
+          <CommonError
+            icon="CrossedLargeOutline"
+            message={intl.formatMessage({
+              id: ETranslations.troubleshooting_desktop_bluetooth_usb_priority,
             })}
           />
         ),
@@ -262,6 +344,30 @@ export function useFirmwareUpdateErrors({
     if (
       isHardwareErrorByCode({
         error,
+        code: HardwareErrorCode.FirmwareVerificationFailed,
+      }) ||
+      hasInternalFirmwareUpdateFailureCode
+    ) {
+      return {
+        content: (
+          <CommonError
+            icon="CrossedLargeOutline"
+            title={intl.formatMessage({
+              id: ETranslations.global_update_failed,
+            })}
+            message={intl.formatMessage({
+              id: ETranslations.global_network_doctor_action_contact_support_persist,
+            })}
+          />
+        ),
+        onRetryHandler: onRetry,
+        retryText: defaultRetryText,
+      };
+    }
+
+    if (
+      isHardwareErrorByCode({
+        error,
         code: HardwareErrorCode.PinInvalid,
       })
     ) {
@@ -271,6 +377,26 @@ export function useFirmwareUpdateErrors({
             icon="CrossedLargeOutline"
             message={intl.formatMessage({
               id: ETranslations.hardware_invalid_pin_error,
+            })}
+          />
+        ),
+        onRetryHandler: onRetry,
+        retryText: defaultRetryText,
+      };
+    }
+
+    if (
+      isHardwareErrorByCode({
+        error,
+        code: HardwareErrorCode.SelectDevice,
+      })
+    ) {
+      return {
+        content: (
+          <CommonError
+            icon="CrossedLargeOutline"
+            message={intl.formatMessage({
+              id: ETranslations.update_only_one_usb_device_supported_for_upgrade,
             })}
           />
         ),
@@ -304,7 +430,7 @@ export function useFirmwareUpdateErrors({
         detail: <EnterBootModeGuide deviceType={result?.deviceType} />,
         onRetryHandler: onRetry,
         retryText:
-          result?.deviceType === 'mini'
+          result?.deviceType === EDeviceType.Mini
             ? intl.formatMessage({
                 id: ETranslations.update_verify_status_and_continue,
               })
@@ -414,11 +540,49 @@ export function useFirmwareUpdateErrors({
     if (
       isHardwareErrorByCode({
         error,
+        code: [HardwareErrorCode.FirmwareDowngradeNotAllowed],
+      })
+    ) {
+      return {
+        content: (
+          <CommonError
+            icon="CrossedLargeOutline"
+            title={intl.formatMessage({
+              id: ETranslations.device_firmware_upgrade_disallow_downgrade,
+            })}
+          />
+        ),
+        retryText: defaultRetryText,
+      };
+    }
+
+    if (
+      isHardwareErrorByCode({
+        error,
         code: HardwareErrorCode.UseDesktopToUpdateFirmware,
       })
     ) {
       return {
         content: <HowToUpdateFullResource />,
+        retryText: defaultRetryText,
+      };
+    }
+
+    if (shouldHideFirmwareUpdateInternalError(error)) {
+      return {
+        content: (
+          <CommonError
+            icon="CrossedLargeOutline"
+            title={intl.formatMessage({
+              id: ETranslations.hardware_third_party_device_disconnected,
+            })}
+            message={intl.formatMessage({
+              id: ETranslations.update_device_disconnected_desc,
+            })}
+            displayTroubleshooting
+          />
+        ),
+        onRetryHandler: onRetry,
         retryText: defaultRetryText,
       };
     }
@@ -450,7 +614,15 @@ export function useFirmwareUpdateErrors({
       content: null,
       retryText: defaultRetryText,
     };
-  }, [intl, error, lastFirmwareTipMessage, defaultRetryText, onRetry, result]);
+  }, [
+    intl,
+    error,
+    lastFirmwareTipMessage,
+    defaultRetryText,
+    onRetry,
+    result,
+    hasInternalFirmwareUpdateFailureCode,
+  ]);
 }
 
 function WorkflowErrors({
@@ -463,12 +635,13 @@ function WorkflowErrors({
   result: ICheckAllFirmwareReleaseResult | undefined;
 }) {
   const intl = useIntl();
-  const { onRetryHandler, content, retryText } = useFirmwareUpdateErrors({
-    error,
-    onRetry,
-    result,
-    lastFirmwareTipMessage: undefined,
-  });
+  const { onRetryHandler, content, detail, retryText } =
+    useFirmwareUpdateErrors({
+      error,
+      onRetry,
+      result,
+      lastFirmwareTipMessage: undefined,
+    });
   return (
     <>
       <FirmwareUpdatePageFooter
@@ -476,8 +649,12 @@ function WorkflowErrors({
         onConfirmText={
           retryText || intl.formatMessage({ id: ETranslations.global_retry })
         }
+        confirmButtonProps={{
+          testID: FirmwareUpdateTestIDs.retryBtn,
+        }}
       />
       {content}
+      {detail}
     </>
   );
 }
@@ -528,6 +705,9 @@ function InstallingErrors({
         onConfirmText={
           retryText || intl.formatMessage({ id: ETranslations.global_retry })
         }
+        confirmButtonProps={{
+          testID: FirmwareUpdateTestIDs.retryBtn,
+        }}
       />
       {content}
       {detail}

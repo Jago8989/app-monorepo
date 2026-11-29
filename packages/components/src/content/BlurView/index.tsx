@@ -1,15 +1,19 @@
 import type { ForwardedRef } from 'react';
-import { forwardRef } from 'react';
+import { forwardRef, useMemo } from 'react';
 
-import { usePropsAndStyle, useStyle } from '@tamagui/core';
 import { BlurView as NativeBlurView } from 'expo-blur';
-import { type View as IView, type ViewStyle } from 'react-native';
 
-import { useThemeName } from '../../hooks';
+import {
+  usePropsAndStyle,
+  useStyle,
+} from '@onekeyhq/components/src/shared/tamagui';
+import type { StackStyle } from '@onekeyhq/components/src/shared/tamagui';
+
+import { useThemeName } from '../../hooks/useStyle';
 import { OptimizationView } from '../../optimization';
 
-import type { StackStyle } from '@tamagui/web/types/types';
 import type { BlurViewProps } from 'expo-blur';
+import type { ViewInstance, ViewStyle } from 'react-native';
 
 export type IBlurViewPros = Omit<BlurViewProps, 'style' | 'intensity'> &
   StackStyle & {
@@ -35,15 +39,24 @@ function BasicBlurView(
     resolveValues: 'auto',
   });
 
+  const optimizationViewStyle = useMemo(
+    () => ({
+      ...(style as ViewStyle),
+      overflow: 'hidden' as const,
+    }),
+    [style],
+  );
+
+  const fallbackContentStyle = useMemo(() => ({ flex: 1 as const }), []);
+
   return (
-    <OptimizationView
-      style={{
-        ...(style as ViewStyle),
-        overflow: 'hidden',
-      }}
-    >
+    <OptimizationView style={optimizationViewStyle}>
       <NativeBlurView
-        style={contentStyle ? (resolvedContentStyle as ViewStyle) : { flex: 1 }}
+        style={
+          contentStyle
+            ? (resolvedContentStyle as ViewStyle)
+            : fallbackContentStyle
+        }
         tint={themeName}
         experimentalBlurMethod={experimentalBlurMethod || 'dimezisBlurView'}
         {...restProps}
@@ -53,4 +66,4 @@ function BasicBlurView(
   );
 }
 
-export const BlurView = forwardRef<IView, IBlurViewPros>(BasicBlurView);
+export const BlurView = forwardRef<ViewInstance, IBlurViewPros>(BasicBlurView);

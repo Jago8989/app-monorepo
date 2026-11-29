@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
-// import '../background/instance/backgroundApiProxy';
+import { updateInterceptorRequestHelper } from '@onekeyhq/kit-bg/src/init/updateInterceptorRequestHelper';
 
+// TODO why not use lazy feature?
 export function createLazyKitProviderLegacy({
   displayName,
 }: {
@@ -20,19 +21,22 @@ export function createLazyKitProviderLegacy({
       }, 0);
     }, []);
     if (cmp) {
-      global.$$onekeyPerfTrace?.log({
+      globalThis.$$onekeyPerfTrace?.log({
         name: 'LazyKitProvider render **children**',
       });
       // eslint-disable-next-line @typescript-eslint/no-unsafe-return
       return cmp;
     }
-    global.$$onekeyPerfTrace?.log({ name: 'LazyKitProvider render [null]' });
+    globalThis.$$onekeyPerfTrace?.log({
+      name: 'LazyKitProvider render [null]',
+    });
     return null;
   };
   LazyKitProvider.displayName = displayName;
   return LazyKitProvider;
 }
 
+updateInterceptorRequestHelper();
 export function createLazyKitProvider({
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   displayName,

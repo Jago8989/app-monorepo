@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import type { IButtonProps, IPageScreenProps } from '@onekeyhq/components';
+import type { IPageScreenProps } from '@onekeyhq/components';
 import {
   Button,
   Dialog,
@@ -15,9 +15,11 @@ import {
   SizableText,
   Stack,
   Toast,
+  useTheme,
 } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { ETranslations, ETranslationsMock } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type { IOnboardingParamList } from '@onekeyhq/shared/src/routes';
@@ -39,12 +41,16 @@ export function V4MigrationGetStarted({
 
   const [isLoading, setIsLoading] = useState(false);
 
+  const theme = useTheme();
+  const bgAppColor = theme.bgApp.val;
+  const transparentColor = theme.transparent.val;
+
   const handleNavigateToV4MigrationPreview = async () => {
     if (platformEnv.isWebDappMode) {
       Toast.message({
         title: 'V4Migration Not supported in web dapp mode',
       });
-      throw new Error('V4Migration Not supported in web dapp mode');
+      throw new OneKeyLocalError('V4Migration Not supported in web dapp mode');
     }
     const startMigration = async () => {
       try {
@@ -102,6 +108,7 @@ export function V4MigrationGetStarted({
                 </SizableText>
                 <Stack mt="$4">
                   <Input
+                    testID="onboarding-input"
                     secureTextEntry
                     onChangeText={(v) => {
                       v4password = v;
@@ -171,6 +178,7 @@ export function V4MigrationGetStarted({
         {showCloseButton ? (
           <Page.Close>
             <IconButton
+              testID="onboarding-is-auto-start-in-first-time-icon-btn"
               icon="CrossedLargeOutline"
               position="absolute"
               variant="tertiary"
@@ -196,7 +204,7 @@ export function V4MigrationGetStarted({
               left="$0"
               right="$0"
               bottom="$0"
-              colors={['transparent', '$bgApp']}
+              colors={[transparentColor, bgAppColor]}
               $platform-native={{
                 display: 'none',
               }}
@@ -220,6 +228,7 @@ export function V4MigrationGetStarted({
             </Stack>
           </Stack>
           <Button
+            testID="onboarding-btn"
             mt="$8"
             size="large"
             $gtMd={

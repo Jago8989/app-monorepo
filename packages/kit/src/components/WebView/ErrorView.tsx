@@ -1,7 +1,7 @@
 import { type FC, useMemo } from 'react';
 
 import { useIntl } from 'react-intl';
-import { ERROR_CODE } from 'react-native-webview/lib/WebViewShared';
+import { ERROR_CODE } from 'react-native-webview/src/WebViewShared';
 
 import { Empty, Stack } from '@onekeyhq/components';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
@@ -30,9 +30,9 @@ const ErrorView: FC<IErrorViewProps> = ({ errorCode, onRefresh }) => {
   }, [errorCode]);
 
   return (
-    <Stack flex={1} alignItems="center" justifyContent="center">
+    <Stack bg="$bgApp" flex={1} alignItems="center" justifyContent="center">
       <Empty
-        icon="CloudOffOutline"
+        illustration="GlobeError"
         title={intl.formatMessage({ id: messages.title })}
         description={intl.formatMessage({ id: messages.subTitle })}
         buttonProps={{

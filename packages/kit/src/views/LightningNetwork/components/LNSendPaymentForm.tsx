@@ -5,9 +5,13 @@ import { useIntl } from 'react-intl';
 
 import { Form, Input, TextArea } from '@onekeyhq/components';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
+import { ELightningUnit } from '@onekeyhq/shared/types/lightning';
 
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
+import { LightningUnitSwitch } from '../../../components/UnitSwitch';
 import { usePromiseResult } from '../../../hooks/usePromiseResult';
+import { LightningNetworkTestIDs } from '../testIDs';
 
 import type { UseFormReturn } from 'react-hook-form';
 import type { MessageDescriptor } from 'react-intl';
@@ -33,6 +37,8 @@ export type ISendPaymentFormProps = {
   isWebln?: boolean;
   amountReadOnly?: boolean;
   commentReadOnly?: boolean;
+  lnUnit: ELightningUnit;
+  setLnUnit: (unit: ELightningUnit) => void;
 };
 
 function LNSendPaymentForm(props: ISendPaymentFormProps) {
@@ -48,6 +54,8 @@ function LNSendPaymentForm(props: ISendPaymentFormProps) {
     // nativeToken,
     amountReadOnly,
     commentReadOnly,
+    lnUnit,
+    setLnUnit,
   } = props;
 
   const intl = useIntl();
@@ -62,93 +70,161 @@ function LNSendPaymentForm(props: ISendPaymentFormProps) {
     [networkId],
   );
 
-  const minAmount = new BigNumber(minimumAmount ?? 0).toNumber();
-  const maxAmount = new BigNumber(maximumAmount ?? 0).toNumber();
-  const amountRules = useMemo(() => {
-    let max;
-    if (
-      maxAmount &&
-      maxAmount > 0 &&
-      maxAmount > minAmount &&
-      maxAmount < Number(invoiceConfig?.maxSendAmount)
-    ) {
-      max = maxAmount;
-    }
+  const linkedInvoiceConfig = useMemo(() => {
     return {
-      min: {
-        value: minAmount,
-        message: intl.formatMessage(
-          {
-            id: ETranslations.dapp_connect_amount_should_be_at_least,
-          },
-          {
-            0: minAmount,
-          },
-        ),
-      },
-      max: max
-        ? {
-            value: max,
-            message: intl.formatMessage(
-              {
-                id: ETranslations.dapp_connect_amount_should_not_exceed,
-              },
-              {
-                0: max,
-              },
-            ),
-          }
-        : undefined,
-      pattern: {
-        value: /^[0-9]*$/,
-        message: intl.formatMessage({
-          id: ETranslations.send_field_only_integer,
-        }),
-      },
-      validate: (value: number) => {
+      ...invoiceConfig,
+      maxSendAmount:
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertSatsToBtc(invoiceConfig?.maxSendAmount ?? 0)
+          : (invoiceConfig?.maxSendAmount ?? 0),
+      maxReceiveAmount:
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertSatsToBtc(
+              invoiceConfig?.maxReceiveAmount ?? 0,
+            )
+          : (invoiceConfig?.maxReceiveAmount ?? 0),
+    };
+  }, [invoiceConfig, lnUnit]);
+
+  const linkedMinAmount = useMemo(() => {
+    return lnUnit === ELightningUnit.BTC
+      ? chainValueUtils.convertSatsToBtc(minimumAmount ?? 0)
+      : (minimumAmount ?? 0);
+  }, [lnUnit, minimumAmount]);
+
+  const linkedMaxAmount = useMemo(() => {
+    return lnUnit === ELightningUnit.BTC
+      ? chainValueUtils.convertSatsToBtc(maximumAmount ?? 0)
+      : (maximumAmount ?? 0);
+  }, [lnUnit, maximumAmount]);
+
+  const minAmount = useMemo(
+    () => new BigNumber(linkedMinAmount ?? 0),
+    [linkedMinAmount],
+  );
+  const maxAmount = useMemo(
+    () => new BigNumber(linkedMaxAmount ?? 0),
+    [linkedMaxAmount],
+  );
+  const maxSendAmount = useMemo(
+    () => new BigNumber(linkedInvoiceConfig?.maxSendAmount ?? 0),
+    [linkedInvoiceConfig?.maxSendAmount],
+  );
+
+  const minAmountDisplay = useMemo(() => minAmount.toFixed(), [minAmount]);
+  const maxAmountDisplay = useMemo(() => maxAmount.toFixed(), [maxAmount]);
+  const maxSendAmountDisplay = useMemo(
+    () => maxSendAmount.toFixed(),
+    [maxSendAmount],
+  );
+
+  const amountRules = useMemo(() => {
+    return {
+      pattern:
+        lnUnit === ELightningUnit.BTC
+          ? {
+              value: /^\d*\.?\d*$/,
+              message: '',
+            }
+          : {
+              value: /^[0-9]*$/,
+              message: intl.formatMessage({
+                id: ETranslations.send_field_only_integer,
+              }),
+            },
+      validate: (value: string) => {
         // allow unspecified amount
-        if (minAmount <= 0 && !value) return;
+        if (minAmount.lte(0) && !value) return;
+
         const valueBN = new BigNumber(value);
-        if (!valueBN.isInteger()) {
+        if (!value || valueBN.isNaN()) {
+          return;
+        }
+        if (lnUnit === ELightningUnit.SATS && !valueBN.isInteger()) {
           return intl.formatMessage({
             id: ETranslations.send_field_only_integer,
           });
         }
 
+        if (minAmount.gt(0) && valueBN.lt(minAmount)) {
+          return intl.formatMessage(
+            {
+              id: ETranslations.dapp_connect_amount_should_be_at_least,
+            },
+            {
+              0: minAmountDisplay,
+            },
+          );
+        }
+
+        // When maxAmount <= minAmount (abnormal range from server), skip this
+        // check and fall through to the maxSendAmount guard below.
         if (
-          invoiceConfig?.maxSendAmount &&
-          valueBN.isGreaterThan(invoiceConfig?.maxSendAmount)
+          maxAmount.gt(0) &&
+          maxAmount.gt(minAmount) &&
+          valueBN.gt(maxAmount)
         ) {
           return intl.formatMessage(
             {
               id: ETranslations.dapp_connect_amount_should_not_exceed,
             },
             {
-              0: invoiceConfig?.maxSendAmount,
+              0: maxAmountDisplay,
+            },
+          );
+        }
+
+        if (maxSendAmount.gt(0) && valueBN.gt(maxSendAmount)) {
+          return intl.formatMessage(
+            {
+              id: ETranslations.dapp_connect_amount_should_not_exceed,
+            },
+            {
+              0: maxSendAmountDisplay,
             },
           );
         }
       },
     };
-  }, [minAmount, maxAmount, intl, invoiceConfig?.maxSendAmount]);
+  }, [
+    intl,
+    lnUnit,
+    maxAmount,
+    maxAmountDisplay,
+    maxSendAmount,
+    maxSendAmountDisplay,
+    minAmount,
+    minAmountDisplay,
+  ]);
 
-  const amountLabelAddon = useMemo(() => {
-    if (Number(amount) > 0 || (minAmount > 0 && minAmount === maxAmount)) {
+  const amountDescription = useMemo(() => {
+    const fixedAmount = new BigNumber(amount ?? 0);
+    if (fixedAmount.gt(0) || (minAmount.gt(0) && minAmount.eq(maxAmount))) {
       return;
     }
-    if (minAmount > 0 && maxAmount > 0) {
+    if (minAmount.gt(0) && maxAmount.gt(0)) {
+      const descriptionMax = maxAmount.lt(minAmount)
+        ? maxSendAmountDisplay
+        : BigNumber.minimum(maxAmount, maxSendAmount).toFixed();
       return intl.formatMessage(
         { id: ETranslations.dapp_connect_sats_between },
         {
-          min: minAmount,
-          max:
-            maxAmount < minAmount
-              ? invoiceConfig?.maxSendAmount
-              : Math.min(maxAmount, Number(invoiceConfig?.maxSendAmount)),
+          min: minAmountDisplay,
+          max: descriptionMax,
+          unit: lnUnit === ELightningUnit.BTC ? 'BTC' : 'sats',
         },
       );
     }
-  }, [amount, minAmount, maxAmount, intl, invoiceConfig]);
+  }, [
+    amount,
+    minAmount,
+    maxAmount,
+    lnUnit,
+    intl,
+    maxSendAmount,
+    maxSendAmountDisplay,
+    minAmountDisplay,
+  ]);
 
   // TODO: price
   // const token = usePromiseResult(async () => {
@@ -184,7 +260,12 @@ function LNSendPaymentForm(props: ISendPaymentFormProps) {
                 name={name}
                 key={content}
               >
-                <TextArea editable={false} disabled numberOfLines={2} />
+                <TextArea
+                  editable={false}
+                  disabled
+                  numberOfLines={2}
+                  testID="lightning-network-name-textarea"
+                />
               </Form.Field>
             );
           }
@@ -206,11 +287,29 @@ function LNSendPaymentForm(props: ISendPaymentFormProps) {
         })}
         name="amount"
         rules={amountRules}
-        labelAddon={amountLabelAddon}
+        labelAddon={
+          <LightningUnitSwitch
+            value={lnUnit}
+            onChange={(value) => {
+              setLnUnit(value as ELightningUnit);
+              const currentAmount = useFormReturn.getValues('amount');
+              useFormReturn.setValue(
+                'amount',
+                value === ELightningUnit.BTC
+                  ? chainValueUtils.convertSatsToBtc(currentAmount ?? 0)
+                  : chainValueUtils.convertBtcToSats(currentAmount ?? 0),
+              );
+              setTimeout(() => {
+                void useFormReturn.trigger('amount');
+              }, 100);
+            }}
+          />
+        }
         // TODO: price
-        // description="$40"
+        description={amountDescription}
       >
         <Input
+          testID={LightningNetworkTestIDs.sendAmountInput}
           editable={!amountReadOnly}
           readonly={amountReadOnly}
           placeholder={intl.formatMessage({
@@ -219,7 +318,7 @@ function LNSendPaymentForm(props: ISendPaymentFormProps) {
           flex={1}
           addOns={[
             {
-              label: intl.formatMessage({ id: ETranslations.global_sats }),
+              label: lnUnit === ELightningUnit.BTC ? 'BTC' : 'sats',
             },
           ]}
         />
@@ -245,7 +344,11 @@ function LNSendPaymentForm(props: ISendPaymentFormProps) {
           }}
           defaultValue=""
         >
-          <TextArea editable={!commentReadOnly} disabled={commentReadOnly} />
+          <TextArea
+            testID={LightningNetworkTestIDs.sendCommentInput}
+            editable={!commentReadOnly}
+            disabled={commentReadOnly}
+          />
         </Form.Field>
       ) : null}
     </Form>

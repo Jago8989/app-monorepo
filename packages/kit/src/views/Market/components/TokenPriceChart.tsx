@@ -1,130 +1,105 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 
-import { useIntl } from 'react-intl';
+import { useWindowDimensions } from 'react-native';
 
-import { SegmentControl, Stack, YStack, useMedia } from '@onekeyhq/components';
-import type { ISegmentControlProps } from '@onekeyhq/components';
-import { useDevSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
-import { ETranslations } from '@onekeyhq/shared/src/locale';
+import {
+  Spinner,
+  Stack,
+  useIsOverlayPage,
+  useMedia,
+  useSafeAreaInsets,
+  useTabBarHeight,
+} from '@onekeyhq/components';
+import {
+  TradingViewNative,
+  getTradingViewNativeSource,
+} from '@onekeyhq/kit/src/components/TradingView/TradingViewNative';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import type { IMarketTokenChart } from '@onekeyhq/shared/types/market';
+import type { IMarketTokenDetail } from '@onekeyhq/shared/types/market';
 
-import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
-import { TradingView } from '../../../components/TradingView';
+import { MarketTestIDs } from '../testIDs';
 
-import { PriceChart } from './Chart';
+import { useMarketTradeNetwork, useMarketTradeNetworkId } from './tradeHook';
 
-import type { IDeferredPromise } from '../../../hooks/useDeferredPromise';
-
-interface IChartProps {
+interface ITokenPriceChartProps {
   coinGeckoId: string;
-  symbol?: string;
-  defer: IDeferredPromise<unknown>;
+  token?: IMarketTokenDetail;
 }
 
-function NativeTokenPriceChart({ coinGeckoId, defer }: IChartProps) {
-  const intl = useIntl();
-  const [points, setPoints] = useState<IMarketTokenChart>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const options = useMemo(
-    () => [
-      {
-        label: intl.formatMessage({ id: ETranslations.market_1d }),
-        value: '1',
-      },
-      {
-        label: intl.formatMessage({ id: ETranslations.market_1w }),
-        value: '7',
-      },
-      {
-        label: intl.formatMessage({ id: ETranslations.market_1m }),
-        value: '30',
-      },
-      {
-        label: intl.formatMessage({ id: ETranslations.market_1y }),
-        value: '365',
-      },
-      {
-        label: intl.formatMessage({ id: ETranslations.global_all }),
-        value: 'max',
-      },
-    ],
-    [intl],
-  );
-  const [days, setDays] = useState<string>(options[0].value);
+function useChartLayout() {
+  const isModalPage = useIsOverlayPage();
+  const { height: windowHeight } = useWindowDimensions();
+  const { top } = useSafeAreaInsets();
+  const { gtMd: gtMdMedia } = useMedia();
+  const gtMd = isModalPage ? false : gtMdMedia;
+  const tabHeight = useTabBarHeight();
 
-  const init = useCallback(async () => {
-    setIsLoading(true);
-    const response = await backgroundApiProxy.serviceMarket.fetchTokenChart(
-      coinGeckoId,
-      days,
-    );
-    if (platformEnv.isNativeAndroid) {
-      setTimeout(() => {
-        defer.resolve(null);
-      }, 100);
-    } else {
-      await defer.promise;
+  const height = useMemo(() => {
+    const availableHeight = isModalPage && gtMdMedia ? 640 : windowHeight;
+    let fixedHeight = 300;
+    if (platformEnv.isNativeIOS) {
+      fixedHeight = 268 + (isModalPage ? 68 : 0);
+    } else if (platformEnv.isNativeAndroid) {
+      fixedHeight = 278;
     }
-    setPoints(response);
-    setIsLoading(false);
-  }, [coinGeckoId, days, defer]);
 
-  useEffect(() => {
-    void init();
-  }, [init]);
-  const { gtLg } = useMedia();
+    return gtMd ? 450 : availableHeight - top - tabHeight - fixedHeight;
+  }, [gtMd, gtMdMedia, isModalPage, tabHeight, top, windowHeight]);
+
+  return {
+    fillAvailableHeight: platformEnv.isWeb && isModalPage,
+    height,
+    layoutMode: gtMd ? ('desktop' as const) : ('mobile' as const),
+  };
+}
+
+function BasicTokenPriceChart({ coinGeckoId, token }: ITokenPriceChartProps) {
+  const { fillAvailableHeight, height, layoutMode } = useChartLayout();
+  const marketNetwork = useMarketTradeNetwork(token ?? null);
+  const networkId = useMarketTradeNetworkId(marketNetwork, token?.symbol ?? '');
+  const source = useMemo(
+    () =>
+      getTradingViewNativeSource({
+        fallbackCoinGeckoId: coinGeckoId,
+        hyperliquidCoin: '',
+        hyperliquidWhitelistBranch: 'market',
+        isNative: marketNetwork?.isNative,
+        marketDataSource: undefined,
+        networkId: networkId ?? '',
+        symbol: token?.symbol ?? '',
+        tokenAddress: marketNetwork?.tokenAddress ?? '',
+      }),
+    [
+      coinGeckoId,
+      marketNetwork?.isNative,
+      marketNetwork?.tokenAddress,
+      networkId,
+      token?.symbol,
+    ],
+  );
+
   return (
-    <YStack px="$5" $gtMd={{ pr: platformEnv.isNative ? '$5' : 0 }}>
-      <YStack h={platformEnv.isNative ? 240 : 326} $gtMd={{ h: 294 }}>
-        <PriceChart isFetching={isLoading} data={points}>
-          {gtLg ? (
-            <SegmentControl
-              value={days}
-              onChange={setDays as ISegmentControlProps['onChange']}
-              options={options}
-            />
-          ) : null}
-        </PriceChart>
-      </YStack>
-      {gtLg ? null : (
-        <Stack mt={platformEnv.isNative ? -28 : '$5'}>
-          <SegmentControl
-            fullWidth
-            value={days}
-            onChange={setDays as ISegmentControlProps['onChange']}
-            options={options}
-          />
+    <Stack
+      flex={fillAvailableHeight ? 1 : undefined}
+      h={fillAvailableHeight ? '100%' : height}
+      minHeight={0}
+      w="100%"
+      overflow="hidden"
+      bg="$bgApp"
+    >
+      {token ? (
+        <TradingViewNative
+          testID={MarketTestIDs.detailChart}
+          source={source}
+          enableNativeChartSettings
+          nativeControlsLayoutMode={layoutMode}
+        />
+      ) : (
+        <Stack flex={1} ai="center" jc="center">
+          <Spinner size="large" />
         </Stack>
       )}
-    </YStack>
-  );
-}
-
-function TradingViewChart({ symbol, defer }: IChartProps) {
-  useEffect(() => {
-    defer.resolve(null);
-  }, [defer]);
-  if (!symbol) {
-    return null;
-  }
-  return (
-    <TradingView
-      mode="overview"
-      symbol={symbol}
-      $gtMd={{ h: 450 }}
-      $md={{ px: '$4', pt: '$6' }}
-      h={353}
-    />
-  );
-}
-
-function BasicTokenPriceChart({ coinGeckoId, defer, symbol }: IChartProps) {
-  const [devSettings] = useDevSettingsPersistAtom();
-  return devSettings.enabled && devSettings.settings?.showTradingView ? (
-    <TradingViewChart coinGeckoId={coinGeckoId} defer={defer} symbol={symbol} />
-  ) : (
-    <NativeTokenPriceChart coinGeckoId={coinGeckoId} defer={defer} />
+    </Stack>
   );
 }
 

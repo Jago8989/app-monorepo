@@ -3,6 +3,7 @@ import {
   AndroidNotificationPriority,
   DEFAULT_ACTION_IDENTIFIER,
   IosAuthorizationStatus,
+  SchedulableTriggerInputTypes,
   addNotificationResponseReceivedListener,
   cancelScheduledNotificationAsync,
   dismissNotificationAsync,
@@ -37,15 +38,16 @@ import { PushProviderJPush } from '../PushProvider/PushProviderJPush';
 
 import NotificationProviderBase from './NotificationProviderBase';
 
-import type { INotificationProviderBaseOptions } from './NotificationProviderBase';
+import type { INotificationProviderBaseParams } from './NotificationProviderBase';
 import type {
+  NotificationBehavior,
   NotificationContentInput,
   NotificationPermissionsStatus,
 } from 'expo-notifications';
 
 export default class NotificationProvider extends NotificationProviderBase {
-  constructor(options: INotificationProviderBaseOptions) {
-    super(options);
+  constructor(params: INotificationProviderBaseParams) {
+    super(params);
     void this.configureNotifications();
     this.initWebSocketProvider();
     this.initJPushProvider();
@@ -54,12 +56,13 @@ export default class NotificationProvider extends NotificationProviderBase {
   jpushProvider: PushProviderJPush | undefined;
 
   initJPushProvider() {
-    if (this.options.disabledJPush) {
+    if (this.options.disabledJPush || platformEnv.isNativeIOSMacCatalyst) {
       return;
     }
     this.jpushProvider = new PushProviderJPush({
       eventEmitter: this.eventEmitter,
       instanceId: this.options.instanceId,
+      backgroundApi: this.backgroundApi,
     });
   }
 
@@ -72,7 +75,7 @@ export default class NotificationProvider extends NotificationProviderBase {
 
     // iOS: not working when jpush enabled, use JPush.addLocalNotificationListener instead
     // Android: working
-    const sub1 = addNotificationResponseReceivedListener(async (event) => {
+    addNotificationResponseReceivedListener(async (event) => {
       const data = event?.notification?.request?.content?.data as
         | IJPushNotificationLocalEvent
         | undefined;
@@ -106,13 +109,14 @@ export default class NotificationProvider extends NotificationProviderBase {
         });
       }
     });
-    const sub2 = setNotificationHandler({
-      handleNotification: async ({ request }) => ({
-        shouldShowAlert: true,
-        shouldPlaySound: true,
-        shouldSetBadge: true,
-        priority: AndroidNotificationPriority.DEFAULT,
-      }),
+    setNotificationHandler({
+      handleNotification: async ({ request: _request }) =>
+        ({
+          shouldShowAlert: true,
+          shouldPlaySound: true,
+          shouldSetBadge: true,
+          priority: AndroidNotificationPriority.DEFAULT,
+        }) as NotificationBehavior,
     });
 
     // Notifications.removeNotificationSubscription(sub1);
@@ -145,7 +149,10 @@ export default class NotificationProvider extends NotificationProviderBase {
       status.ios?.status === IosAuthorizationStatus.PROVISIONAL
     ) {
       permission = ENotificationPermission.granted;
-    } else if (status.status === PermissionStatus.DENIED) {
+    } else if (
+      status.status === PermissionStatus.DENIED &&
+      !status.canAskAgain
+    ) {
       permission = ENotificationPermission.denied;
     }
 
@@ -178,7 +185,7 @@ export default class NotificationProvider extends NotificationProviderBase {
     params: INotificationShowParams,
   ): Promise<INotificationShowResult> {
     this.fixShowParams(params);
-    const { icon, notificationId, title, description } = params;
+    const { notificationId, title, description } = params;
     const uuid = notificationId || generateUUID();
     const data: IJPushNotificationLocalEvent = {
       messageID: uuid,
@@ -205,10 +212,16 @@ export default class NotificationProvider extends NotificationProviderBase {
 
     console.log('showNotification native scheduleNotificationAsync', content);
     // JPush.addLocalNotification
+    // Use { seconds: 1 } instead of null to ensure proper notification metadata initialization
+    // This fixes crash: "notification and action should not be null" in NotificationForwarderActivity
     await scheduleNotificationAsync({
       identifier: uuid,
       content,
-      trigger: null,
+      trigger: {
+        type: SchedulableTriggerInputTypes.TIME_INTERVAL,
+        repeats: false,
+        seconds: 1,
+      },
     });
 
     // 5秒后移除expo通知
@@ -226,12 +239,12 @@ export default class NotificationProvider extends NotificationProviderBase {
     if (notificationId) {
       try {
         await cancelScheduledNotificationAsync(notificationId);
-      } catch (error) {
+      } catch (_error) {
         // ignore
       }
       try {
         await dismissNotificationAsync(notificationId);
-      } catch (error) {
+      } catch (_error) {
         // ignore
       }
       defaultLogger.notification.common.removeNotification({

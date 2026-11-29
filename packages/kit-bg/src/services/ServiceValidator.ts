@@ -2,7 +2,7 @@ import {
   backgroundClass,
   backgroundMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
-import { NotImplemented } from '@onekeyhq/shared/src/errors';
+import { InvalidAddress, NotImplemented } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import { noopObject } from '@onekeyhq/shared/src/utils/miscUtils';
@@ -14,6 +14,10 @@ import type {
 import { EServiceEndpointEnum } from '@onekeyhq/shared/types/endpoint';
 
 import { vaultFactory } from '../vaults/factory';
+import {
+  isLocalWalletNetwork,
+  mayBeLocalWalletAddress,
+} from '../vaults/localWallet/isLocalWalletNetwork';
 
 import ServiceBase from './ServiceBase';
 
@@ -32,6 +36,21 @@ class ServiceValidator extends ServiceBase {
     const { networkId, address } = params;
     if (!networkId) {
       return 'invalid';
+    }
+    // A privacy chain's local SDK owns recipient support; server indexing support must not veto it.
+    if (await isLocalWalletNetwork({ networkId })) {
+      try {
+        const localValidation = await this.localValidateAddress(params);
+        return localValidation.isValid ? 'valid' : 'invalid';
+      } catch (localError) {
+        defaultLogger.addressInput.validation.failWithUnknownError({
+          networkId,
+          address,
+          serverError: '',
+          localError: String(localError),
+        });
+        return 'unknown';
+      }
     }
     try {
       const isCustomNetwork =
@@ -76,16 +95,23 @@ class ServiceValidator extends ServiceBase {
   public serverValidateAddress = memoizee(
     async (params: { networkId: string; address: string }) => {
       const { networkId, address } = params;
-      const client = await this.getClient(EServiceEndpointEnum.Wallet);
-      const resp = await client.get<{
-        data: IAddressValidation;
-      }>('/wallet/v1/account/validate-address', {
-        params: { networkId, accountAddress: address },
-      });
-      return resp;
+      try {
+        const client = await this.getClient(EServiceEndpointEnum.Wallet);
+        const resp = await client.get<{
+          data: IAddressValidation;
+        }>('/wallet/v1/account/validate-address', {
+          params: { networkId, accountAddress: address },
+        });
+        return resp;
+      } catch (error) {
+        // Clear cache on network errors to allow retry when network recovers
+        this.serverValidateAddress.clear();
+        throw error;
+      }
     },
     {
       maxAge: timerUtils.getTimeDurationMs({ seconds: 10 }),
+      promise: true,
     },
   );
 
@@ -95,29 +121,86 @@ class ServiceValidator extends ServiceBase {
       accountAddress: string;
     }): Promise<{ isValid: boolean; networkIds: string[] }> => {
       const { networkIdList, accountAddress } = params;
-      const client = await this.getClient(EServiceEndpointEnum.Wallet);
-      const resp = await client.post<{
-        data: Record<string, IAddressValidation>;
-      }>('/wallet/v1/account/validate-address-batch', {
-        networkIdList,
-        accountAddress,
-      });
-      const validateResult = resp.data.data || {};
-      const validItems = Object.entries(validateResult)
-        .map(([networkId, validation]) => ({
-          networkId,
-          validation,
-        }))
-        .filter(({ validation }) => validation.isValid);
-      return {
-        isValid: validItems.length > 0,
-        networkIds: validItems.map(({ networkId }) => networkId),
-      };
+      try {
+        const client = await this.getClient(EServiceEndpointEnum.Wallet);
+        const resp = await client.post<{
+          data: Record<string, IAddressValidation>;
+        }>('/wallet/v1/account/validate-address-batch', {
+          networkIdList,
+          accountAddress,
+        });
+        const validateResult = resp.data.data || {};
+        const validItems = Object.entries(validateResult)
+          .map(([networkId, validation]) => ({
+            networkId,
+            validation,
+          }))
+          .filter(({ validation }) => validation.isValid);
+        return {
+          isValid: validItems.length > 0,
+          networkIds: validItems.map(({ networkId }) => networkId),
+        };
+      } catch (error) {
+        // Clear cache on network errors to allow retry when network recovers
+        this.serverBatchValidateAddress.clear();
+        throw error;
+      }
     },
     {
       maxAge: timerUtils.getTimeDurationMs({ minute: 5 }),
+      promise: true,
     },
   );
+
+  async validateAddressBatch(params: {
+    networkIdList: string[];
+    accountAddress: string;
+  }): Promise<{ isValid: boolean; networkIds: string[] }> {
+    const serverRequest = this.serverBatchValidateAddress(params);
+    serverRequest.catch(() => undefined);
+    const isLocalWallet = await Promise.all(
+      params.networkIdList.map((networkId) =>
+        isLocalWalletNetwork({ networkId }),
+      ),
+    );
+    const localNetworkIds = params.networkIdList.filter(
+      (_, index) => isLocalWallet[index],
+    );
+    const [server, ...local] = await Promise.allSettled([
+      serverRequest,
+      ...localNetworkIds.map(async (networkId) => {
+        // Search runs this per keystroke; do not load a chain runtime for input that cannot be its address.
+        if (
+          !(await mayBeLocalWalletAddress({
+            networkId,
+            address: params.accountAddress,
+          }))
+        ) {
+          return undefined;
+        }
+        const validation = await this.localValidateAddress({
+          networkId,
+          address: params.accountAddress,
+        });
+        return validation.isValid ? networkId : undefined;
+      }),
+    ]);
+    const localMatches = local.flatMap((result) =>
+      result.status === 'fulfilled' && result.value ? [result.value] : [],
+    );
+    if (server.status === 'rejected' && localMatches.length === 0) {
+      throw server.reason;
+    }
+    const networkIds = [
+      ...(server.status === 'fulfilled'
+        ? server.value.networkIds.filter(
+            (networkId) => !localNetworkIds.includes(networkId),
+          )
+        : []),
+      ...localMatches,
+    ];
+    return { isValid: networkIds.length > 0, networkIds };
+  }
 
   @backgroundMethod()
   async localValidateAddress({
@@ -129,8 +212,40 @@ class ServiceValidator extends ServiceBase {
   }): Promise<IAddressValidation> {
     noopObject(networkId);
     const vault = await vaultFactory.getChainOnlyVault({ networkId });
-    const validation = await vault.validateAddress(address);
-    return validation;
+    return this.returnInvalidOnInvalidAddress(() =>
+      vault.validateAddress(address),
+    );
+  }
+
+  @backgroundMethod()
+  async localValidateWatchingAddress({
+    networkId,
+    address,
+  }: {
+    networkId: string;
+    address: string;
+  }): Promise<IAddressValidation> {
+    const vault = await vaultFactory.getChainOnlyVault({ networkId });
+    return this.returnInvalidOnInvalidAddress(() =>
+      vault.validateWatchingAddress(address),
+    );
+  }
+
+  private async returnInvalidOnInvalidAddress(
+    validate: () => Promise<IAddressValidation>,
+  ): Promise<IAddressValidation> {
+    try {
+      return await validate();
+    } catch (error) {
+      if (error instanceof InvalidAddress) {
+        return {
+          isValid: false,
+          normalizedAddress: '',
+          displayAddress: '',
+        };
+      }
+      throw error;
+    }
   }
 
   @backgroundMethod()

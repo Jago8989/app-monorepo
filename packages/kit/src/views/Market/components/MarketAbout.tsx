@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import type { IButtonProps, ISizableTextProps } from '@onekeyhq/components';
+import type { ISizableTextProps } from '@onekeyhq/components';
 import { Button, SizableText, Stack, YStack } from '@onekeyhq/components';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 
@@ -62,10 +62,11 @@ function ViewMoreText({ children, ...props }: ISizableTextProps) {
         </Stack>
         {isShowViewButton ? (
           <Button
+            testID="market-is-full-text-shown-btn"
             size="medium"
             variant="secondary"
             onPress={handleViewMore}
-            $gtMd={{ size: 'small' } as any}
+            $gtMd={{ size: 'small' }}
           >
             {intl.formatMessage({
               id: numberOfLines

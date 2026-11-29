@@ -1,8 +1,11 @@
 import type { ComponentType } from 'react';
 
-import { Label as TMLabel, styled } from 'tamagui';
-
-import type { GetProps, SizeTokens } from 'tamagui';
+import {
+  type GetProps,
+  type SizeTokens,
+  TMLabel,
+  styled,
+} from '@onekeyhq/components/src/shared/tamagui';
 
 export type ILabelProps = Omit<GetProps<typeof TMLabel>, 'variant'> & {
   variant?: SizeTokens;
@@ -11,6 +14,7 @@ export type ILabelProps = Omit<GetProps<typeof TMLabel>, 'variant'> & {
 export const Label = styled(TMLabel, {
   unstyled: true,
   color: '$text',
+  allowFontScaling: false,
   variants: {
     variant: {
       ':string': (variant, { font }) => {

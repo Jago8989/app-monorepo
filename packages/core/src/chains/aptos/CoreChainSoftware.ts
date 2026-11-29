@@ -1,14 +1,26 @@
-import { BCS, TransactionBuilder, TxnBuilderTypes } from 'aptos';
+import { createSignInSigningMessage } from '@aptos-labs/siwa';
+import {
+  Ed25519PublicKey,
+  Ed25519Signature,
+  SignedTransaction,
+  TransactionAuthenticatorEd25519,
+  generateSigningMessageForTransaction,
+} from '@aptos-labs/ts-sdk';
 // eslint-disable-next-line camelcase
 import { sha3_256 } from 'js-sha3';
 
-import { decrypt, ed25519 } from '@onekeyhq/core/src/secret';
-import { OneKeyInternalError } from '@onekeyhq/shared/src/errors';
+import { decryptAsync, ed25519 } from '@onekeyhq/core/src/secret';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
+import { EMessageTypesAptos } from '@onekeyhq/shared/types/message';
 
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
 import {
+  ECoreApiExportedSecretKeyType,
   type ICoreApiGetAddressItem,
   type ICoreApiGetAddressQueryImported,
   type ICoreApiGetAddressQueryPublicKey,
@@ -23,40 +35,40 @@ import {
   type ISignedTxPro,
   type IUnsignedMessageAptos,
 } from '../../types';
-import { ECoreApiExportedSecretKeyType } from '../../types';
+
+import { normalizePrivateKey } from './helper/privateUtils';
+import { deserializeTransaction } from './helper/transactionUtils';
+
+import type { IEncodedTxAptos } from './types';
+import type {
+  MultiAgentTransaction,
+  SimpleTransaction,
+} from '@aptos-labs/ts-sdk';
 
 const curveName: ICurveName = 'ed25519';
 
-async function deserializeTransactionAptos(
-  rawTx: string,
-): Promise<TxnBuilderTypes.RawTransaction> {
-  const bytes = bufferUtils.toBuffer(rawTx);
-  const deserializer = new BCS.Deserializer(bytes);
-  const tx = TxnBuilderTypes.RawTransaction.deserialize(deserializer);
-  return Promise.resolve(tx);
-}
-
 async function buildSignedTx(
-  rawTxn: TxnBuilderTypes.RawTransaction,
+  rawTxn: SimpleTransaction | MultiAgentTransaction,
   senderPublicKey: string,
   signature: string,
-  encodedTx: any,
+  encodedTx: IEncodedTxAptos,
 ) {
-  const txSignature = new TxnBuilderTypes.Ed25519Signature(
-    bufferUtils.hexToBytes(signature),
-  );
-  const authenticator = new TxnBuilderTypes.TransactionAuthenticatorEd25519(
-    new TxnBuilderTypes.Ed25519PublicKey(
+  const txSignature = new Ed25519Signature(bufferUtils.hexToBytes(signature));
+  const authenticator = new TransactionAuthenticatorEd25519(
+    new Ed25519PublicKey(
       bufferUtils.hexToBytes(hexUtils.stripHexPrefix(senderPublicKey)),
     ),
     txSignature,
   );
-  const signRawTx = BCS.bcsToBytes(
-    new TxnBuilderTypes.SignedTransaction(rawTxn, authenticator),
-  );
+
+  const signRawTx = new SignedTransaction(
+    rawTxn.rawTransaction,
+    authenticator,
+  ).bcsToHex();
+
   return Promise.resolve({
     txid: '',
-    rawTx: bufferUtils.bytesToHex(signRawTx),
+    rawTx: signRawTx.toStringWithoutPrefix(),
     encodedTx,
   });
 }
@@ -81,12 +93,20 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
     if (keyType === ECoreApiExportedSecretKeyType.privateKey) {
-      return `0x${decrypt(password, privateKeyRaw).toString('hex')}`;
+      const privateKey = (
+        await decryptAsync({
+          password,
+          data: privateKeyRaw,
+          kdfBackend: query.kdfBackend,
+          enablePbkdf2Cache: query.enablePbkdf2Cache,
+        })
+      ).toString('hex');
+      return normalizePrivateKey(privateKey, 'aip80', curveName);
     }
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 
   override async getPrivateKeys(
@@ -106,16 +126,20 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       payload,
       curve: curveName,
     });
-    const { rawTxUnsigned, encodedTx } = unsignedTx;
+
+    const { rawTxUnsigned } = unsignedTx;
+    const encodedTx = unsignedTx.encodedTx as IEncodedTxAptos;
     if (!rawTxUnsigned) {
-      throw new Error('rawTxUnsigned is undefined');
+      throw new OneKeyLocalError('rawTxUnsigned is undefined');
     }
     const senderPublicKey = account.pub;
     if (!senderPublicKey) {
       throw new OneKeyInternalError('Unable to get sender public key.');
     }
-    const rawTxn = await deserializeTransactionAptos(rawTxUnsigned);
-    const signingMessage = TransactionBuilder.getSigningMessage(rawTxn);
+
+    const rawTxn = deserializeTransaction(rawTxUnsigned);
+    const signingMessage = generateSigningMessageForTransaction(rawTxn);
+
     const [signature] = await signer.sign(bufferUtils.toBuffer(signingMessage));
     const signatureHex = hexUtils.hexlify(signature, {
       noPrefix: true,
@@ -129,8 +153,16 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       payload,
       curve: curveName,
     });
-    const [signature] = await signer.sign(Buffer.from(unsignedMsg.message));
-    return hexUtils.addHexPrefix(signature.toString('hex'));
+    if (unsignedMsg.type === EMessageTypesAptos.SIGN_IN) {
+      const signInMessage = createSignInSigningMessage(unsignedMsg.message);
+      const [signature] = await signer.sign(Buffer.from(signInMessage));
+      return hexUtils.addHexPrefix(signature.toString('hex'));
+    }
+    if (unsignedMsg.type === EMessageTypesAptos.SIGN_MESSAGE) {
+      const [signature] = await signer.sign(Buffer.from(unsignedMsg.message));
+      return hexUtils.addHexPrefix(signature.toString('hex'));
+    }
+    throw new OneKeyLocalError(`Unsupported message type`);
   }
 
   override async getAddressFromPublic(
@@ -147,6 +179,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     return Promise.resolve({
       address,
       publicKey,
+      __hwExtraInfo__: undefined,
     });
   }
 

@@ -6,471 +6,348 @@ import { EGalleryRoutes } from '@onekeyhq/shared/src/routes';
 const ComponentsScreen = LazyLoadPage(
   () => import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components'),
 );
+const SesHardenRuntimeCheckGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Setting/pages/DevSesHardenRuntimeCheck'),
+);
+const PrivacyTokenDetailsGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/PrivacyTokenDetails'),
+);
 const AccountModelGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AccountModelGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AccountModelGallery'),
 );
-const ActionListGallery = LazyLoadPage(
+const DiscoveryBrowserGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ActionList'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/DiscoveryBrowserGallery'),
 );
-const AlertGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Alert'
-    ),
-);
-const BadgeGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Badge'
-    ),
-);
-const BlurViewGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/BlurView'
-    ),
-);
-const ButtonGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Button'
-    ),
-);
-const CheckboxGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Checkbox'
-    ),
-);
-const DialogGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Dialog'
-    ),
-);
-const DividerGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Divider'
-    ),
-);
-const EmptyGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Empty'
-    ),
-);
-
 const SendGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SendGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SendGallery'),
 );
 
 const ErrorToastGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ErrorToastGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ErrorToastGallery'),
 );
 
-const FirmwareUpdateGallery = LazyLoadPage(
+const FirmwareArtifactGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/FirmwareUpdateGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/FirmwareArtifactGallery'),
 );
 
 const QRWalletGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/QRWalletGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/QRWalletGallery'),
 );
 
-const FormGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Form'
-    ),
-);
 const HardwareGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Hardware'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Hardware'),
 );
-const IconGallery = LazyLoadPage(
+const DeviceStageDriverGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Icon'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/DeviceStageDriverGallery'),
 );
-const IconButtonGallery = LazyLoadPage(
+const FirmwareUpdateInstallGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/IconButton'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/FirmwareUpdateInstallGallery'),
 );
-const ImageGallery = LazyLoadPage(
+const LedgerAppOpsGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Image'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LedgerAppOps'),
 );
-const InputGallery = LazyLoadPage(
+const TrezorMultiTransportGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Input'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TrezorMultiTransport'),
+);
+const ThirdPartyHardwareActionsGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ThirdPartyHardwareActions'),
+);
+const IpRequestGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/IpRequest'),
+);
+const NetworkDoctorGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NetworkDoctor'),
 );
 const JotaiContextGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/JotaiContextGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/JotaiContextGallery'),
+);
+const ZcashWasmGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ZcashWasmGallery'),
 );
 const JotaiGlobalGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/JotaiGlobalGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/JotaiGlobalGallery'),
 );
-const LinearGradientGallery = LazyLoadPage(
+const LightweightChartStyleGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LinearGradient'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LightweightChartStyle'),
 );
 const ListItemGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ListItem'
-    ),
-);
-const ListViewGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ListView'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ListItem'),
 );
 const AccountAvatarGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AccountAvatar'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AccountAvatar'),
 );
 const WalletAvatarGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WalletAvatar'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WalletAvatar'),
 );
 const LocalDBGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LocalDBGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LocalDBGallery'),
 );
-const LottieViewGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LottieView'
-    ),
-);
-const DemoRootApp = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NavigatorRoute'
-    ),
-);
+
 const PasswordDemoGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/PasswordDemo'
-    ),
-);
-const PopoverGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Popover'
-    ),
-);
-const ProgressGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Progress'
-    ),
-);
-const QRCodeGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/QRCode'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/PasswordDemo'),
 );
 const SecureQRToastGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SecureQRToast'
-    ),
-);
-const RadioGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Radio'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SecureQRToast'),
 );
 const RefreshControlGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/RefreshControl'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/RefreshControl'),
+);
+const RookieGuideGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/RookieGuideGallery'),
 );
 const ScanQrCodeGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ScanQrCode'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ScanQrCode'),
 );
-const ScrollViewGallery = LazyLoadPage(
+const SetupStepItemGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ScrollView'
-    ),
-);
-const SectionListGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SectionList'
-    ),
-);
-const SegmentControlGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SegmentControl'
-    ),
-);
-const SelectGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Select'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SetupStepItem'),
 );
 const ShortcutGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Shortcut'
-    ),
-);
-const SkeletonGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Skeleton'
-    ),
-);
-const SliderGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Slider'
-    ),
-);
-const SortableListViewGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SortableListView'
-    ),
-);
-const SortableSectionListGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SortableSectionList'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Shortcut'),
 );
 const SpotlightGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Spotlight'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Spotlight'),
 );
-const SwipeableCellGallery = LazyLoadPage(
+const NewTabsGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SwipeableCell'
-    ),
-);
-const SwitchGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Switch'
-    ),
-);
-const TabViewGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TabView'
-    ),
-);
-const TextAreaGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TextArea'
-    ),
-);
-const ToastGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Toast'
-    ),
-);
-const TooltipGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Tooltip'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NewTabsGallery'),
 );
 const TypographyGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Typography'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Typography'),
 );
 const WebviewGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WebView'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WebView'),
+);
+const WebViewOverlayGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WebViewOverlay'),
 );
 const AddressInputGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AddressInput'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AddressInput'),
 );
 
-const SwiperGallery = LazyLoadPage(
+const NativeOverlayGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Swiper'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NativeOverlay'),
 );
 
 const PortalGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Portal'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Portal'),
+);
+
+const Pro2PrimeGiftGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Pro2PrimeGift'),
 );
 
 const AmountInputGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AmountInput'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AmountInput'),
 );
 
-const NumberSizeableTextGallery = LazyLoadPage(
+const OrderBookGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NumberSizeableTextGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/OrderBookGallery'),
 );
 
 const TokenGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Token'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Token'),
 );
 
 const LoggerGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Logger'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Logger'),
 );
 
 const ChainSelectorGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ChainSelector'
-    ),
-);
-
-const MarkdownGallery = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Markdown'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ChainSelector'),
 );
 
 const NotificationGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NotificationGallery'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/NotificationGallery'),
 );
 
 const WebEmbedGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WebEmbed'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/WebEmbed'),
 );
 
 const DotMapGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/DotMap'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/DotMap'),
 );
 
 const UsePromiseResultGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/UsePromiseResult'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/UsePromiseResult'),
 );
 
 const ImageCropGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ImageCrop'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ImageCrop'),
 );
 
 const CurrencyGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Currency'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Currency'),
 );
 
 const PasswordKeyboardGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/PasswordKeyboard'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/PasswordKeyboard'),
+);
+
+const PerpGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/PerpGallery'),
+);
+
+const UnifoldDepositGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/UnifoldDepositGallery'),
+);
+
+const CloudBackupGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/CloudBackupGallery'),
+);
+
+const CloudSyncGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/CloudSyncGallery'),
 );
 
 const TradingViewGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TradingView'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TradingView'),
+);
+
+const TradingViewV2Gallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TradingViewV2'),
+);
+
+const TradingViewPerpsV2Gallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TradingViewPerpsV2'),
 );
 
 const LetterAvatarGallery = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LetterAvatar'
-    ),
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/LetterAvatar'),
+);
+
+const SignatureConfirmationGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/SignatureConfirmation'),
+);
+
+const HyperlinkTextGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/HyperlinkTextGallery'),
+);
+
+const AuthGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/AuthGallery'),
+);
+
+const OneKeyIDGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/OneKeyIDGallery'),
+);
+
+const StorageGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/StorageGallery'),
+);
+
+const RichSizeableTextGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/RichSizeableText'),
+);
+
+const ThemeColorsGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/ThemeColors'),
+);
+
+const CountDownCalendarAlertGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/CountDownCalendarAlert'),
+);
+
+const TutorialsListGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/TutorialsList'),
+);
+
+const OrderedListGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/OrderedList'),
+);
+
+const RestartGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Restart'),
+);
+
+const FontGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/Font'),
+);
+
+const CryptoGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/CryptoGallery'),
+);
+
+const PlaygroundGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/playground/index'),
+);
+
+const HeadlessBuyGallery = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Developer/pages/Gallery/Components/stories/HeadlessBuyGallery'),
 );
 
 export const galleryScreenList: {
@@ -479,33 +356,45 @@ export const galleryScreenList: {
 }[] = [
   { name: EGalleryRoutes.Components, component: ComponentsScreen },
   {
+    name: EGalleryRoutes.ComponentSesHardenRuntimeCheck,
+    component: SesHardenRuntimeCheckGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentPrivacyTokenDetails,
+    component: PrivacyTokenDetailsGallery,
+  },
+  {
     name: EGalleryRoutes.ComponentTypography,
     component: TypographyGallery,
   },
   {
-    name: EGalleryRoutes.ComponentLottieView,
-    component: LottieViewGallery,
+    name: EGalleryRoutes.ComponentNativeOverlay,
+    component: NativeOverlayGallery,
   },
   {
     name: EGalleryRoutes.ComponentPortal,
     component: PortalGallery,
   },
   {
+    name: EGalleryRoutes.ComponentPro2PrimeGift,
+    component: Pro2PrimeGiftGallery,
+  },
+  {
     name: EGalleryRoutes.ComponentToken,
     component: TokenGallery,
   },
-  { name: EGalleryRoutes.ComponentIcon, component: IconGallery },
-  { name: EGalleryRoutes.ComponentToast, component: ToastGallery },
   { name: EGalleryRoutes.ComponentShortcut, component: ShortcutGallery },
-  { name: EGalleryRoutes.ComponentSelect, component: SelectGallery },
-  { name: EGalleryRoutes.ComponentTooltip, component: TooltipGallery },
-  { name: EGalleryRoutes.ComponentBadge, component: BadgeGallery },
-  { name: EGalleryRoutes.ComponentInput, component: InputGallery },
-  { name: EGalleryRoutes.ComponentDialog, component: DialogGallery },
-  { name: EGalleryRoutes.ComponentEmpty, component: EmptyGallery },
+  {
+    name: EGalleryRoutes.ComponentTutorialsList,
+    component: TutorialsListGallery,
+  },
+  { name: EGalleryRoutes.ComponentOrderedList, component: OrderedListGallery },
+  { name: EGalleryRoutes.ComponentIpRequest, component: IpRequestGallery },
+  {
+    name: EGalleryRoutes.ComponentNetworkDoctor,
+    component: NetworkDoctorGallery,
+  },
   { name: EGalleryRoutes.ComponentSend, component: SendGallery },
-  { name: EGalleryRoutes.ComponentRadio, component: RadioGallery },
-  { name: EGalleryRoutes.ComponentListView, component: ListViewGallery },
   {
     name: EGalleryRoutes.ComponentAccountAvatar,
     component: AccountAvatarGallery,
@@ -514,62 +403,27 @@ export const galleryScreenList: {
     name: EGalleryRoutes.ComponentWalletAvatar,
     component: WalletAvatarGallery,
   },
-  { name: EGalleryRoutes.ComponentSectionList, component: SectionListGallery },
-  { name: EGalleryRoutes.ComponentSwiper, component: SwiperGallery },
   {
     name: EGalleryRoutes.ComponentAmountInput,
     component: AmountInputGallery,
   },
   {
-    name: EGalleryRoutes.ComponentSortableListView,
-    component: SortableListViewGallery,
-  },
-  {
-    name: EGalleryRoutes.ComponentSwipeableCell,
-    component: SwipeableCellGallery,
-  },
-  {
-    name: EGalleryRoutes.ComponentSpotlightTour,
+    name: EGalleryRoutes.ComponentSpotlight,
     component: SpotlightGallery,
   },
-  {
-    name: EGalleryRoutes.ComponentSortableSectionList,
-    component: SortableSectionListGallery,
-  },
   { name: EGalleryRoutes.ComponentListItem, component: ListItemGallery },
-  { name: EGalleryRoutes.ComponentSkeleton, component: SkeletonGallery },
-  { name: EGalleryRoutes.ComponentCheckbox, component: CheckboxGallery },
-  { name: EGalleryRoutes.ComponentActionList, component: ActionListGallery },
-  { name: EGalleryRoutes.ComponentPopover, component: PopoverGallery },
-  { name: EGalleryRoutes.ComponentProgress, component: ProgressGallery },
   {
     name: EGalleryRoutes.ComponentPasswordDemo,
     component: PasswordDemoGallery,
   },
   {
-    name: EGalleryRoutes.ComponentIconButton,
-    component: IconButtonGallery,
+    name: EGalleryRoutes.ComponentSetupStepItem,
+    component: SetupStepItemGallery,
   },
   {
-    name: EGalleryRoutes.ComponentNumberSizeableTextGallery,
-    component: NumberSizeableTextGallery,
+    name: EGalleryRoutes.ComponentDiscoveryBrowser,
+    component: DiscoveryBrowserGallery,
   },
-  { name: EGalleryRoutes.ComponentSwitch, component: SwitchGallery },
-  { name: EGalleryRoutes.ComponentButton, component: ButtonGallery },
-  { name: EGalleryRoutes.ComponentTextArea, component: TextAreaGallery },
-  { name: EGalleryRoutes.ComponentSlider, component: SliderGallery },
-  {
-    name: EGalleryRoutes.ComponentNavigation,
-    component: DemoRootApp,
-    // options: { headerShown: false },
-  },
-  {
-    name: EGalleryRoutes.ComponentSegmentControl,
-    component: SegmentControlGallery,
-  },
-  { name: EGalleryRoutes.ComponentAlert, component: AlertGallery },
-  { name: EGalleryRoutes.ComponentDivider, component: DividerGallery },
-  { name: EGalleryRoutes.ComponentScrollView, component: ScrollViewGallery },
   {
     name: EGalleryRoutes.ComponentJotaiContext,
     component: JotaiContextGallery,
@@ -578,31 +432,23 @@ export const galleryScreenList: {
   { name: EGalleryRoutes.ComponentLocalDB, component: LocalDBGallery },
   { name: EGalleryRoutes.ComponentErrorToast, component: ErrorToastGallery },
   {
-    name: EGalleryRoutes.ComponentFirmwareUpdate,
-    component: FirmwareUpdateGallery,
+    name: EGalleryRoutes.ComponentFirmwareArtifact,
+    component: FirmwareArtifactGallery,
   },
   {
     name: EGalleryRoutes.ComponentQRWallet,
     component: QRWalletGallery,
   },
   {
-    name: EGalleryRoutes.ComponentForm,
-    component: FormGallery,
+    name: EGalleryRoutes.ComponentNewTabs,
+    component: NewTabsGallery,
   },
   {
-    name: EGalleryRoutes.ComponentTabview,
-    component: TabViewGallery,
-  },
-  {
-    name: EGalleryRoutes.componentQRCode,
-    component: QRCodeGallery,
-  },
-  {
-    name: EGalleryRoutes.componentSecureQRToast,
+    name: EGalleryRoutes.ComponentSecureQRToast,
     component: SecureQRToastGallery,
   },
   {
-    name: EGalleryRoutes.componentScanQrCode,
+    name: EGalleryRoutes.ComponentScanQrCode,
     component: ScanQrCodeGallery,
   },
   {
@@ -610,16 +456,20 @@ export const galleryScreenList: {
     component: WebviewGallery,
   },
   {
+    name: EGalleryRoutes.ComponentWebViewOverlay,
+    component: WebViewOverlayGallery,
+  },
+  {
     name: EGalleryRoutes.ComponentRefreshControl,
     component: RefreshControlGallery,
   },
   {
-    name: EGalleryRoutes.ComponentBlurView,
-    component: BlurViewGallery,
+    name: EGalleryRoutes.ComponentRookieGuide,
+    component: RookieGuideGallery,
   },
   {
-    name: EGalleryRoutes.ComponentLinearGradientGallery,
-    component: LinearGradientGallery,
+    name: EGalleryRoutes.ComponentLightweightChartStyle,
+    component: LightweightChartStyleGallery,
   },
   {
     name: EGalleryRoutes.ComponentAccountModel,
@@ -630,8 +480,24 @@ export const galleryScreenList: {
     component: HardwareGallery,
   },
   {
-    name: EGalleryRoutes.ComponentImage,
-    component: ImageGallery,
+    name: EGalleryRoutes.ComponentDeviceStageDriver,
+    component: DeviceStageDriverGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentFirmwareUpdateInstall,
+    component: FirmwareUpdateInstallGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentLedgerAppOps,
+    component: LedgerAppOpsGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentTrezorMultiTransport,
+    component: TrezorMultiTransportGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentThirdPartyHardwareActions,
+    component: ThirdPartyHardwareActionsGallery,
   },
   {
     name: EGalleryRoutes.ComponentAddressInput,
@@ -644,10 +510,6 @@ export const galleryScreenList: {
   {
     name: EGalleryRoutes.ComponentChainSelector,
     component: ChainSelectorGallery,
-  },
-  {
-    name: EGalleryRoutes.ComponentMarkdown,
-    component: MarkdownGallery,
   },
   {
     name: EGalleryRoutes.ComponentNotification,
@@ -678,11 +540,95 @@ export const galleryScreenList: {
     component: PasswordKeyboardGallery,
   },
   {
+    name: EGalleryRoutes.ComponentPerp,
+    component: PerpGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentUnifoldDeposit,
+    component: UnifoldDepositGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentCloudBackup,
+    component: CloudBackupGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentCloudSync,
+    component: CloudSyncGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentOrderBook,
+    component: OrderBookGallery,
+  },
+  {
     name: EGalleryRoutes.ComponentTradingViewGallery,
     component: TradingViewGallery,
   },
   {
+    name: EGalleryRoutes.ComponentTradingViewV2Gallery,
+    component: TradingViewV2Gallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentTradingViewPerpsV2Gallery,
+    component: TradingViewPerpsV2Gallery,
+  },
+  {
     name: EGalleryRoutes.LetterAvatarGallery,
     component: LetterAvatarGallery,
+  },
+  {
+    name: EGalleryRoutes.SignatureConfirmationGallery,
+    component: SignatureConfirmationGallery,
+  },
+  {
+    name: EGalleryRoutes.HyperlinkTextGallery,
+    component: HyperlinkTextGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentRichSizeableText,
+    component: RichSizeableTextGallery,
+  },
+  {
+    name: EGalleryRoutes.CountDownCalendarAlert,
+    component: CountDownCalendarAlertGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentThemeColors,
+    component: ThemeColorsGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentRestart,
+    component: RestartGallery,
+  },
+  {
+    name: EGalleryRoutes.FontGallery,
+    component: FontGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentCryptoGallery,
+    component: CryptoGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentZcashWasm,
+    component: ZcashWasmGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentPlayground,
+    component: PlaygroundGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentAuth,
+    component: AuthGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentOneKeyID,
+    component: OneKeyIDGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentStorage,
+    component: StorageGallery,
+  },
+  {
+    name: EGalleryRoutes.ComponentHeadlessBuy,
+    component: HeadlessBuyGallery,
   },
 ];

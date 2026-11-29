@@ -13,17 +13,19 @@ import {
   Toast,
   XStack,
   YStack,
+  usePageWidth,
 } from '@onekeyhq/components';
-import { airGapUrUtils } from '@onekeyhq/qr-wallet-sdk';
+import { ANIMATE_ONLY_OPACITY } from '@onekeyhq/components/src/utils/animationConstants';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 interface ISecureQRToastBaseProps {
   title?: string;
   message?: string;
   value?: string;
   valueUr?: IQRCodeProps['valueUr'];
-  showQRCode?: boolean;
   drawType?: IQRCodeProps['drawType'];
+  showQRCode?: boolean;
   onConfirm?: () => void;
   onConfirmText?: string;
   onCancel?: () => void;
@@ -35,12 +37,12 @@ const SecureQRToastBase = ({
   message,
   value,
   valueUr,
+  drawType,
   showQRCode,
   onConfirm,
   onConfirmText,
   onCancel,
   showConfirmButton = true,
-  drawType = 'line',
 }: ISecureQRToastBaseProps) => {
   const intl = useIntl();
   const [show, setShow] = useState(showQRCode);
@@ -53,13 +55,21 @@ const SecureQRToastBase = ({
   const handleConfirm = useCallback(async () => {
     onConfirm?.();
   }, [onConfirm]);
+
+  const pageWidth = usePageWidth();
   return (
     <YStack
       p="$5"
       tabIndex={-1}
-      $gtMd={{
-        maxWidth: '$96',
-      }}
+      // Web platform needs specified width, but native can inherit parent width
+      w={platformEnv.isNative ? '100%' : pageWidth - 40}
+      $gtMd={
+        platformEnv.isNative
+          ? undefined
+          : {
+              maxWidth: '$96',
+            }
+      }
     >
       <XStack ai="center" pb="$3">
         <SizableText size="$headingLg" flex={1}>
@@ -67,7 +77,12 @@ const SecureQRToastBase = ({
             intl.formatMessage({ id: ETranslations.global_confirm_on_device })}
         </SizableText>
         <IconButton
-          title={show ? 'Collapse' : 'Expand'}
+          testID="air-gap-toggle-qr-btn"
+          title={
+            show
+              ? intl.formatMessage({ id: ETranslations.global_collapse })
+              : intl.formatMessage({ id: ETranslations.global_expand })
+          }
           variant="tertiary"
           size="small"
           onPressIn={toggleShowState}
@@ -79,7 +94,8 @@ const SecureQRToastBase = ({
           <Stack>
             <Stack
               ai="center"
-              animation="slow"
+              transition="slow"
+              animateOnly={ANIMATE_ONLY_OPACITY}
               exitStyle={{
                 opacity: 0,
               }}
@@ -89,10 +105,10 @@ const SecureQRToastBase = ({
               pb="$5"
             >
               <QRCode
-                drawType={drawType}
                 value={value}
                 valueUr={valueUr}
-                size={200}
+                drawType={drawType}
+                size={256}
               />
             </Stack>
           </Stack>
@@ -112,20 +128,10 @@ const SecureQRToastBase = ({
               1
             </SizableText>
           </Stack>
-          <SizableText
-            flex={1}
-            size="$bodyMd"
-            onPress={() => {
-              console.log('SecureQRToastContent', value, valueUr);
-              if (valueUr) {
-                const qrcodeDetails = airGapUrUtils.urToQrcode(valueUr);
-                console.log(qrcodeDetails);
-              }
-            }}
-          >
+          <SizableText flex={1} size="$bodyMd">
             {message ||
               intl.formatMessage({
-                id: ETranslations.san_qr_code_to_verify_details,
+                id: ETranslations.scan_qr_code_to_verify_details,
               })}
           </SizableText>
         </XStack>
@@ -142,17 +148,7 @@ const SecureQRToastBase = ({
               2
             </SizableText>
           </Stack>
-          <SizableText
-            flex={1}
-            size="$bodyMd"
-            onPress={() => {
-              console.log('SecureQRToastContent', value, valueUr);
-              if (valueUr) {
-                const qrcodeDetails = airGapUrUtils.urToQrcode(valueUr);
-                console.log(qrcodeDetails);
-              }
-            }}
-          >
+          <SizableText flex={1} size="$bodyMd">
             {intl.formatMessage({
               id: ETranslations.secure_qr_toast_scan_qr_code_on_device_text,
             })}
@@ -160,11 +156,21 @@ const SecureQRToastBase = ({
         </XStack>
       </Stack>
       <XStack gap="$2.5">
-        <Button variant="secondary" onPressIn={handleCancel} flex={1}>
+        <Button
+          testID="air-gap-cancel-btn"
+          variant="secondary"
+          onPressIn={handleCancel}
+          flex={1}
+        >
           {intl.formatMessage({ id: ETranslations.global_cancel })}
         </Button>
         {showConfirmButton ? (
-          <Button variant="primary" onPressIn={handleConfirm} flex={1}>
+          <Button
+            testID="air-gap-confirm-btn"
+            variant="primary"
+            onPressIn={handleConfirm}
+            flex={1}
+          >
             {onConfirmText ||
               intl.formatMessage({
                 id: ETranslations.global_next,
@@ -182,10 +188,10 @@ export const SecureQRToast = {
     message,
     value,
     valueUr,
+    drawType,
     showQRCode = true,
     onConfirm,
     onCancel,
-    drawType,
     onConfirmText,
     showConfirmButton,
     ...props

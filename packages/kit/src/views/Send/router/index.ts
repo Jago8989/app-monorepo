@@ -1,41 +1,30 @@
 import type { IModalFlowNavigatorConfig } from '@onekeyhq/components';
-import {
-  SendConfirmWithProvider,
-  SendDataInputWithProvider,
-  SendReplaceTx,
-} from '@onekeyhq/kit/src/views/Send';
 import type { IModalSendParamList } from '@onekeyhq/shared/src/routes';
 import { EModalSendRoutes } from '@onekeyhq/shared/src/routes';
 
 import { LazyLoadPage } from '../../../components/LazyLoadPage';
-import { SendConfirmFromDApp } from '../pages/SendConfirmFromDApp/SendConfirmFromDApp';
 
-const LnurlPayRequestModal = LazyLoadPage(
-  () =>
-    import(
-      '@onekeyhq/kit/src/views/LightningNetwork/pages/Send/LnurlPayRequestModal'
-    ),
+// TODO(6.7.0): Remove this legacy SendModal confirmation page registration.
+// Active confirmation flows use SignatureConfirmModal -> TxConfirm.
+const SendConfirmWithProvider = LazyLoadPage(() =>
+  import('@onekeyhq/kit/src/views/Send').then((m) => ({
+    default: m.SendConfirmWithProvider,
+  })),
 );
 
-const LnurlWithdrawModal = LazyLoadPage(
+const SendDataInput = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/LightningNetwork/pages/Send/LnurlWithdrawModal'
-    ),
+    import('@onekeyhq/kit/src/views/Send/pages/SendDataInput/SendDataInputContainer'),
 );
 
-const LnurlAuthModal = LazyLoadPage(
+const SendAmountInput = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/LightningNetwork/pages/Send/LnurlAuthModal'
-    ),
+    import('@onekeyhq/kit/src/views/Send/pages/SendAmountInput/SendAmountInputContainer'),
 );
 
-const WeblnSendPaymentModal = LazyLoadPage(
+const SendReplaceTx = LazyLoadPage(
   () =>
-    import(
-      '@onekeyhq/kit/src/views/LightningNetwork/pages/Webln/WeblnSendPaymentModal'
-    ),
+    import('@onekeyhq/kit/src/views/Send/pages/SendReplaceTx/SendReplaceTxContainer'),
 );
 
 const TokenSelector = LazyLoadPage(
@@ -47,15 +36,37 @@ const DeriveTypesAddress = LazyLoadPage(
     import('@onekeyhq/kit/src/views/WalletAddress/pages/DeriveTypesAddress'),
 );
 
+const SendConfirmFromDApp = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Send/pages/SendConfirmFromDApp/SendConfirmFromDApp'),
+);
+
+const SendConfirmFromSwap = LazyLoadPage(
+  () =>
+    import('@onekeyhq/kit/src/views/Send/pages/SendConfirmFromSwap/SendConfirmFromSwap'),
+);
+
+const CoinControlPage = LazyLoadPage(
+  () => import('@onekeyhq/kit/src/views/Send/pages/CoinControl'),
+);
+
 export const ModalSendStack: IModalFlowNavigatorConfig<
   EModalSendRoutes,
   IModalSendParamList
 >[] = [
   {
     name: EModalSendRoutes.SendDataInput,
-    component: SendDataInputWithProvider,
+    component: SendDataInput,
   },
   {
+    name: EModalSendRoutes.SendAmountInput,
+    component: SendAmountInput,
+    modalContentMaxHeight: 544,
+    modalContentMaxWidth: 544,
+  },
+  {
+    // TODO(6.7.0): Remove this unused legacy route. Debug confirmation issues
+    // in SignatureConfirmModal -> TxConfirm instead of this SendModal page.
     name: EModalSendRoutes.SendConfirm,
     component: SendConfirmWithProvider,
   },
@@ -64,25 +75,14 @@ export const ModalSendStack: IModalFlowNavigatorConfig<
     component: SendConfirmFromDApp,
   },
   {
+    name: EModalSendRoutes.SendConfirmFromSwap,
+    component: SendConfirmFromSwap,
+  },
+  {
     name: EModalSendRoutes.SendReplaceTx,
     component: SendReplaceTx,
   },
-  {
-    name: EModalSendRoutes.LnurlPayRequest,
-    component: LnurlPayRequestModal,
-  },
-  {
-    name: EModalSendRoutes.LnurlWithdraw,
-    component: LnurlWithdrawModal,
-  },
-  {
-    name: EModalSendRoutes.LnurlAuth,
-    component: LnurlAuthModal,
-  },
-  {
-    name: EModalSendRoutes.WeblnSendPayment,
-    component: WeblnSendPaymentModal,
-  },
+  // TODO: The following two pages seem to not be referenced anywhere, consider removing them
   {
     name: EModalSendRoutes.SendSelectToken,
     component: TokenSelector,
@@ -90,5 +90,9 @@ export const ModalSendStack: IModalFlowNavigatorConfig<
   {
     name: EModalSendRoutes.SendSelectDeriveAddress,
     component: DeriveTypesAddress,
+  },
+  {
+    name: EModalSendRoutes.CoinControl,
+    component: CoinControlPage,
   },
 ];

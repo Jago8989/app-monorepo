@@ -1,18 +1,102 @@
-import { ResourceType } from '@onekeyfe/hd-transport';
-import axios from 'axios';
-import { SaveFormat, manipulateAsync } from 'expo-image-manipulator';
-import { Image } from 'react-native';
-
 import { SEARCH_KEY_MIN_LENGTH } from '../consts/walletConsts';
+import { CoreSDKLoader } from '../hardware/instance';
 
 import bufferUtils from './bufferUtils';
+import deviceUtils from './deviceUtils';
+import { isProtocolV2ProductType } from './hardwareDeviceTypes';
 
 import type { IAccountNFT, INFTMetaData } from '../../types/nft';
 import type {
   DeviceUploadResourceParams,
   IDeviceType,
 } from '@onekeyfe/hd-core';
-import type { Action } from 'expo-image-manipulator';
+
+export function isCollectNFTDeviceCompatible(deviceType?: IDeviceType) {
+  return Boolean(deviceType && deviceUtils.isTouchDevice(deviceType));
+}
+
+export function isCollectibleNftImageMimeType(mimeType?: string) {
+  const normalizedMimeType = mimeType?.split(';')[0].trim().toLowerCase();
+  return ['image/jpeg', 'image/jpg', 'image/png', 'image/bmp'].includes(
+    normalizedMimeType ?? '',
+  );
+}
+
+export function isCollectibleNftMediaSupportedOnDevice(
+  deviceType: IDeviceType | undefined,
+  mimeType?: string,
+) {
+  if (!deviceType) return false;
+  return (
+    !isProtocolV2ProductType(deviceType) ||
+    isCollectibleNftImageMimeType(mimeType)
+  );
+}
+
+export type INFTMediaKind = 'image' | 'video';
+
+const VIDEO_MEDIA_EXTENSIONS = new Set([
+  'mp4',
+  'm4v',
+  'webm',
+  'mov',
+  'ogv',
+  'mkv',
+]);
+
+function getMediaUriExtension(uri: string) {
+  const path = uri.split(/[?#]/)[0];
+  const lastSegment = path.slice(path.lastIndexOf('/') + 1);
+  const dotIndex = lastSegment.lastIndexOf('.');
+  return dotIndex >= 0 ? lastSegment.slice(dotIndex + 1).toLowerCase() : '';
+}
+
+export function isLikelyVideoNFTMediaUri(uri: string) {
+  const trimmed = uri.trim();
+  if (/^data:video\//i.test(trimmed)) {
+    return true;
+  }
+  return VIDEO_MEDIA_EXTENSIONS.has(getMediaUriExtension(trimmed));
+}
+
+/**
+ * NFT metadata only carries a media uri, never a content type. Most NFT media
+ * are images, so probe the image renderer first unless the uri is explicitly
+ * a video; each renderer's onError advances to the next candidate.
+ */
+export function getNFTMediaProbeOrder(uri?: string): INFTMediaKind[] {
+  if (!uri?.trim()) {
+    return [];
+  }
+  return isLikelyVideoNFTMediaUri(uri)
+    ? ['video', 'image']
+    : ['image', 'video'];
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let result = '';
+  let byteLength = 0;
+  for (const character of value) {
+    const characterBytes = Buffer.byteLength(character, 'utf8');
+    if (byteLength + characterBytes > maxBytes) break;
+    result += character;
+    byteLength += characterBytes;
+  }
+  return result;
+}
+
+export function generatePro2NftMetadata({
+  title,
+  subtitle,
+}: {
+  title: string;
+  subtitle: string;
+}) {
+  return {
+    title: truncateUtf8(title, 63),
+    subtitle: truncateUtf8(subtitle, 95),
+  };
+}
 
 export function getFilteredNftsBySearchKey({
   nfts,
@@ -38,185 +122,18 @@ export function getFilteredNftsBySearchKey({
   return filteredNfts;
 }
 
-const getImageSize: (
-  imageUrl: string,
-) => Promise<{ width: number; height: number }> = (imageUrl) =>
-  new Promise((resolve, reject) => {
-    Image.getSize(
-      imageUrl,
-      (width: number, height: number) => {
-        resolve({ width, height });
-      },
-      (error: any) => reject(error),
-    );
-  });
-
-/**
- *	use axios to convert image url to base64
- * @param image
- */
-export const imageToBase64 = async (image: string) => {
-  try {
-    const response = await axios.get<{
-      data: string;
-    }>(image, {
-      responseType: 'arraybuffer',
-      headers: {
-        accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;',
-      },
-    });
-    const buffer = Buffer.from(response.data.data, 'binary').toString('base64');
-    // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-    return `data:${response.headers['content-type']};base64,${buffer}`;
-  } catch {
-    // TODO fallback to download image by backend service
-    return '';
-  }
-};
-
-function getOriginX(
-  originW: number,
-  originH: number,
-  scaleW: number,
-  scaleH: number,
-) {
-  const width = Math.ceil((scaleH / originH) * originW);
-  console.log(`image true width: `, width);
-  console.log(`image should width: `, scaleW);
-  console.log(`image true height: `, scaleH);
-  if (width <= scaleW) {
-    return null;
-  }
-  const originX = Math.ceil(Math.ceil(width / 2) - Math.ceil(scaleW / 2));
-  console.log(`originX: `, originX);
-  console.log(
-    `crop size: height: ${scaleH}, width: ${scaleW}, originX: ${originX}, originY: 0`,
-  );
-  return originX;
-}
-
-function getOriginY(
-  originW: number,
-  originH: number,
-  scaleW: number,
-  scaleH: number,
-) {
-  const height = Math.ceil((scaleW / originW) * originH);
-  console.log(`image true height: `, height);
-  console.log(`image should height: `, scaleH);
-  console.log(`image true width: `, scaleW);
-  if (height <= scaleH) {
-    return null;
-  }
-  const originY = Math.ceil(Math.ceil(height / 2) - Math.ceil(scaleH / 2));
-  console.log(`originY: `, originY);
-  console.log(
-    `crop size: height: ${scaleH}, width: ${scaleW}, , originX: 0, originY: ${originY}`,
-  );
-  return originY;
-}
-
-export const compressNFT = async (
-  uri: string,
-  width: number,
-  height: number,
-  originW: number,
-  originH: number,
-  isThumbnail: boolean,
-) => {
-  if (!uri) return;
-  console.log(
-    `width: ${width}, height: ${height}, originW: ${originW}, originH: ${originH}`,
-  );
-  const aspectRatioLonger = originW > originH;
-  const aspectRatioEqueal = originW === originH;
-
-  const actions: Action[] = [];
-  if (!isThumbnail) {
-    actions.push({
-      resize: { width },
-    });
-  } else {
-    actions.push({
-      resize: {
-        width: aspectRatioLonger ? undefined : width,
-        height: aspectRatioLonger ? height : undefined,
-      },
-    });
-  }
-
-  if (isThumbnail && !aspectRatioEqueal) {
-    if (aspectRatioLonger) {
-      const originX = getOriginX(originW, originH, width, height);
-      if (originX !== null) {
-        actions.push({
-          crop: {
-            height,
-            width,
-            originX,
-            originY: 0,
-          },
-        });
-      }
-    } else {
-      const originY = getOriginY(originW, originH, width, height);
-      if (originY !== null) {
-        actions.push({
-          crop: {
-            height,
-            width,
-            originX: 0,
-            originY,
-          },
-        });
-      }
-    }
-  }
-
-  const imageResult = await manipulateAsync(uri, actions, {
-    compress: 0.9,
-    format: SaveFormat.JPEG,
-    base64: true,
-  });
-
-  console.log('imageResult ====> : ', imageResult);
-
-  const buffer = Buffer.from(imageResult.base64 ?? '', 'base64');
-  const arrayBuffer = new Uint8Array(buffer);
-  return {
-    ...imageResult,
-    arrayBuffer,
-  };
-};
-
 export async function generateUploadNFTParams({
-  imageUri,
+  screenHex,
+  thumbnailHex,
+  blurScreenHex,
   metadata,
-  deviceType,
 }: {
-  imageUri: string;
+  screenHex: string;
+  thumbnailHex: string;
+  blurScreenHex: string;
   metadata: INFTMetaData;
-  deviceType: IDeviceType;
 }) {
-  const { width, height } = await getImageSize(imageUri);
-  console.log('image size: ', { width, height });
-  const base64 = await imageToBase64(imageUri);
-  console.log(base64);
-  const data = await compressNFT(base64, 480, 800, width, height, false);
-
-  const zoomWidth = deviceType === 'touch' ? 238 : 226;
-  const zoomHeight = deviceType === 'touch' ? 238 : 226;
-  const zoomData = await compressNFT(
-    base64,
-    zoomWidth,
-    zoomHeight,
-    width,
-    height,
-    true,
-  );
-
-  if (!data?.arrayBuffer && !zoomData?.arrayBuffer) return;
-
+  const { ResourceType } = await CoreSDKLoader();
   const metaData = { ...metadata } as INFTMetaData;
   let metadataBuf = Buffer.from(JSON.stringify(metaData));
   if (metadataBuf.length > 1024 * 2) {
@@ -232,10 +149,9 @@ export async function generateUploadNFTParams({
   const params: DeviceUploadResourceParams = {
     resType: ResourceType.Nft,
     suffix: 'jpg',
-    dataHex: bufferUtils.bytesToHex(data?.arrayBuffer as Uint8Array),
-    thumbnailDataHex: bufferUtils.bytesToHex(
-      zoomData?.arrayBuffer as Uint8Array,
-    ),
+    dataHex: screenHex,
+    thumbnailDataHex: thumbnailHex,
+    blurDataHex: blurScreenHex,
     nftMetaData,
   };
 

@@ -1,21 +1,34 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo } from 'react';
+import type { ReactNode } from 'react';
 
-import { useMedia } from 'tamagui';
+import { overlayStore } from '@onekeyfe/react-native-native-overlay';
+import { Platform } from 'react-native';
 
+import { useMedia, useTheme } from '@onekeyhq/components/src/hooks/useStyle';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
-import { useThemeValue } from '../../../hooks';
 import {
   clearStackNavigatorOptions,
   makeFullScreenOptions,
   makeModalScreenOptions,
+  makeOnboardingScreenOptions,
+  makeWebviewScreenOptions,
 } from '../GlobalScreenOptions';
 import { createStackNavigator } from '../StackNavigator';
 
 import type { ICommonNavigatorConfig, IScreenOptionsInfo } from './types';
+import type { NavigationState } from '@react-navigation/native';
 import type { ParamListBase } from '@react-navigation/routers';
 
-type IRootStackType = 'normal' | 'modal' | 'fullScreen' | 'iOSFullScreen';
+type IRootStackType =
+  | 'normal'
+  | 'modal'
+  | 'fullScreen'
+  | 'iOSFullScreen'
+  | 'iOSFullScreenModal'
+  | 'fullScreenPush'
+  | 'onboarding'
+  | 'webView';
 
 export interface IRootStackNavigatorConfig<
   RouteName extends string,
@@ -36,6 +49,38 @@ interface IRootStackNavigatorProps<
 
 const RootStack = createStackNavigator<ParamListBase>();
 
+function FocusedOverlayHost({ hostKey }: { hostKey: string | null }) {
+  useLayoutEffect(() => {
+    overlayStore.setFocusedPageHost(hostKey);
+  }, [hostKey]);
+  useLayoutEffect(() => () => overlayStore.setFocusedPageHost(undefined), []);
+  return null;
+}
+
+const rootOverlayLayout = Platform.select({
+  web: ({
+    state,
+    children,
+  }: {
+    state: NavigationState;
+    children: ReactNode;
+  }) => (
+    <>
+      <FocusedOverlayHost hostKey={state.routes[state.index]?.key ?? null} />
+      {children}
+    </>
+  ),
+});
+
+/**
+ * Renders a stack navigator with configurable routes, screen options, and initial route selection.
+ *
+ * Filters out disabled routes, applies route-specific and type-based screen options, and wraps the navigator in a context provider with a fixed page type.
+ *
+ * @param config - Array of route configurations for the stack navigator
+ * @param screenOptions - Optional default screen options to apply to all screens
+ * @returns A memoized React element containing the configured stack navigator
+ */
 export function RootStackNavigator<
   RouteName extends string,
   P extends ParamListBase,
@@ -45,7 +90,8 @@ export function RootStackNavigator<
     [config],
   );
 
-  const bgColor = useThemeValue('bg');
+  const theme = useTheme();
+  const bgColor = theme.bg.val;
   const isVerticalLayout = useMedia().md;
   const presetScreenOptions = clearStackNavigatorOptions({
     bgColor,
@@ -65,6 +111,13 @@ export function RootStackNavigator<
           return platformEnv.isNative
             ? makeFullScreenOptions()
             : makeModalScreenOptions({ isVerticalLayout, optionsInfo });
+        case 'iOSFullScreenModal':
+          return makeFullScreenOptions(true);
+        case 'fullScreenPush':
+        case 'onboarding':
+          return makeOnboardingScreenOptions({ isVerticalLayout, optionsInfo });
+        case 'webView':
+          return makeWebviewScreenOptions({ isVerticalLayout, optionsInfo });
         default:
           return {};
       }
@@ -76,32 +129,46 @@ export function RootStackNavigator<
     () =>
       config
         .filter(({ disable }) => !disable)
-        .map(({ name, component, type, options }) => (
-          <RootStack.Screen
-            key={name}
-            name={name}
-            component={component}
-            options={(optionsInfo) => ({
-              ...options,
-              ...getOptionsWithType(type, optionsInfo),
-            })}
-          />
-        )),
+        .map(({ name, component, type, options }) => {
+          // eslint-disable-next-line react-perf/jsx-no-new-function-as-prop
+          const routeScreenOptions = (
+            optionsInfo: IScreenOptionsInfo<any>,
+          ) => ({
+            ...(typeof options === 'function'
+              ? options(optionsInfo as any)
+              : options),
+            ...getOptionsWithType(type, optionsInfo),
+          });
+          return (
+            <RootStack.Screen
+              key={name}
+              name={name}
+              component={component}
+              options={routeScreenOptions}
+            />
+          );
+        }),
     [config, getOptionsWithType],
+  );
+
+  const mergedScreenOptions = useMemo(
+    () => ({
+      ...presetScreenOptions,
+      ...screenOptions,
+    }),
+    [presetScreenOptions, screenOptions],
   );
 
   return useMemo(
     () => (
       <RootStack.Navigator
         initialRouteName={initialRouteName}
-        screenOptions={{
-          ...presetScreenOptions,
-          ...screenOptions,
-        }}
+        screenOptions={mergedScreenOptions}
+        layout={rootOverlayLayout}
       >
         {renderedScreens}
       </RootStack.Navigator>
     ),
-    [initialRouteName, presetScreenOptions, renderedScreens, screenOptions],
+    [initialRouteName, mergedScreenOptions, renderedScreens],
   );
 }

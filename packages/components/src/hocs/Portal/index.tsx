@@ -5,8 +5,9 @@ import { memo, useEffect, useMemo, useState } from 'react';
 
 import ChildrenWrapper from 'react-native-root-siblings/lib/ChildrenWrapper';
 import wrapRootComponent from 'react-native-root-siblings/lib/wrapRootComponent';
-import { withStaticProperties } from 'tamagui';
 
+import { withStaticProperties } from '@onekeyhq/components/src/shared/tamagui';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
@@ -28,21 +29,17 @@ function isPortalExisted(name: string): boolean {
 }
 
 export enum EPortalContainerConstantName {
-  WEB_TAB_BAR = 'ONEKEY_WEB_TAB_BAR',
-  SIDEBAR_BANNER = 'SIDEBAR_BANNER',
   APP_STATE_LOCK_CONTAINER_OVERLAY = 'APP_STATE_LOCK_CONTAINER_OVERLAY',
-  SPOTLIGHT_OVERLAY_PORTAL = 'ONEKEY-Root-SPOTLIGHT_OVERLAY_PORTAL',
+  PASSWORD_VERIFY_CONTAINER_PORTAL = 'PASSWORD_VERIFY_CONTAINER_PORTAL',
   FULL_WINDOW_OVERLAY_PORTAL = 'ONEKEY-Root-FullWindowOverlay',
   TOASTER_OVERLAY_PORTAL = 'ONEKEY_TOASTER_OVERLAY_PORTAL',
-  ACCOUNT_SELECTOR = 'ONEKEY_ACCOUNT_SELECTOR',
-  WALLET_ACTIONS = 'ONEKEY_WALLET_ACTIONS',
+  HARDWARE_UI_STATE_DIALOG = 'HARDWARE_UI_STATE_DIALOG',
+  IN_PAGE_TAB_CONTAINER = 'IN_PAGE_TAB_CONTAINER',
+  SUGGESTION_LIST = 'SUGGESTION_LIST',
 }
 
 export interface IPortalManager {
-  update: (
-    updater: ReactNode,
-    updateCallback?: (() => void) | undefined,
-  ) => void;
+  update: (updater: ReactNode, updateCallback?: () => void) => void;
   destroy: (destroyCallback?: () => void) => void;
 }
 
@@ -87,12 +84,29 @@ function renderToPortal(
   };
 }
 
-function PortalRender(props: {
+// Legacy overlay container names remain for compatibility with callers that
+// specify a dialog level. Their React content mounts through the imperative
+// overlay registry; only ordinary Portal slots such as SUGGESTION_LIST remain.
+const OVERLAY_MOUNT_ROOTS: ReadonlySet<EPortalContainerConstantName> = new Set([
+  EPortalContainerConstantName.FULL_WINDOW_OVERLAY_PORTAL,
+  EPortalContainerConstantName.TOASTER_OVERLAY_PORTAL,
+  EPortalContainerConstantName.APP_STATE_LOCK_CONTAINER_OVERLAY,
+  EPortalContainerConstantName.PASSWORD_VERIFY_CONTAINER_PORTAL,
+  EPortalContainerConstantName.IN_PAGE_TAB_CONTAINER,
+]);
+
+function PortalBodyRender(props: {
   children: ReactNode;
   container?: EPortalContainerConstantName;
   destroyDelayMs?: number;
 }) {
   const { children, container, destroyDelayMs = 0 } = props;
+
+  if (container && OVERLAY_MOUNT_ROOTS.has(container)) {
+    throw new OneKeyLocalError(
+      `Portal.Body into ${container} is no longer supported: render an OverlayView from @onekeyfe/react-native-native-overlay (or a Dialog / Toast / Popover) inline instead.`,
+    );
+  }
 
   if (platformEnv.isDev) {
     if (children) {
@@ -181,7 +195,7 @@ function PortalRender(props: {
       // try again in 600ms
       setTimeout(() => {
         defaultLogger.app.component.renderPortalFailed(
-          'PortalRender',
+          'PortalBodyRender',
           container,
         );
         updateRetryTimes((i) => i + 1);
@@ -196,7 +210,7 @@ function PortalRender(props: {
   return null;
 }
 
-const MemoPortalRender = memo(PortalRender);
+const MemoPortalBody = memo(PortalBodyRender);
 
 function PortalContainer(props: {
   name: string;
@@ -243,7 +257,7 @@ function PortalContainer(props: {
 
 export const Portal = withStaticProperties(PortalContainer, {
   Container: PortalContainer,
-  Body: MemoPortalRender,
+  Body: MemoPortalBody,
   Render: renderToPortal,
   Constant: EPortalContainerConstantName,
 });

@@ -1,24 +1,29 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 import BigNumber from 'bignumber.js';
-import { isArray, isEmpty, isNil, trim } from 'lodash';
+import { isArray, isEmpty, isNil } from 'lodash';
 
+import { NETWORK_REQUEST_ERROR_CODE } from '@onekeyhq/core/src/chains/algo/constants';
 import type {
   IEncodedTxAlgo,
   IEncodedTxGroupAlgo,
 } from '@onekeyhq/core/src/chains/algo/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
 import {
-  decodeSensitiveText,
-  encodeSensitiveText,
+  decodeSensitiveTextAsync,
+  encodeSensitiveTextAsync,
 } from '@onekeyhq/core/src/secret';
-import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
 import {
   ManageTokenInsufficientBalanceError,
-  OneKeyError,
+  type OneKeyError,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
-import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import type {
   IAddressValidation,
@@ -28,6 +33,12 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import { ALGO_TX_MIN_FEE } from '@onekeyhq/shared/types/algo';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
+import type { IFeeInfoUnit } from '@onekeyhq/shared/types/fee';
 import type { IAccountToken } from '@onekeyhq/shared/types/token';
 import {
   EDecodedTxActionType,
@@ -50,13 +61,13 @@ import sdkAlgo from './sdkAlgo';
 import ClientAlgo from './sdkAlgo/ClientAlog';
 import { encodeTransaction } from './utils';
 
-import type {
-  ISdkAlgoAccountInformation,
-  ISdkAlgoEncodedTransaction,
-} from './sdkAlgo';
+import type { ISdkAlgoEncodedTransaction } from './sdkAlgo';
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
+// eslint-disable-next-line import-js/order
 import type {
+  IBroadcastTransactionByCustomRpcParams,
+  IBroadcastTransactionParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -68,6 +79,9 @@ import type {
   IUpdateUnsignedTxParams,
   IValidateGeneralInputParams,
 } from '../../types';
+
+// eslint-disable-next-line import-js/order
+import type { FailedAttemptError } from 'p-retry';
 
 export default class Vault extends VaultBase {
   override coreApi = coreChainApi.algo.hd;
@@ -130,12 +144,13 @@ export default class Vault extends VaultBase {
   override buildEncodedTx(
     params: IBuildEncodedTxParams,
   ): Promise<IEncodedTxAlgo | IEncodedTxGroupAlgo> {
-    const { transfersInfo } = params;
+    const { transfersInfo, specifiedFeeRate } = params;
 
     if (transfersInfo && !isEmpty(transfersInfo)) {
       if (transfersInfo.length === 1) {
         return this._buildEncodedTxFromTransfer({
           transferInfo: transfersInfo[0],
+          specifiedFeeRate,
         });
       }
       throw new OneKeyInternalError('Batch transfers not supported');
@@ -144,25 +159,50 @@ export default class Vault extends VaultBase {
     throw new OneKeyInternalError();
   }
 
-  async _buildEncodedTxFromTransfer(params: { transferInfo: ITransferInfo }) {
-    const { transferInfo } = params;
-    const tx = await this._buildAlgoTxFromTransferInfo(transferInfo);
+  async _buildEncodedTxFromTransfer(params: {
+    transferInfo: ITransferInfo;
+    specifiedFeeRate?: string;
+  }) {
+    const { transferInfo, specifiedFeeRate } = params;
+    const tx = await this._buildAlgoTxFromTransferInfo({
+      transferInfo,
+      specifiedFeeRate,
+    });
     return encodeTransaction(tx);
   }
 
-  async _buildAlgoTxFromTransferInfo(transferInfo: ITransferInfo) {
+  async _buildAlgoTxFromTransferInfo(params: {
+    transferInfo: ITransferInfo;
+    specifiedFeeRate?: string;
+  }) {
+    const { transferInfo, specifiedFeeRate } = params;
     if (!transferInfo.to) {
-      throw new Error('Invalid transferInfo.to params');
+      throw new OneKeyLocalError('Invalid transferInfo.to params');
     }
     const { from, to, amount, tokenInfo, note } = transferInfo;
 
     if (!tokenInfo) {
-      throw new Error(
+      throw new OneKeyLocalError(
         'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
       );
     }
 
     const suggestedParams = await this._getSuggestedParams();
+
+    if (!isNil(specifiedFeeRate)) {
+      const network = await this.getNetwork();
+      suggestedParams.fee = Number(
+        chainValueUtils.convertAmountToChainValue({
+          value: new BigNumber(
+            BigNumber.max(specifiedFeeRate, ALGO_TX_MIN_FEE).toFixed(),
+          ),
+          network,
+        }),
+      );
+
+      suggestedParams.flatFee = true;
+    }
+
     const txNote = note ? new Uint8Array(Buffer.from(note)) : undefined;
     if (tokenInfo.isNative) {
       return sdkAlgo.makePaymentTxnWithSuggestedParamsFromObject({
@@ -202,12 +242,10 @@ export default class Vault extends VaultBase {
     let groupId = '';
 
     const txGroup = isArray(encodedTx) ? encodedTx : [encodedTx];
-    let txFee = new BigNumber(0);
 
     for (let i = 0, len = txGroup.length; i < len; i += 1) {
       const { action, nativeTx } = await this._decodeAlgoTx(txGroup[i]);
       actions.push(action);
-      txFee = txFee.plus(nativeTx.fee ?? 0);
       sender = nativeTx.snd ? sdkAlgo.encodeAddress(nativeTx.snd) : '';
       if (nativeTx.grp) {
         groupId = Buffer.from(nativeTx.grp).toString('base64');
@@ -224,6 +262,13 @@ export default class Vault extends VaultBase {
         notes.push(noteString);
       }
     }
+
+    actions.sort((a, _b) => {
+      if (a.type === EDecodedTxActionType.ASSET_TRANSFER) {
+        return -1;
+      }
+      return 1;
+    });
 
     const tx = {
       txid: '',
@@ -245,11 +290,18 @@ export default class Vault extends VaultBase {
   }
 
   async _decodeAlgoTx(encodedTx: IEncodedTxAlgo) {
-    let action: IDecodedTxAction = { type: EDecodedTxActionType.UNKNOWN };
     const nativeTx = sdkAlgo.decodeObj(
       Buffer.from(encodedTx, 'base64'),
     ) as ISdkAlgoEncodedTransaction;
     const sender = sdkAlgo.encodeAddress(nativeTx.snd);
+
+    let action: IDecodedTxAction = {
+      type: EDecodedTxActionType.UNKNOWN,
+      unknownAction: {
+        from: sender,
+        to: '',
+      },
+    };
 
     if (nativeTx.type === sdkAlgo.TransactionType.pay) {
       const nativeToken = await this.backgroundApi.serviceToken.getNativeToken({
@@ -259,6 +311,7 @@ export default class Vault extends VaultBase {
 
       if (nativeToken) {
         const amount = nativeTx.amt?.toString() || '0';
+        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
         const to = sdkAlgo.encodeAddress(nativeTx.rcv!);
         const transfer: IDecodedTxTransferInfo = {
           from: sender,
@@ -282,9 +335,11 @@ export default class Vault extends VaultBase {
     }
 
     if (nativeTx.type === sdkAlgo.TransactionType.axfer) {
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       const to = sdkAlgo.encodeAddress(nativeTx.arcv!);
       const token = await this.backgroundApi.serviceToken.getToken({
         networkId: this.networkId,
+        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
         tokenIdOnNetwork: nativeTx.xaid!.toString(),
         accountId: this.accountId,
       });
@@ -345,9 +400,16 @@ export default class Vault extends VaultBase {
     };
   }
 
-  async _buildUnsignedTxFromEncodedTx(encodedTx: IEncodedTxAlgo) {
+  async _buildUnsignedTxFromEncodedTx({
+    encodedTx,
+    transfersInfo,
+  }: {
+    encodedTx: IEncodedTxAlgo;
+    transfersInfo: ITransferInfo[];
+  }) {
     return {
       encodedTx,
+      transfersInfo,
     };
   }
 
@@ -356,7 +418,10 @@ export default class Vault extends VaultBase {
   ): Promise<IUnsignedTxPro> {
     const encodedTx = params.encodedTx ?? (await this.buildEncodedTx(params));
     if (encodedTx) {
-      return this._buildUnsignedTxFromEncodedTx(encodedTx as IEncodedTxAlgo);
+      return this._buildUnsignedTxFromEncodedTx({
+        encodedTx: encodedTx as IEncodedTxAlgo,
+        transfersInfo: params.transfersInfo ?? [],
+      });
     }
     throw new OneKeyInternalError();
   }
@@ -393,12 +458,22 @@ export default class Vault extends VaultBase {
   override async updateUnsignedTx(
     params: IUpdateUnsignedTxParams,
   ): Promise<IUnsignedTxPro> {
-    const { unsignedTx, nativeAmountInfo } = params;
+    const { unsignedTx, nativeAmountInfo, feeInfo } = params;
     let encodedTxNew = unsignedTx.encodedTx as
       | IEncodedTxAlgo
       | IEncodedTxGroupAlgo;
-
     if (!isArray(encodedTxNew)) {
+      if (feeInfo) {
+        if (!unsignedTx.transfersInfo || isEmpty(unsignedTx.transfersInfo)) {
+          throw new OneKeyInternalError('transfersInfo is required');
+        }
+        encodedTxNew = await this._attachFeeInfoToEncodedTx({
+          encodedTx: unsignedTx.encodedTx as IEncodedTxAlgo,
+          transfersInfo: unsignedTx.transfersInfo,
+          feeInfo,
+        });
+      }
+
       if (nativeAmountInfo) {
         encodedTxNew = await this._updateNativeTokenAmount({
           encodedTx: encodedTxNew,
@@ -409,6 +484,40 @@ export default class Vault extends VaultBase {
 
     unsignedTx.encodedTx = encodedTxNew;
     return unsignedTx;
+  }
+
+  override async attachFeeInfoToDAppEncodedTx(params: {
+    encodedTx: IEncodedTx;
+    feeInfo: IFeeInfoUnit;
+  }): Promise<IEncodedTx> {
+    const unSignedEncodedTx = params.encodedTx as IEncodedTxAlgo;
+    if (isArray(unSignedEncodedTx)) {
+      return Promise.resolve('');
+    }
+    return unSignedEncodedTx;
+  }
+
+  async _attachFeeInfoToEncodedTx({
+    encodedTx,
+    feeInfo,
+    transfersInfo,
+  }: {
+    encodedTx: IEncodedTxAlgo;
+    feeInfo: IFeeInfoUnit;
+    transfersInfo: ITransferInfo[];
+  }) {
+    if (feeInfo.feeAlgo?.baseFee) {
+      const flatFee = feeInfo.feeAlgo.baseFee;
+
+      if (typeof flatFee === 'string') {
+        return this._buildEncodedTxFromTransfer({
+          transferInfo: transfersInfo[0],
+          specifiedFeeRate: flatFee,
+        });
+      }
+    }
+
+    return Promise.resolve(encodedTx);
   }
 
   override validateAddress(address: string): Promise<IAddressValidation> {
@@ -426,26 +535,28 @@ export default class Vault extends VaultBase {
     });
   }
 
-  override validateXpub(xpub: string): Promise<IXpubValidation> {
+  override validateXpub(_xpub: string): Promise<IXpubValidation> {
     return Promise.resolve({
       isValid: false,
     });
   }
 
-  override getPrivateKeyFromImported(
+  override async getPrivateKeyFromImported(
     params: IGetPrivateKeyFromImportedParams,
   ): Promise<IGetPrivateKeyFromImportedResult> {
-    const input = decodeSensitiveText({ encodedText: params.input });
+    const input = await decodeSensitiveTextAsync({
+      encodedText: params.input,
+    });
     let privateKey = Buffer.from(sdkAlgo.seedFromMnemonic(input)).toString(
       'hex',
     );
-    privateKey = encodeSensitiveText({ text: privateKey });
+    privateKey = await encodeSensitiveTextAsync({ text: privateKey });
     return Promise.resolve({
       privateKey,
     });
   }
 
-  override validateXprvt(xprvt: string): Promise<IXprvtValidation> {
+  override validateXprvt(_xprvt: string): Promise<IXprvtValidation> {
     return Promise.resolve({
       isValid: false,
     });
@@ -477,20 +588,21 @@ export default class Vault extends VaultBase {
     return result;
   }
 
-  override async activateToken(params: {
-    token: IAccountToken;
-  }): Promise<boolean> {
-    if (params.token.isNative) {
-      return Promise.resolve(true);
-    }
+  override async activateToken(params: { token: IAccountToken }): Promise<{
+    token?: IAccountToken;
+    isActivated: boolean;
+  }> {
     const { token } = params;
+    if (token.isNative) {
+      return Promise.resolve({ isActivated: true });
+    }
     const dbAccount = await this.getAccount();
     const client = await this.getClient();
     const { assets } = await client.accountInformation(dbAccount.address);
 
     for (const { 'asset-id': assetId } of assets) {
       if (assetId === parseInt(token.address, 10)) {
-        return Promise.resolve(true);
+        return Promise.resolve({ isActivated: true });
       }
     }
 
@@ -513,7 +625,7 @@ export default class Vault extends VaultBase {
           unsignedTxs: [unsignedTx],
           transferPayload: undefined,
         });
-      return !!signedTx.signedTx.txid;
+      return { isActivated: !!signedTx.signedTx.txid };
       // eslint-disable-next-line @typescript-eslint/no-unsafe-call
     } catch (e: any) {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
@@ -526,5 +638,66 @@ export default class Vault extends VaultBase {
       }
       throw e;
     }
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    // oxlint-disable-next-line @cspell/spellchecker
+    const client = new sdkAlgo.Algodv2('', params.rpcUrl, 443);
+    const start = performance.now();
+    const { 'last-round': latestBlock } = await client.status().do();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: latestBlock,
+    };
+  }
+
+  override async broadcastTransaction(
+    params: IBroadcastTransactionParams,
+  ): Promise<ISignedTxPro> {
+    const result = await super.broadcastTransaction(params);
+    await this._getSuggestedParams.clear();
+    return result;
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('rpcUrl is required');
+    }
+
+    // oxlint-disable-next-line @cspell/spellchecker
+    const client = new sdkAlgo.Algodv2('', rpcUrl, 443);
+    const { txId } = await client
+      .sendRawTransaction(Buffer.from(signedTx.rawTx, 'base64'))
+      .do();
+    console.log('broadcastTransaction END:', {
+      txId,
+      rawTx: signedTx.rawTx,
+    });
+    await this._getSuggestedParams.clear();
+    return {
+      ...params.signedTx,
+      txid: txId,
+    };
+  }
+
+  override async checkShouldRetryBroadcastTx(
+    error: FailedAttemptError,
+  ): Promise<boolean> {
+    if (
+      (error as unknown as OneKeyError)?.code === NETWORK_REQUEST_ERROR_CODE &&
+      (error as unknown as OneKeyError)?.message?.includes(
+        'cannot broadcast txns in follower mode',
+      )
+    ) {
+      await timerUtils.wait((error?.attemptNumber || 1) * 1000);
+      return true;
+    }
+    return false;
   }
 }

@@ -4,10 +4,12 @@ import { useRoute } from '@react-navigation/core';
 import { useIntl } from 'react-intl';
 
 import { EPageType, Page } from '@onekeyhq/components';
+import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
+import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
 import { useSettingsAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import type {
   EModalSwapRoutes,
   IModalSwapParamList,
@@ -22,28 +24,78 @@ const SwapMainLandModalPage = () => {
   const intl = useIntl();
   const route =
     useRoute<RouteProp<IModalSwapParamList, EModalSwapRoutes.SwapMainLand>>();
-  const { importFromToken, importNetworkId, importToToken, swapTabSwitchType } =
-    route.params ?? {};
-  const [, setSettings] = useSettingsAtom();
+  const {
+    importAccountKey,
+    importFromToken,
+    importNetworkId,
+    importToToken,
+    swapTabSwitchType,
+    fromAmount,
+    clearInputAmounts,
+    importDeriveType,
+    swapSource,
+    tradeAgainFromHistory,
+    marketPresetToken,
+    marketSwapDirection,
+    marketStockTrade,
+    marketNonStockTrade,
+    closeModalAfterSwapBroadcast,
+    onSwapBroadcast,
+  } = route.params ?? {};
+  const { activeAccount } = useActiveAccount({
+    num: 0,
+  });
+  const [{ swapToAnotherAccountSwitchOn }, setSettings] = useSettingsAtom();
   useEffect(() => {
     // when modal swap open, reset swapToAnotherAccountSwitchOn
-    setSettings((v) => ({
-      ...v,
-      swapToAnotherAccountSwitchOn: false,
-    }));
+    if (swapToAnotherAccountSwitchOn) {
+      setSettings((v) => ({
+        ...v,
+        swapToAnotherAccountSwitchOn: false,
+      }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setSettings]);
+  useEffect(() => {
+    if (importDeriveType && importNetworkId && activeAccount.ready) {
+      void backgroundApiProxy.serviceNetwork.saveGlobalDeriveTypeForNetwork({
+        networkId: importNetworkId,
+        deriveType: importDeriveType,
+      });
+    }
+  }, [importDeriveType, importNetworkId, activeAccount.ready]);
+
+  useEffect(() => {
+    if (swapSource) {
+      defaultLogger.swap.enterSwap.enterSwap({
+        enterFrom: swapSource,
+      });
+    }
+  }, [swapSource]);
+
   return (
-    <Page skipLoading={platformEnv.isNativeIOS}>
+    <Page>
       <Page.Header
         title={intl.formatMessage({ id: ETranslations.global_trade })}
       />
       <SwapMainLandWithPageType
         pageType={EPageType.modal}
+        clearInputAmounts={clearInputAmounts}
+        marketStockTrade={marketStockTrade}
+        marketNonStockTrade={marketNonStockTrade}
         swapInitParams={{
+          importAccountKey,
           importFromToken,
           importNetworkId,
           importToToken,
           swapTabSwitchType,
+          fromAmount,
+          marketPresetToken,
+          marketSwapDirection,
+          swapSource,
+          tradeAgainFromHistory,
+          closeModalAfterSwapBroadcast,
+          onSwapBroadcast,
         }}
       />
     </Page>
@@ -56,6 +108,7 @@ export default function SwapMainLandModal() {
       config={{
         sceneName: EAccountSelectorSceneName.swap,
       }}
+      e2eContextProbeName="swap-main-modal"
       enabledNum={[0, 1]}
     >
       <SwapMainLandModalPage />

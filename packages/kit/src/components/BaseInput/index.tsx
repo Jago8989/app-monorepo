@@ -12,12 +12,10 @@ import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import type { LayoutChangeEvent } from 'react-native';
 
-const useAutoSize = (value?: string) => {
+const useAutoSize = (value?: string, numberOfLines = 2) => {
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const [minHeight, setMinHeight] = useState<number | undefined>(undefined);
   const initHeightRef = useRef(0);
-
-  const numberOfLines = 2;
 
   useEffect(() => {
     const element = textAreaRef.current;
@@ -37,9 +35,9 @@ const useAutoSize = (value?: string) => {
   const handleLayout = useCallback((e: LayoutChangeEvent) => {
     if (!initHeightRef.current) {
       initHeightRef.current = e.nativeEvent.layout.height;
-      // fix missing numberOfLines on iOS & Web.
+      // Use initial layout height as minHeight on iOS & Web
+      // (TextArea sizeVariant already accounts for numberOfLines)
       if (!platformEnv.isNativeAndroid) {
-        initHeightRef.current *= numberOfLines;
         setMinHeight(initHeightRef.current);
       }
     }
@@ -53,11 +51,24 @@ const useAutoSize = (value?: string) => {
   };
 };
 
+// Matches the `$px` border width from getSharedInputStyles.
+const GROUP_BORDER_WIDTH = 1;
+
 export type IBaseInputProps = {
   extension?: React.ReactNode;
+  numberOfLines?: number;
 } & ComponentProps<typeof TextArea>;
 function BaseInput(props: IBaseInputProps) {
-  const { disabled, error, editable, size, extension, value, ...rest } = props;
+  const {
+    disabled,
+    error,
+    editable,
+    size,
+    extension,
+    value,
+    numberOfLines: numberOfLinesProp = 2,
+    ...rest
+  } = props;
 
   const sharedStyles = getSharedInputStyles({
     disabled,
@@ -66,17 +77,36 @@ function BaseInput(props: IBaseInputProps) {
     size,
   });
 
-  const { minHeight, textAreaRef, numberOfLines, onLayout } =
-    useAutoSize(value);
+  const { minHeight, textAreaRef, numberOfLines, onLayout } = useAutoSize(
+    value,
+    numberOfLinesProp,
+  );
+
+  // On Android, painting the background and border on both items leaves a
+  // light seam where the two translucent fills meet on a sub-pixel boundary
+  // (fractional densities such as 2.625). Let the group paint them once.
+  const paintOnGroup = platformEnv.isNativeAndroid && !!extension;
+  const callerMinHeight = rest.minHeight;
 
   return (
-    <Group borderRadius={sharedStyles.borderRadius} disabled={disabled}>
+    <Group
+      borderRadius={sharedStyles.borderRadius}
+      disabled={disabled}
+      {...(paintOnGroup
+        ? {
+            bg: sharedStyles.backgroundColor,
+            borderWidth: GROUP_BORDER_WIDTH,
+            borderColor: sharedStyles.borderColor,
+          }
+        : undefined)}
+    >
       <Group.Item>
         <TextArea
+          testID="base-input-shared-styles-textarea"
           ref={textAreaRef as any}
           value={value}
           onLayout={onLayout}
-          borderBottomWidth={0}
+          borderBottomWidth={extension ? 0 : undefined}
           error={error}
           numberOfLines={numberOfLines}
           multiline
@@ -87,17 +117,32 @@ function BaseInput(props: IBaseInputProps) {
           // focusVisibleStyle={undefined}
           minHeight={minHeight}
           {...rest}
+          {...(paintOnGroup
+            ? {
+                bg: '$transparent',
+                borderWidth: 0,
+                // A caller's minHeight used to include this item's top border,
+                // which now belongs to the group; keep the overall height.
+                ...(typeof callerMinHeight === 'number'
+                  ? { minHeight: callerMinHeight - GROUP_BORDER_WIDTH }
+                  : undefined),
+              }
+            : undefined)}
         />
       </Group.Item>
       {extension ? (
         <Group.Item>
           <Stack
             px={sharedStyles.px}
-            py={size === 'large' ? '$3.5' : '$2.5'}
-            borderWidth={sharedStyles.borderWidth}
-            bg={sharedStyles.backgroundColor}
-            borderTopWidth={0}
-            borderColor={sharedStyles.borderColor}
+            py={size === 'large' ? '$3.5' : '$1.5'}
+            {...(paintOnGroup
+              ? undefined
+              : {
+                  borderWidth: sharedStyles.borderWidth,
+                  bg: sharedStyles.backgroundColor,
+                  borderTopWidth: 0,
+                  borderColor: sharedStyles.borderColor,
+                })}
           >
             {extension}
           </Stack>

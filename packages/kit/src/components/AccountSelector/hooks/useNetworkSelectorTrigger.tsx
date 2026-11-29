@@ -4,16 +4,16 @@ import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 
 import useAppNavigation from '../../../hooks/useAppNavigation';
 import {
-  useAccountSelectorActions,
   useAccountSelectorSceneInfo,
   useActiveAccount,
 } from '../../../states/jotai/contexts/accountSelector';
+import { useAccountSelectorLazyAction } from '../../../states/jotai/contexts/accountSelector/actionsLazy';
 
 import { useAccountSelectorAvailableNetworks } from './useAccountSelectorAvailableNetworks';
 
 export function useNetworkSelectorTrigger({ num }: { num: number }) {
   const { activeAccount } = useActiveAccount({ num });
-  const actions = useAccountSelectorActions();
+  const runAccountSelectorAction = useAccountSelectorLazyAction();
   const { sceneName, sceneUrl } = useAccountSelectorSceneInfo();
   const { networkIds, defaultNetworkId } = useAccountSelectorAvailableNetworks({
     num,
@@ -21,27 +21,33 @@ export function useNetworkSelectorTrigger({ num }: { num: number }) {
 
   const navigation = useAppNavigation();
 
-  const showChainSelector = useCallback(() => {
-    actions.current.showChainSelector({
+  const showChainSelector = useCallback(
+    ({
+      recordNetworkHistoryEnabled,
+    }: { recordNetworkHistoryEnabled?: boolean } = {}) => {
+      void runAccountSelectorAction('showChainSelector', {
+        navigation,
+        num,
+        sceneName,
+        sceneUrl,
+        networkIds,
+        defaultNetworkId,
+        recordNetworkHistoryEnabled,
+        editable:
+          sceneName === EAccountSelectorSceneName.home ||
+          sceneName === EAccountSelectorSceneName.homeUrlAccount,
+      });
+    },
+    [
+      defaultNetworkId,
+      networkIds,
       navigation,
       num,
+      runAccountSelectorAction,
       sceneName,
       sceneUrl,
-      networkIds,
-      defaultNetworkId,
-      editable:
-        sceneName === EAccountSelectorSceneName.home ||
-        sceneName === EAccountSelectorSceneName.homeUrlAccount,
-    });
-  }, [
-    actions,
-    defaultNetworkId,
-    networkIds,
-    navigation,
-    num,
-    sceneName,
-    sceneUrl,
-  ]);
+    ],
+  );
 
   return {
     activeAccount,

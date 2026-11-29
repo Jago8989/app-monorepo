@@ -1,7 +1,10 @@
-/* eslint-disable spellcheck/spell-checker */
+// oxlint-disable unicorn/prefer-global-this
+/* eslint-disable unicorn/prefer-global-this, max-classes-per-file */
 // @ts-nocheck
 // eslint-disable-next-line max-classes-per-file
 import * as mimeTypes from 'mime-types';
+
+import { OneKeyLocalError } from '../../errors/errors/localError';
 
 type IXMLHttpRequestResponseType =
   | ''
@@ -13,7 +16,7 @@ type IXMLHttpRequestResponseType =
 
 function assert(cond: unknown, msg = 'assertion failed'): asserts cond {
   if (!cond) {
-    const err = new Error(msg);
+    const err = new OneKeyLocalError(msg);
     err.name = 'AssertionError';
     throw err;
   }
@@ -24,13 +27,17 @@ function extractLength(response: Response) {
   const values = response.headers.get('content-length')?.split(/\s*,\s*/) ?? [];
   let candidateValue: string | null = null;
   for (const value of values) {
-    if (candidateValue == null) {
+    if (candidateValue === null || candidateValue === undefined) {
       candidateValue = value;
     } else if (value !== candidateValue) {
-      throw new Error('invalid content-length');
+      throw new OneKeyLocalError('invalid content-length');
     }
   }
-  if (candidateValue === '' || candidateValue == null) {
+  if (
+    candidateValue === '' ||
+    candidateValue === null ||
+    candidateValue === undefined
+  ) {
     return null;
   }
   const v = parseInt(candidateValue, 10);
@@ -45,7 +52,7 @@ function extractMIMEType(headers: Headers) {
   let mimeType: string | null = null;
   const values = headers.get('content-type')?.split(/\s*,\s*/);
   if (!values) {
-    throw new Error('missing content type');
+    throw new OneKeyLocalError('missing content type');
   }
   for (const value of values) {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call
@@ -56,8 +63,8 @@ function extractMIMEType(headers: Headers) {
     }
     mimeType = temporaryMimeType;
   }
-  if (mimeType == null) {
-    throw new Error('missing content type');
+  if (mimeType === null || mimeType === undefined) {
+    throw new OneKeyLocalError('missing content type');
   }
   return mimeType;
 }
@@ -66,7 +73,7 @@ function isHTMLMIMEType(value: string) {
   return getEssence(value) === 'text/html';
 }
 
-function isXMLMIMEType(value: string) {
+function isXMLMimeType(value: string) {
   const essence = getEssence(value);
   return (
     essence.endsWith('+xml') ||
@@ -174,7 +181,15 @@ enum EXhrState {
   DONE = 4,
 }
 
-const METHODS = ['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS', 'PUT', 'PATCH'];
+const METHODS = new Set([
+  'GET',
+  'HEAD',
+  'POST',
+  'DELETE',
+  'OPTIONS',
+  'PUT',
+  'PATCH',
+]);
 
 export class XMLHttpRequest extends XMLHttpRequestEventTarget {
   #abortedFlag = false;
@@ -248,14 +263,14 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
   }
 
   #getTextResponse() {
-    if (this.#response?.body == null) {
+    if (this.#response?.body === null || this.#response?.body === undefined) {
       return '';
     }
     let charset = this.#getFinalEncoding();
     if (
       this.#responseType === '' &&
-      charset == null &&
-      isXMLMIMEType(this.#getFinalMIMEType())
+      (charset === null || charset === undefined) &&
+      isXMLMimeType(this.#getFinalMIMEType())
     ) {
       charset = 'utf-8';
     }
@@ -310,11 +325,11 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
 
   #setDocumentResponse() {
     assert(this.#response);
-    if (this.#response.body == null) {
+    if (this.#response.body === null || this.#response.body === undefined) {
       return;
     }
     const finalMIME = this.#getFinalMIMEType();
-    if (!(isHTMLMIMEType(finalMIME) || isXMLMIMEType(finalMIME))) {
+    if (!(isHTMLMIMEType(finalMIME) || isXMLMimeType(finalMIME))) {
       return;
     }
     if (this.#responseType === '' && isHTMLMIMEType(finalMIME)) {
@@ -358,7 +373,7 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (this.#responseObject instanceof Error) {
       return null;
     }
-    if (this.#responseObject != null) {
+    if (this.#responseObject !== null && this.#responseObject !== undefined) {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-return
       return this.#responseObject;
     }
@@ -380,7 +395,7 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
       this.#setDocumentResponse();
     } else {
       assert(this.#responseType === 'json');
-      if (this.#response?.body == null) {
+      if (this.#response?.body === null || this.#response?.body === undefined) {
         return null;
       }
       let jsonObject;
@@ -543,7 +558,7 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
   ): void {
     // eslint-disable-next-line no-param-reassign
     method = method.toUpperCase();
-    if (!METHODS.includes(method)) {
+    if (!METHODS.has(method)) {
       throw new DOMException(
         `The method "${method}" is not allowed.`,
         'SyntaxError',
@@ -553,7 +568,8 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
     try {
       let base: string | undefined;
       try {
-        base = window.location.toString();
+        // eslint-disable-next-line @typescript-eslint/no-base-to-string
+        base = global.location.toString();
       } catch {
         // we just want to avoid the error about location in Deno
       }
@@ -561,10 +577,10 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
     } catch {
       throw new DOMException(`The url "${url}" is invalid.`, 'SyntaxError');
     }
-    if (username != null) {
+    if (username !== null && username !== undefined) {
       parsedUrl.username = username;
     }
-    if (password != null) {
+    if (password !== null && password !== undefined) {
       parsedUrl.password = password;
     }
     if (async === false) {
@@ -619,7 +635,7 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
     });
     this.#uploadCompleteFlag = false;
     this.#timedoutFlag = false;
-    if (req.body == null) {
+    if (req.body === null || req.body === undefined) {
       this.#uploadCompleteFlag = true;
     }
     this.#sendFlag = true;
@@ -656,7 +672,7 @@ export class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (this.#state !== EXhrState.HEADERS_RECEIVED) {
         return;
       }
-      if (response.body == null) {
+      if (response.body === null || response.body === undefined) {
         this.#handleResponseEndOfBody();
         return;
       }

@@ -1,11 +1,16 @@
-import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
+import { PublicKey, VersionedTransaction } from '@solana/web3.js';
 import bs58 from 'bs58';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
+import {
+  EMessageTypesCommon,
+  EMessageTypesSolana,
+} from '@onekeyhq/shared/types/message';
 
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
-import { decrypt } from '../../secret';
+import { decryptAsync } from '../../secret';
 import {
   ECoreApiExportedSecretKeyType,
   type ICoreApiGetAddressItem,
@@ -22,26 +27,16 @@ import {
   type ISignedTxPro,
 } from '../../types';
 
+import {
+  OffchainMessage,
+  classifyOffchainMessageVersion,
+} from './sdkSol/OffchainMessage';
+import { parseToNativeTx } from './sdkSol/parse';
+
 import type { IEncodedTxSol, INativeTxSol } from './types';
 import type { ISigner } from '../../base/ChainSigner';
 
 const curve: ICurveName = 'ed25519';
-
-function parseToNativeTx(
-  encodedTx: IEncodedTxSol,
-): Promise<INativeTxSol | null> {
-  if (!encodedTx) {
-    return Promise.resolve(null);
-  }
-
-  const txByte = bs58.decode(encodedTx);
-
-  try {
-    return Promise.resolve(Transaction.from(txByte));
-  } catch (e) {
-    return Promise.resolve(VersionedTransaction.deserialize(txByte));
-  }
-}
 
 async function signTransaction({
   nativeTx,
@@ -99,17 +94,22 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
     if (keyType === ECoreApiExportedSecretKeyType.privateKey) {
       return bs58.encode(
         Buffer.concat([
-          decrypt(password, privateKeyRaw),
+          await decryptAsync({
+            password,
+            data: privateKeyRaw,
+            kdfBackend: query.kdfBackend,
+            enablePbkdf2Cache: query.enablePbkdf2Cache,
+          }),
           bs58.decode(account.pub ?? ''),
         ]),
       );
     }
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 
   override async getPrivateKeys(
@@ -130,12 +130,12 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       curve,
     });
     const encodedTx = unsignedTx.encodedTx as IEncodedTxSol;
-    const nativeTx = await parseToNativeTx(encodedTx);
+    const nativeTx = parseToNativeTx(encodedTx);
     const feePayer = new PublicKey(
       checkIsDefined(account.pub || account.pubKey),
     );
     if (!nativeTx) {
-      throw new Error('nativeTx is null');
+      throw new OneKeyLocalError('nativeTx is null');
     }
 
     return signTransaction({
@@ -152,7 +152,65 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       payload,
       curve,
     });
-    return signMessage(unsignedMsg.message, signer);
+
+    if (unsignedMsg.type === EMessageTypesCommon.SIGN_MESSAGE) {
+      return signMessage(unsignedMsg.message, signer);
+    }
+    if (unsignedMsg.type === EMessageTypesSolana.SIGN_OFFCHAIN_MESSAGE) {
+      const { message, payload: messagePayload } = unsignedMsg;
+
+      // Version 0 and version 1 have incompatible wire formats, so dispatch explicitly.
+      const versionKind = classifyOffchainMessageVersion(
+        messagePayload?.version,
+      );
+      if (versionKind === 'unsupported') {
+        throw new OneKeyLocalError(
+          `sol offchain message: unsupported version ${String(
+            messagePayload?.version,
+          )}`,
+        );
+      }
+
+      // classifyOffchainMessageVersion decides what is supported; this reads the
+      // discriminant, which is what narrows the payload to its version 1 shape.
+      if (messagePayload?.version === 1) {
+        const requiredSigners = messagePayload.requiredSigners.map((signer_) =>
+          bs58.decode(signer_),
+        );
+
+        // The spec requires the signer to be one of the required signers, and a signature
+        // from any other key satisfies nothing the message asks for. ProviderApiSolana
+        // rejects that request, but core is also reached directly (apps/cli).
+        const pubkey = await signer.getPubkey();
+        const isRequiredSigner = requiredSigners.some((item) =>
+          Buffer.from(item).equals(pubkey),
+        );
+        if (!isRequiredSigner) {
+          throw new OneKeyLocalError(
+            'sol offchain message: signer is not one of requiredSigners',
+          );
+        }
+
+        const signedOffchainMessage =
+          OffchainMessage.createOffChainMessageV1Bytes({
+            message,
+            requiredSigners,
+          });
+        const [signature] = await signer.sign(
+          Buffer.from(signedOffchainMessage),
+        );
+        return bs58.encode(signature);
+      }
+
+      const offchainMessage = new OffchainMessage({
+        version: messagePayload?.version,
+        message: Buffer.from(message),
+      });
+      const [signature] = await signer.sign(offchainMessage.serialize());
+      return bs58.encode(signature);
+    }
+
+    throw new OneKeyLocalError('signMessage not supported');
   }
 
   override async getAddressFromPrivate(
@@ -176,6 +234,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     return Promise.resolve({
       address,
       publicKey: address, // base58 encoded
+      __hwExtraInfo__: undefined,
     });
   }
 

@@ -1,38 +1,75 @@
+import { useState } from 'react';
+
 import { useNavigation } from '@react-navigation/native';
 import natsort from 'natsort';
 
-import { ListView, Page } from '@onekeyhq/components';
+import {
+  Input,
+  ListView,
+  Page,
+  View,
+  useScrollContentTabBarOffset,
+} from '@onekeyhq/components';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
 import { useGalleryPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { EGalleryRoutes } from '@onekeyhq/shared/src/routes';
+
+if (platformEnv.isDev && platformEnv.isNative) {
+  globalThis.__CURRENT_FILE_PATH__ = '';
+}
 
 const Index = () => {
   const [gallery, setGallery] = useGalleryPersistAtom();
   const { galleryLastRoute } = gallery;
+  const [searchQuery, setSearchQuery] = useState('');
 
   const navigation = useNavigation();
-  const componentsRoute = Object.values(EGalleryRoutes)
+  const filteredComponents = Object.values(EGalleryRoutes)
     .filter((item) => item.startsWith('component'))
-    .sort((a, b) => natsort({ insensitive: true })(a, b));
+    .filter((item) => item.toLowerCase().includes(searchQuery.toLowerCase()))
+    .toSorted((a, b) => natsort({ insensitive: true })(a, b));
 
-  if (galleryLastRoute) {
-    componentsRoute.unshift(galleryLastRoute);
+  // The persisted pin may reference a gallery page that has since been
+  // removed in favor of CSF stories.
+  if (
+    galleryLastRoute &&
+    Object.values(EGalleryRoutes).includes(galleryLastRoute)
+  ) {
+    filteredComponents.unshift(galleryLastRoute);
   }
 
+  const tabBarHeight = useScrollContentTabBarOffset();
   return (
     <Page>
       <Page.Body>
+        <View
+          style={{
+            width: '90%',
+            maxWidth: 640,
+            alignSelf: 'center',
+          }}
+        >
+          <Input
+            testID="developer-gallery-search-input"
+            placeholder="Search components..."
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+        </View>
         <ListView
           estimatedItemSize="$11"
           flex={1}
           contentContainerStyle={{
             py: 20,
+            pb: tabBarHeight,
           }}
-          data={componentsRoute}
+          data={filteredComponents}
           renderItem={({ item }) => (
             <ListItem
               style={{ width: '90%', maxWidth: 640, alignSelf: 'center' }}
               key={item.replace('component-', '')}
+              testID={`gallery-route-${item}`}
               drillIn
               onPress={() => {
                 // @ts-expect-error

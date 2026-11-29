@@ -1,3 +1,5 @@
+import type { EHostSecurityLevel } from '@onekeyhq/shared/types/discovery';
+
 import { BaseScene } from '../../../base/baseScene';
 import { LogToLocal, LogToServer } from '../../../base/decorators';
 
@@ -5,6 +7,7 @@ import type { IJsBridgeMessagePayload } from '@onekeyfe/cross-inpage-provider-ty
 
 export enum EEnterMethod {
   banner = 'banner',
+  trending = 'trending',
   dashboard = 'dashboard',
   search = 'search',
   addressBar = 'addressBar',
@@ -12,6 +15,7 @@ export enum EEnterMethod {
   bookmark = 'bookmark',
   bookmarkInSearch = 'bookmarkInSearch',
   historyInSearch = 'historyInSearch',
+  externalNavigation = 'externalNavigation',
 }
 
 export class DappScene extends BaseScene {
@@ -52,6 +56,11 @@ export class DappScene extends BaseScene {
     return params;
   }
 
+  @LogToLocal({ level: 'info' })
+  public dappRequestNotSupport(params: { request: IJsBridgeMessagePayload }) {
+    return params;
+  }
+
   @LogToServer()
   @LogToLocal()
   public disconnect(params: {
@@ -62,6 +71,21 @@ export class DappScene extends BaseScene {
       | 'SettingModal'
       | 'ExtPanel'
       | 'ExtFloatingTrigger';
+  }) {
+    return params;
+  }
+
+  @LogToServer()
+  @LogToLocal()
+  public enableFloatingIcon(params: { enable: boolean }) {
+    return params;
+  }
+
+  @LogToLocal()
+  public dappRiskDetect(params: {
+    riskLevel: EHostSecurityLevel;
+    showContinueOperateCheckBox: boolean;
+    currentContinueOperate: boolean;
   }) {
     return params;
   }

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import type { ComponentType, ReactElement, Ref } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
@@ -7,6 +8,7 @@ import {
   Image,
   Input,
   NumberSizeableText,
+  Popover,
   SizableText,
   Skeleton,
   Stack,
@@ -15,6 +17,8 @@ import {
 } from '@onekeyhq/components';
 import type {
   IInputProps,
+  IInputRef,
+  IKeyOfIcons,
   IStackProps,
   IXStackProps,
 } from '@onekeyhq/components';
@@ -24,13 +28,29 @@ import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type { NUMBER_FORMATTER } from '@onekeyhq/shared/src/utils/numberUtils';
 
-type IAmountInputFormItemProps = IFormFieldProps<
+import { LetterAvatar } from '../LetterAvatar';
+import { SpinningIcon } from '../SpinningIcon';
+
+export type ITokenSelectorPopoverProps = {
+  title: string;
+  content:
+    | ReactElement
+    | ComponentType<{ isOpen?: boolean; closePopover: () => void }>
+    | null;
+};
+
+export type IAmountInputFormItemProps = IFormFieldProps<
   string,
   {
-    inputProps?: Omit<IInputProps, 'value' | 'onChangeText' | 'onChange'> & {
+    inputProps?: Omit<
+      IInputProps,
+      'value' | 'onChangeText' | 'onChange' | 'ref'
+    > & {
       loading?: boolean;
+      ref?: Ref<IInputRef>;
     };
     enableMaxAmount?: boolean;
+    maxAmountText?: string;
     valueProps?: {
       value?: string;
       color?: string;
@@ -43,83 +63,136 @@ type IAmountInputFormItemProps = IFormFieldProps<
     };
     balanceProps?: {
       value?: string;
+      popoverContent?: React.ReactNode;
+      popoverTitle?: string;
       onPress?: () => void;
       loading?: boolean;
       iconText?: string;
+      hideIcon?: boolean;
+      tokenSymbol?: string;
+      testID?: string;
+      // Replaces the Max label with an icon, e.g. a refresh action while the
+      // balance is empty and there is nothing to max out.
+      actionIconName?: IKeyOfIcons;
+      // Spins the action icon in place while its request runs.
+      actionLoading?: boolean;
     };
     balanceHelperProps?: {
       onPress?: () => void;
     };
     tokenSelectorTriggerProps?: {
       selectedTokenImageUri?: string;
+      selectedTokenImageRecyclingKey?: string;
+      /**
+       * Skeleton just the token image while its URI is still being resolved,
+       * keeping the symbol readable. `loading` above blanks the whole trigger;
+       * this is for callers that already know the symbol but not the logo
+       * (e.g. Earn entered from a deep link without a tokenImageUri param) and
+       * would otherwise flash Image.Fallback's placeholder coin (OK-59961).
+       */
+      selectedTokenImageLoading?: boolean;
       selectedNetworkImageUri?: string;
       selectedTokenSymbol?: string;
+      selectedNetworkName?: string;
+      isCustomNetwork?: boolean;
+      showNetworkIconBorder?: boolean;
       loading?: boolean;
       disabled?: boolean;
+      popover?: ITokenSelectorPopoverProps;
     } & IXStackProps;
     reversible?: boolean;
-  } & IStackProps
+    // The text size of the row under the amount (value, balance, Max).
+    footerSize?: 'small' | 'medium';
+  } & Omit<IStackProps, 'onChange'>
 >;
 
 export function AmountInput({
   inputProps,
   enableMaxAmount,
+  maxAmountText,
   tokenSelectorTriggerProps,
   reversible,
   onChange,
   value,
-  name,
   hasError,
   valueProps,
   balanceProps,
   balanceHelperProps,
+  footerSize = 'small',
   ...rest
 }: IAmountInputFormItemProps) {
   const intl = useIntl();
+  const footerText = footerSize === 'medium' ? '$bodyMd' : '$bodySm';
+  const footerTextMedium =
+    footerSize === 'medium' ? '$bodyMdMedium' : '$bodySmMedium';
+  // Loading placeholders keep the row as tall as the text they stand in for.
+  const footerSkeletonPy = footerSize === 'medium' ? '$1' : '$0.5';
 
   const sharedStyles = getSharedInputStyles({
     error: hasError,
   });
   const [selection, setSelection] = useState({ start: 0, end: 0 });
 
+  const handleChangeText = useCallback(
+    (text: string) => {
+      // Keep compatibility with Chinese keyboard input
+      // Replace the Chinese full-width period with the standard period
+      const sanitizedText = text.replace('。', '.');
+      onChange?.(sanitizedText);
+    },
+    [onChange],
+  );
+
   const InputElement = useMemo(() => {
     if (inputProps?.loading)
       return (
-        <Stack py="$4" px="$3.5" flex={1}>
+        <Stack py="$4" pb="$2.5" px="$3.5" flex={1}>
           <Skeleton h="$6" w="$24" />
         </Stack>
       );
 
     return (
       <Input
+        testID="amount-input-input-element-input"
+        autoCorrect={false}
+        spellCheck={false}
+        autoComplete="off"
+        textContentType="none"
         keyboardType="decimal-pad"
-        height="$14"
+        height="$11"
         fontSize={getFontSize('$heading3xl')}
         fontWeight="600"
-        size="large"
+        size={platformEnv.isNativeAndroid ? undefined : 'large'}
         focusVisibleStyle={undefined}
         containerProps={{
           flex: 1,
+          mt: '$1.5',
           borderWidth: 0,
         }}
         value={value}
-        onChangeText={onChange}
+        onChangeText={platformEnv.isNative ? onChange : handleChangeText}
         // maybe should replace with ref.current.setNativeProps({ selection })
+        {...inputProps}
         {...(platformEnv.isNativeAndroid && {
           selection,
-          onSelectionChange: ({ nativeEvent }) =>
-            setSelection(nativeEvent.selection),
-          onFocus: () =>
+          onSelectionChange: ({ nativeEvent }) => {
+            setSelection(nativeEvent.selection);
+          },
+          onFocus: (event) => {
             setSelection({
               start: value?.length ?? 0,
               end: value?.length ?? 0,
-            }),
-          onBlur: () => setSelection({ start: 0, end: 0 }),
+            });
+            inputProps?.onFocus?.(event);
+          },
+          onBlur: (event) => {
+            setSelection({ start: 0, end: 0 });
+            inputProps?.onBlur?.(event);
+          },
         })}
-        {...inputProps}
       />
     );
-  }, [inputProps, onChange, value, selection]);
+  }, [inputProps, value, onChange, handleChangeText, selection]);
 
   const AmountElement = useMemo(() => {
     if (!valueProps) {
@@ -128,7 +201,7 @@ export function AmountInput({
 
     if (valueProps.loading)
       return (
-        <Stack py="$1">
+        <Stack py={footerSkeletonPy}>
           <Skeleton h="$3" w="$16" />
         </Stack>
       );
@@ -141,7 +214,7 @@ export function AmountInput({
             currency: valueProps.currency,
             tokenSymbol: valueProps.tokenSymbol,
           }}
-          size="$bodyMd"
+          size={footerText}
           color={valueProps.color ?? '$textSubdued'}
           pr="$0.5"
         >
@@ -153,12 +226,28 @@ export function AmountInput({
         ) : null}
       </>
     );
-  }, [valueProps, reversible]);
+  }, [valueProps, reversible, footerSkeletonPy, footerText]);
 
   const TokenSelectorTrigger = useMemo(() => {
-    if (tokenSelectorTriggerProps?.loading) {
+    const {
+      popover: popoverProps,
+      selectedTokenImageUri,
+      selectedTokenImageRecyclingKey,
+      selectedTokenImageLoading,
+      selectedNetworkImageUri,
+      selectedTokenSymbol,
+      selectedNetworkName,
+      isCustomNetwork,
+      showNetworkIconBorder = true,
+      loading,
+      disabled,
+      onPress,
+      ...triggerStackProps
+    } = tokenSelectorTriggerProps ?? {};
+
+    if (loading) {
       return (
-        <XStack p="$3.5" alignItems="center">
+        <XStack p="$3.5" pb="$2" alignItems="center" {...triggerStackProps}>
           <Skeleton w="$7" h="$7" radius="round" />
           <Stack pl="$2" py="$1.5">
             <Skeleton h="$4" w="$10" />
@@ -167,15 +256,22 @@ export function AmountInput({
       );
     }
 
-    return (
+    const hasPopover = !!popoverProps?.content;
+    const hasOnPress = !!onPress || hasPopover;
+
+    const triggerContent = (
       <XStack
-        p="$3.5"
         alignItems="center"
+        m="$1.5"
+        mb="$0"
+        p="$2"
+        borderRadius="$2"
         userSelect="none"
-        {...(tokenSelectorTriggerProps?.selectedTokenSymbol && {
-          maxWidth: '$48',
+        {...(selectedTokenSymbol && {
+          maxWidth: '$44',
         })}
-        {...(tokenSelectorTriggerProps?.onPress && {
+        {...triggerStackProps}
+        {...(hasOnPress && {
           role: 'button',
           hoverStyle: {
             bg: '$bgHover',
@@ -184,58 +280,82 @@ export function AmountInput({
             bg: '$bgActive',
           },
         })}
-        disabled={tokenSelectorTriggerProps?.disabled}
-        onPress={tokenSelectorTriggerProps?.onPress}
+        disabled={disabled}
+        onPress={hasPopover ? undefined : onPress}
       >
         <Stack mr="$2">
-          <Image height="$7" width="$7" borderRadius="$full">
-            <Image.Source
-              source={{
-                uri: tokenSelectorTriggerProps?.selectedTokenImageUri,
-              }}
+          {selectedTokenImageLoading ? (
+            <Skeleton w="$7" h="$7" radius="round" />
+          ) : (
+            <Image
+              size="$7"
+              borderRadius="$full"
+              src={selectedTokenImageUri}
+              recyclingKey={selectedTokenImageRecyclingKey}
+              placeholder={<Stack width="100%" height="100%" />}
+              fallback={
+                <Image.Fallback
+                  borderRadius="$full"
+                  alignItems="center"
+                  justifyContent="center"
+                  bg="$gray5"
+                >
+                  <Icon
+                    size="$6"
+                    m="$1"
+                    name="CryptoCoinOutline"
+                    color="$iconSubdued"
+                  />
+                </Image.Fallback>
+              }
             />
-            <Image.Fallback
-              alignItems="center"
-              justifyContent="center"
-              bg="$gray5"
-              delayMs={1000}
-            >
-              <Icon size="$6" name="CryptoCoinOutline" color="$iconSubdued" />
-            </Image.Fallback>
-          </Image>
-          {tokenSelectorTriggerProps?.selectedNetworkImageUri ? (
+          )}
+          {selectedNetworkImageUri ? (
             <Stack
               position="absolute"
               right="$-1"
               bottom="$-1"
-              p="$0.5"
+              p={showNetworkIconBorder ? '$0.5' : '$0'}
               borderRadius="$full"
               flexShrink={1}
-              bg="$bgApp"
+              bg={showNetworkIconBorder ? '$bgApp' : '$transparent'}
             >
-              <Image height="$3" width="$3" borderRadius="$full">
-                <Image.Source
-                  source={{
-                    uri: tokenSelectorTriggerProps?.selectedNetworkImageUri,
-                  }}
-                />
-                <Image.Fallback bg="$gray5" delayMs={1000}>
-                  <Icon
-                    size="$3"
-                    name="QuestionmarkSolid"
-                    color="$iconSubdued"
-                  />
-                </Image.Fallback>
-              </Image>
+              <Image
+                size="$3"
+                borderRadius="$full"
+                src={selectedNetworkImageUri}
+                placeholder={<Stack width="100%" height="100%" />}
+                fallback={
+                  <Image.Fallback bg="$gray5" delayMs={1000}>
+                    <Icon
+                      size="$3"
+                      name="QuestionmarkSolid"
+                      color="$iconSubdued"
+                    />
+                  </Image.Fallback>
+                }
+              />
+            </Stack>
+          ) : null}
+          {isCustomNetwork && selectedNetworkName ? (
+            <Stack
+              position="absolute"
+              right="$-1"
+              bottom="$-1"
+              p={showNetworkIconBorder ? '$0.5' : '$0'}
+              borderRadius="$full"
+              flexShrink={1}
+              bg={showNetworkIconBorder ? '$bgApp' : '$transparent'}
+            >
+              <LetterAvatar size="$3" letter={selectedNetworkName[0]} />
             </Stack>
           ) : null}
         </Stack>
         <SizableText size="$headingXl" numberOfLines={1} flexShrink={1}>
-          {tokenSelectorTriggerProps?.selectedTokenSymbol ||
+          {selectedTokenSymbol ||
             intl.formatMessage({ id: ETranslations.token_selector_title })}
         </SizableText>
-        {tokenSelectorTriggerProps?.onPress &&
-        !tokenSelectorTriggerProps.disabled ? (
+        {hasOnPress && !disabled ? (
           <Icon
             flexShrink={0}
             name="ChevronDownSmallOutline"
@@ -246,15 +366,23 @@ export function AmountInput({
         ) : null}
       </XStack>
     );
-  }, [
-    intl,
-    tokenSelectorTriggerProps?.disabled,
-    tokenSelectorTriggerProps?.loading,
-    tokenSelectorTriggerProps?.onPress,
-    tokenSelectorTriggerProps?.selectedNetworkImageUri,
-    tokenSelectorTriggerProps?.selectedTokenImageUri,
-    tokenSelectorTriggerProps?.selectedTokenSymbol,
-  ]);
+
+    // Wrap with Popover if popover prop is provided
+    if (hasPopover && !disabled) {
+      return (
+        <Popover
+          title={popoverProps.title}
+          renderTrigger={triggerContent}
+          renderContent={popoverProps.content}
+          floatingPanelProps={{
+            w: '$72',
+          }}
+        />
+      );
+    }
+
+    return triggerContent;
+  }, [intl, tokenSelectorTriggerProps]);
 
   const BalanceElement = useMemo(() => {
     if (!balanceProps) {
@@ -262,57 +390,131 @@ export function AmountInput({
     }
     if (balanceProps.loading) {
       return (
-        <Stack py="$1" px="$3.5">
-          <Skeleton h="$3" w="$16" />
-        </Stack>
-      );
-    }
-    if (balanceProps.value) {
-      return (
-        <XStack
-          alignItems="center"
-          px="$3.5"
-          pb="$2"
-          onPress={balanceProps.onPress}
-          {...(enableMaxAmount && {
-            userSelect: 'none',
-            hoverStyle: {
-              bg: '$bgHover',
-            },
-            pressStyle: {
-              bg: '$bgActive',
-            },
-          })}
-          {...(balanceHelperProps && {
-            pr: '$0',
-          })}
-        >
-          {balanceProps.iconText ? (
-            <SizableText color="$textSubdued" size="$bodyMd" mr="$1">
-              {balanceProps.iconText}
-            </SizableText>
-          ) : (
-            <Icon name="WalletOutline" size="$5" color="$iconSubdued" mr="$1" />
-          )}
-          <SizableText size="$bodyMd" color="$textSubdued">
-            <NumberSizeableText
-              size="$bodyMd"
-              color="$textSubdued"
-              formatter="balance"
-            >
-              {balanceProps.value ?? 0}
-            </NumberSizeableText>
-          </SizableText>
+        <XStack m="$1" px="$2.5" py="$1" alignItems="center">
+          <Stack py={footerSize === 'medium' ? '$0.5' : '$0'}>
+            <Skeleton h="$4" w="$16" />
+          </Stack>
           {enableMaxAmount ? (
-            <SizableText pl="$1" size="$bodyMdMedium" color="$textInteractive">
-              {intl.formatMessage({ id: ETranslations.send_max })}
+            <SizableText
+              pl="$1"
+              size={footerTextMedium}
+              color="$textPlaceholder"
+            >
+              {maxAmountText ??
+                intl.formatMessage({ id: ETranslations.send_max })}
             </SizableText>
           ) : null}
         </XStack>
       );
     }
+    if (balanceProps.value) {
+      let balanceLeadingElement: ReactElement | null = null;
+      if (balanceProps.iconText) {
+        balanceLeadingElement = (
+          <SizableText color="$textSubdued" size={footerText} mr="$1">
+            {balanceProps.iconText}
+          </SizableText>
+        );
+      } else if (!balanceProps.hideIcon) {
+        balanceLeadingElement = (
+          <Icon name="WalletOutline" size="$4" color="$iconSubdued" mr="$1" />
+        );
+      }
+      // Presses are ignored while the action's request is in flight, so a
+      // refresh cannot be queued twice; the tint still reads as actionable.
+      const balanceActionPress = balanceProps.actionLoading
+        ? undefined
+        : balanceProps.onPress;
+      const balanceActionColor = balanceProps.onPress
+        ? '$textInteractive'
+        : '$textPlaceholder';
+      const contentComponent = (
+        <XStack
+          alignItems="center"
+          m="$1"
+          px="$2.5"
+          py="$1"
+          borderRadius={6}
+          onPress={balanceActionPress}
+          // A button while it has an action, so a surrounding press target
+          // leaves the press to it.
+          role={balanceActionPress ? 'button' : undefined}
+          testID={balanceProps.testID}
+          {...(enableMaxAmount && balanceActionPress
+            ? {
+                userSelect: 'none',
+                hoverStyle: {
+                  bg: '$bgHover',
+                },
+                pressStyle: {
+                  bg: '$bgActive',
+                },
+              }
+            : undefined)}
+          {...(balanceHelperProps && {
+            px: '$1.5',
+            mr: '$-2',
+          })}
+        >
+          {balanceLeadingElement}
+          <>
+            <NumberSizeableText
+              size={footerText}
+              color="$textSubdued"
+              formatter="balance"
+            >
+              {balanceProps.value ?? 0}
+            </NumberSizeableText>
+          </>
+          {balanceProps.tokenSymbol ? (
+            <SizableText pl="$1" size={footerText} color="$textSubdued">
+              {balanceProps.tokenSymbol}
+            </SizableText>
+          ) : null}
+          {enableMaxAmount && balanceProps.actionIconName ? (
+            <Stack ml="$1">
+              <SpinningIcon
+                name={balanceProps.actionIconName}
+                spinning={!!balanceProps.actionLoading}
+                color={balanceActionColor}
+              />
+            </Stack>
+          ) : null}
+          {enableMaxAmount && !balanceProps.actionIconName ? (
+            <SizableText
+              pl="$1"
+              size={footerTextMedium}
+              color={balanceActionColor}
+            >
+              {maxAmountText ??
+                intl.formatMessage({ id: ETranslations.send_max })}
+            </SizableText>
+          ) : null}
+        </XStack>
+      );
+      if (balanceProps.popoverContent) {
+        return (
+          <Popover
+            title=""
+            showHeader={false}
+            renderContent={() => balanceProps.popoverContent}
+            renderTrigger={contentComponent}
+          />
+        );
+      }
+      return contentComponent;
+    }
     return null;
-  }, [balanceHelperProps, balanceProps, enableMaxAmount, intl]);
+  }, [
+    balanceHelperProps,
+    balanceProps,
+    enableMaxAmount,
+    footerSize,
+    footerText,
+    footerTextMedium,
+    intl,
+    maxAmountText,
+  ]);
 
   const balanceHelper = useMemo(() => {
     if (!balanceHelperProps) {
@@ -321,9 +523,9 @@ export function AmountInput({
 
     return (
       <Stack
-        pl="$2"
-        pr="$3"
-        pb="$2"
+        mx="$2"
+        p="$1"
+        borderRadius={6}
         {...(balanceHelperProps?.onPress && {
           hoverStyle: {
             bg: '$bgHover',
@@ -334,7 +536,7 @@ export function AmountInput({
         })}
         onPress={balanceHelperProps?.onPress}
       >
-        <Icon name="InfoCircleOutline" color="$iconSubdued" size="$5" />
+        <Icon name="InfoCircleOutline" color="$iconSubdued" size="$4" />
       </Stack>
     );
   }, [balanceHelperProps]);
@@ -349,16 +551,17 @@ export function AmountInput({
       borderCurve="continuous"
       {...rest}
     >
-      <XStack>
+      <XStack alignItems="center">
         {InputElement}
         {TokenSelectorTrigger}
       </XStack>
-      <XStack justifyContent="space-between">
+      <XStack alignItems="center" justifyContent="space-between">
         <XStack
           alignItems="center"
-          px="$3.5"
-          pb="$2"
-          flex={1}
+          m="$1"
+          px="$2.5"
+          py="$1"
+          borderRadius={6}
           disabled={balanceProps?.loading}
           onPress={valueProps?.onPress}
           {...(reversible && {

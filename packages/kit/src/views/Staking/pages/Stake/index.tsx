@@ -1,85 +1,571 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { ReactElement } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { Page } from '@onekeyhq/components';
+import { Alert, Page, Spinner } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import { useAppRoute } from '@onekeyhq/kit/src/hooks/useAppRoute';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
+import { useEarnActions } from '@onekeyhq/kit/src/states/jotai/contexts/earn/actions';
+import type { IEarnStakeConfirmParams } from '@onekeyhq/kit/src/views/Staking/earnDepositTask/types';
+import { EJotaiContextStoreNames } from '@onekeyhq/kit-bg/src/states/jotai/atoms/jotaiContextStoreMap';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import type {
+import {
+  EModalRoutes,
   EModalStakingRoutes,
-  IModalStakingParamList,
+  type IModalStakingParamList,
 } from '@onekeyhq/shared/src/routes';
-import { formatMillisecondsToBlocks } from '@onekeyhq/shared/src/utils/dateUtils';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 import { EEarnProviderEnum } from '@onekeyhq/shared/types/earn';
 import type { IFeeUTXO } from '@onekeyhq/shared/types/fee';
-import { EEarnLabels } from '@onekeyhq/shared/types/staking';
+import {
+  EApproveType,
+  EEarnLabels,
+  type IEarnTokenInfo,
+  type IEarnTokenItem,
+} from '@onekeyhq/shared/types/staking';
+import type { IToken } from '@onekeyhq/shared/types/token';
 
-import { UniversalStake } from '../../components/UniversalStake';
-import { useProviderLabel } from '../../hooks/useProviderLabel';
+import { DiscoveryBrowserProviderMirror } from '../../../Discovery/components/DiscoveryBrowserProviderMirror';
+import { EarnProviderMirror } from '../../../Earn/EarnProviderMirror';
+import { RetainedTaskFallback } from '../../components/EarnProtocolForms/RetainedTaskFallback';
+import { EarnStakeForm } from '../../components/EarnProtocolForms/Stake';
+import { findRetainedDepositAsset } from '../../earnDepositTask/retainedAsset';
+import {
+  getDepositTaskOwnerKey,
+  useRetainedDepositTask,
+} from '../../earnDepositTask/useRetainedDepositTask';
+import { useEtherFiStakeApproval } from '../../hooks/useEtherFiStakeApproval';
+import { useStakeAssets } from '../../hooks/useStakeAssets';
 import { useUniversalStake } from '../../hooks/useUniversalHooks';
-import { buildLocalTxStatusSyncId } from '../../utils/utils';
+import {
+  buildStakeTokenUniqueKey,
+  resolveEarnStakeRequestSymbol,
+  resolveEarnStakeType,
+  resolveNativeEarnProtocolSymbol,
+  resolveSelectedStakeAsset,
+  resolveStakeTokenAddress,
+  resolveWrappedStakeAsset,
+} from '../../utils/utils';
 
-const StakePage = () => {
+function BasicStakePage() {
   const route = useAppRoute<
     IModalStakingParamList,
     EModalStakingRoutes.Stake
   >();
-  const { accountId, networkId, details, onSuccess } = route.params;
-  const { token, provider, rewardToken } = details;
-  const { balanceParsed, price } = token;
-  const tokenInfo = token.info;
+  const {
+    accountId,
+    networkId,
+    tokenInfo,
+    protocolInfo,
+    currentAllowance,
+    onSuccess,
+  } = route.params;
+  const providerName = protocolInfo?.provider || '';
+  const retainedOwnerKey = getDepositTaskOwnerKey({
+    accountId,
+    accountAddress: protocolInfo?.earnAccount?.accountAddress,
+    networkId,
+    provider: providerName,
+    vault: protocolInfo?.vault,
+  });
+  const retained = useRetainedDepositTask(retainedOwnerKey);
+  const isEtherFiProvider = earnUtils.isEtherFiProvider({ providerName });
+  const retainedTask =
+    !isEtherFiProvider && retained.status === 'ready' ? retained.value : null;
+  const appNavigation = useAppNavigation();
+  const isNativeProvider = useMemo(
+    () => earnUtils.isNativeProvider({ providerName }),
+    [providerName],
+  );
+  const supportsWrappedStake = isNativeProvider || isEtherFiProvider;
+  const [selectedStakeAsset, setSelectedStakeAsset] = useState<
+    IEarnTokenItem | undefined
+  >(undefined);
+  const stakeAssetsSymbol = useMemo(
+    () =>
+      resolveNativeEarnProtocolSymbol({
+        isNativeProvider,
+        protocolSymbol: protocolInfo?.symbol,
+      }),
+    [isNativeProvider, protocolInfo?.symbol],
+  );
 
-  const actionTag = buildLocalTxStatusSyncId(details);
+  const nativeWrapSelectedRef = useRef(false);
+  const {
+    result: stakeAssetsList,
+    isLoading: isStakeAssetsLoading,
+    run: retryStakeAssets,
+    scopeKey: stakeAssetsScopeKey,
+    wrappedToken,
+    isWrappedTokenLoading,
+    retryWrappedToken,
+  } = useStakeAssets({
+    enabled: supportsWrappedStake,
+    accountId,
+    networkId,
+    providerName,
+    symbol: stakeAssetsSymbol,
+    vault: protocolInfo?.vault,
+    nativeWrapSelectedRef,
+  });
+
+  const selectableStakeAssets = useMemo(() => {
+    return stakeAssetsList?.scopeKey === stakeAssetsScopeKey &&
+      stakeAssetsList.isCurrentScope()
+      ? stakeAssetsList.assets
+      : [];
+  }, [stakeAssetsList, stakeAssetsScopeKey]);
+  const stakeAssetsError =
+    isEtherFiProvider &&
+    isStakeAssetsLoading !== true &&
+    stakeAssetsList?.scopeKey === stakeAssetsScopeKey &&
+    stakeAssetsList.isCurrentScope() &&
+    stakeAssetsList.status === 'error';
+
+  const activeStakeAsset = retainedTask
+    ? findRetainedDepositAsset({
+        assets: selectableStakeAssets,
+        networkId,
+        inputTokenAddress: retainedTask.task.identity.inputTokenAddress,
+      })
+    : resolveSelectedStakeAsset({
+        assets: selectableStakeAssets,
+        selectedToken: selectedStakeAsset?.info,
+        initialToken: tokenInfo?.token,
+      });
+
+  const effectiveStakeTokenInfo = useMemo(() => {
+    if (!tokenInfo || !activeStakeAsset) {
+      return tokenInfo;
+    }
+    return {
+      ...tokenInfo,
+      balanceParsed: activeStakeAsset.balanceParsed || '0',
+      price: activeStakeAsset.price || '0',
+      token: {
+        ...tokenInfo.token,
+        ...activeStakeAsset.info,
+      } as IEarnTokenInfo['token'],
+    };
+  }, [activeStakeAsset, tokenInfo]);
+
+  const selectedStakeTokenAddress = useMemo(
+    () =>
+      resolveStakeTokenAddress({
+        address: effectiveStakeTokenInfo?.token.address,
+        isNative: effectiveStakeTokenInfo?.token.isNative,
+      }),
+    [
+      effectiveStakeTokenInfo?.token.address,
+      effectiveStakeTokenInfo?.token.isNative,
+    ],
+  );
+
+  const wrappedStakeAsset = useMemo(() => {
+    if (!supportsWrappedStake) {
+      return undefined;
+    }
+    return (
+      resolveWrappedStakeAsset({
+        assets: selectableStakeAssets,
+        networkId,
+        providerName,
+      }) ?? (wrappedToken ? { info: wrappedToken } : undefined)
+    );
+  }, [
+    supportsWrappedStake,
+    selectableStakeAssets,
+    networkId,
+    providerName,
+    wrappedToken,
+  ]);
+
+  const stakeType = useMemo(
+    () =>
+      resolveEarnStakeType({
+        providerName,
+        tokenSymbol: effectiveStakeTokenInfo?.token.symbol,
+        vaultSymbol: stakeAssetsSymbol,
+        tokenIsNative: effectiveStakeTokenInfo?.token?.isNative,
+      }),
+    [
+      effectiveStakeTokenInfo?.token?.isNative,
+      effectiveStakeTokenInfo?.token.symbol,
+      providerName,
+      stakeAssetsSymbol,
+    ],
+  );
+  useLayoutEffect(() => {
+    nativeWrapSelectedRef.current = isNativeProvider && stakeType === 'wrap';
+  }, [isNativeProvider, stakeType]);
+
+  const stakeRequestSymbol = useMemo(
+    () =>
+      resolveEarnStakeRequestSymbol({
+        providerName,
+        protocolSymbol: stakeAssetsSymbol || protocolInfo?.symbol,
+        tokenSymbol:
+          effectiveStakeTokenInfo?.token.symbol || tokenInfo?.token.symbol,
+        tokenIsNative: effectiveStakeTokenInfo?.token?.isNative,
+        wrappedTokenSymbol: wrappedStakeAsset?.info.symbol,
+      }),
+    [
+      effectiveStakeTokenInfo?.token?.isNative,
+      effectiveStakeTokenInfo?.token.symbol,
+      providerName,
+      wrappedStakeAsset?.info.symbol,
+      protocolInfo?.symbol,
+      stakeAssetsSymbol,
+      tokenInfo?.token.symbol,
+    ],
+  );
+
+  const selectedStakeTokenUniqueKey = useMemo(() => {
+    if (activeStakeAsset?.info) {
+      return buildStakeTokenUniqueKey({
+        uniqueKey: activeStakeAsset.info.uniqueKey,
+        address: activeStakeAsset.info.address,
+        symbol: activeStakeAsset.info.symbol,
+        isNative: activeStakeAsset.info.isNative,
+      });
+    }
+    return buildStakeTokenUniqueKey({
+      uniqueKey: effectiveStakeTokenInfo?.token.uniqueKey,
+      address: effectiveStakeTokenInfo?.token.address,
+      symbol: effectiveStakeTokenInfo?.token.symbol,
+      isNative: effectiveStakeTokenInfo?.token.isNative,
+    });
+  }, [effectiveStakeTokenInfo?.token, activeStakeAsset?.info]);
+
+  const token = effectiveStakeTokenInfo?.token as IToken;
+  const selectedStakeApproval = useEtherFiStakeApproval({
+    enabled: isEtherFiProvider,
+    networkId,
+    provider: providerName,
+    symbol:
+      stakeType === 'wrap'
+        ? wrappedStakeAsset && activeStakeAsset?.info.symbol
+        : activeStakeAsset?.info.symbol,
+    vault: protocolInfo?.vault,
+    wrappedNative: stakeType === 'wrap',
+  });
+  const stakeApprove = isEtherFiProvider
+    ? selectedStakeApproval.approve
+    : protocolInfo?.approve;
+  const missingWrappedStakeAsset = Boolean(
+    supportsWrappedStake &&
+    stakeType === 'wrap' &&
+    isStakeAssetsLoading !== true &&
+    !isWrappedTokenLoading &&
+    stakeAssetsList?.scopeKey === stakeAssetsScopeKey &&
+    stakeAssetsList.isCurrentScope() &&
+    stakeAssetsList.status === 'success' &&
+    !wrappedStakeAsset,
+  );
+  const wrappedStakeAssetsError = Boolean(
+    isNativeProvider &&
+    stakeType === 'wrap' &&
+    isStakeAssetsLoading !== true &&
+    stakeAssetsList?.scopeKey === stakeAssetsScopeKey &&
+    stakeAssetsList.isCurrentScope() &&
+    stakeAssetsList.status === 'error',
+  );
+  const isStakeAssetReady =
+    (stakeType !== 'wrap' ||
+      Boolean(
+        wrappedStakeAsset &&
+        stakeAssetsList?.scopeKey === stakeAssetsScopeKey &&
+        stakeAssetsList.isCurrentScope() &&
+        stakeAssetsList.status === 'success' &&
+        isStakeAssetsLoading !== true,
+      )) &&
+    (!isEtherFiProvider ||
+      Boolean(
+        activeStakeAsset &&
+        stakeApprove?.approveTarget &&
+        stakeApprove.approveType,
+      ));
+  const approveSpenderAddress = useMemo(
+    () =>
+      earnUtils.resolveEarnApproveSpenderAddress({
+        providerName: protocolInfo?.provider || '',
+        verifiedProtocolVault: protocolInfo?.vault,
+        backendApproveTarget: stakeApprove?.approveTarget,
+      }),
+    [protocolInfo?.provider, protocolInfo?.vault, stakeApprove?.approveTarget],
+  );
+  const effectiveApproveType = useMemo(() => {
+    return earnUtils.resolveEarnApproveType({
+      providerName: protocolInfo?.provider || '',
+      networkId,
+      tokenIsNative: effectiveStakeTokenInfo?.token?.isNative,
+      approveSpenderAddress,
+      backendApproveType: stakeApprove?.approveType,
+    });
+  }, [
+    protocolInfo?.provider,
+    stakeApprove?.approveType,
+    effectiveStakeTokenInfo?.token?.isNative,
+    approveSpenderAddress,
+    networkId,
+  ]);
+
+  const allowanceScopeKey = [
+    accountId,
+    networkId,
+    effectiveApproveType,
+    approveSpenderAddress,
+    effectiveStakeTokenInfo?.token.address,
+  ].join(':');
+
+  const { result: allowanceResult } = usePromiseResult(
+    async () => {
+      if (
+        !effectiveApproveType ||
+        !approveSpenderAddress ||
+        !effectiveStakeTokenInfo?.token?.address ||
+        effectiveStakeTokenInfo?.token?.isNative
+      ) {
+        return undefined;
+      }
+      const { allowanceParsed } =
+        await backgroundApiProxy.serviceStaking.fetchTokenAllowance({
+          accountId,
+          networkId,
+          spenderAddress: earnUtils.resolveEarnAllowanceSpenderAddress({
+            providerName,
+            networkId,
+            approveType: effectiveApproveType,
+            approveSpenderAddress,
+          }),
+          tokenAddress: effectiveStakeTokenInfo.token.address,
+        });
+
+      return { allowanceParsed, scopeKey: allowanceScopeKey };
+    },
+    [
+      allowanceScopeKey,
+      accountId,
+      networkId,
+      providerName,
+      approveSpenderAddress,
+      effectiveApproveType,
+      effectiveStakeTokenInfo?.token?.isNative,
+      effectiveStakeTokenInfo?.token.address,
+    ],
+    {
+      watchLoading: true,
+    },
+  );
+
+  const selectedTokenAllowance =
+    allowanceResult?.scopeKey === allowanceScopeKey
+      ? allowanceResult?.allowanceParsed
+      : undefined;
+
+  const { removePermitCache } = useEarnActions().current;
+
+  const actionTag = protocolInfo?.stakeTag || '';
   const [btcFeeRate, setBtcFeeRate] = useState<string | undefined>();
   const btcFeeRateInit = useRef<boolean>(false);
 
   const onFeeRateChange = useMemo(() => {
     if (
-      provider.name.toLowerCase() === EEarnProviderEnum.Babylon.toLowerCase()
+      providerName.toLowerCase() === EEarnProviderEnum.Babylon.toLowerCase()
     ) {
       return (value: string) => setBtcFeeRate(value);
     }
-  }, [provider.name]);
+  }, [providerName]);
 
-  const btcStakingTerm = useMemo<number | undefined>(() => {
-    if (provider?.minStakeTerm) {
-      return formatMillisecondsToBlocks(provider.minStakeTerm);
+  const handleStake = useUniversalStake({
+    accountId,
+    networkId,
+    scopeKey: [
+      providerName,
+      protocolInfo?.vault,
+      selectedStakeTokenAddress,
+      stakeType,
+    ].join('|'),
+  });
+
+  const handleOpenStakeTokenSelector = useCallback(() => {
+    if (!accountId || !stakeAssetsSymbol) {
+      return;
     }
-    return undefined;
-  }, [provider]);
+    let currentAddress = effectiveStakeTokenInfo?.token.address;
+    if (effectiveStakeTokenInfo?.token.isNative) {
+      currentAddress = 'native';
+    }
+    if (activeStakeAsset?.info) {
+      currentAddress = activeStakeAsset.info.isNative
+        ? 'native'
+        : activeStakeAsset.info.address;
+    }
 
-  const handleStake = useUniversalStake({ accountId, networkId });
-  const appNavigation = useAppNavigation();
+    appNavigation.pushModal(EModalRoutes.StakingModal, {
+      screen: EModalStakingRoutes.EarnTokenSelect,
+      params: {
+        networkId,
+        accountId,
+        provider: providerName,
+        symbol: stakeAssetsSymbol,
+        vault: protocolInfo?.vault || undefined,
+        action: 'stake' as const,
+        currentTokenAddress: currentAddress,
+        onSelect: (item: IEarnTokenItem) => {
+          setSelectedStakeAsset(item);
+        },
+      },
+    });
+  }, [
+    accountId,
+    appNavigation,
+    effectiveStakeTokenInfo?.token.address,
+    effectiveStakeTokenInfo?.token.isNative,
+    networkId,
+    providerName,
+    protocolInfo?.vault,
+    activeStakeAsset?.info,
+    stakeAssetsSymbol,
+  ]);
+
+  const stakeTokenSelectorTriggerProps = useMemo(() => {
+    if (!supportsWrappedStake || !selectableStakeAssets.length) {
+      return undefined;
+    }
+
+    return {
+      disabled: selectableStakeAssets.length <= 1,
+      onPress:
+        selectableStakeAssets.length > 1
+          ? handleOpenStakeTokenSelector
+          : undefined,
+    };
+  }, [
+    handleOpenStakeTokenSelector,
+    supportsWrappedStake,
+    selectableStakeAssets.length,
+  ]);
+
   const onConfirm = useCallback(
-    async (amount: string) => {
-      await handleStake({
+    async (
+      {
         amount,
-        symbol: tokenInfo.symbol.toUpperCase(),
-        provider: provider.name,
+        approveType,
+        permitSignature,
+        unsignedMessage,
+        message,
+        effectiveApy,
+        validatorPubkey,
+        stakeType: confirmStakeType,
+        taskMode,
+        taskAccountAddress,
+        resumeTaskState,
+        directDepositTask,
+        prepareWrappedDeposit,
+        beforeDepositTaskSend,
+        canSendDepositTask,
+        onDepositTaskReady,
+        onDepositTaskChange,
+        onDepositTaskSettled,
+        canRecoverDepositRecording,
+        onStepChange,
+        onWrapStateChange,
+      }: IEarnStakeConfirmParams,
+      isActionCurrent?: () => boolean,
+    ) => {
+      if (!token || !isStakeAssetReady) {
+        // Nothing was started, so the form keeps what the user typed.
+        return false;
+      }
+      const effectiveStakeType = confirmStakeType ?? stakeType;
+      return handleStake({
+        isActionCurrent,
+        amount,
+        approveType,
+        permitSignature,
+        unsignedMessage,
+        message,
+        effectiveApy,
+        validatorPublicKey: validatorPubkey,
+        stakeType: effectiveStakeType,
+        taskMode,
+        taskAccountAddress,
+        resumeTaskState,
+        directDepositTask,
+        prepareWrappedDeposit,
+        beforeDepositTaskSend,
+        canSendDepositTask,
+        onDepositTaskReady,
+        onDepositTaskChange,
+        onDepositTaskSettled,
+        canRecoverDepositRecording,
+        postWrapStakeToken:
+          effectiveStakeType === 'wrap' ? wrappedStakeAsset?.info : undefined,
+        postWrapApproveSpenderAddress:
+          effectiveStakeType === 'wrap' ? approveSpenderAddress : undefined,
+        symbol: stakeRequestSymbol,
+        provider: providerName,
+        inputTokenAddress: selectedStakeTokenAddress,
         stakingInfo: {
           label: EEarnLabels.Stake,
-          protocol: provider.name,
-          protocolLogoURI: provider.logoURI,
-          send: { token: tokenInfo, amount },
+          protocol: earnUtils.getEarnProviderName({
+            providerName,
+          }),
+          protocolLogoURI: protocolInfo?.providerDetail.logoURI,
+          send: { token, amount },
           tags: [actionTag],
         },
-        term: btcStakingTerm,
+        onStepChange,
+        onWrapStateChange,
+        // TODO: remove term after babylon remove term
+        term: undefined,
         feeRate: Number(btcFeeRate) > 0 ? Number(btcFeeRate) : undefined,
+        protocolVault: earnUtils.shouldSendEarnProtocolVault({
+          providerName,
+        })
+          ? protocolInfo?.vault
+          : undefined,
         onSuccess: async (txs) => {
           appNavigation.pop();
           defaultLogger.staking.page.staking({
-            token: tokenInfo,
-            stakingProtocol: provider.name,
+            token,
+            stakingProtocol: providerName,
           });
           const tx = txs[0];
+          if (approveType === EApproveType.Permit && permitSignature) {
+            removePermitCache({
+              accountId,
+              networkId,
+              providerName,
+              approveSpenderAddress:
+                earnUtils.resolveEarnAllowanceSpenderAddress({
+                  providerName,
+                  networkId,
+                  approveType,
+                  approveSpenderAddress,
+                }),
+              tokenAddress: effectiveStakeTokenInfo?.token.address || '',
+              amount,
+            });
+          }
           if (
             tx &&
-            provider.name.toLowerCase() ===
+            providerName.toLowerCase() ===
               EEarnProviderEnum.Babylon.toLowerCase()
           ) {
             await backgroundApiProxy.serviceStaking.addBabylonTrackingItem({
@@ -88,6 +574,9 @@ const StakePage = () => {
               createAt: Date.now(),
               accountId,
               networkId,
+              amount,
+              // TODO: remove term after babylon remove term
+              minStakeTerm: undefined,
             });
           }
           onSuccess?.();
@@ -96,43 +585,28 @@ const StakePage = () => {
     },
     [
       handleStake,
-      appNavigation,
-      tokenInfo,
-      provider,
+      isStakeAssetReady,
+      token,
+      stakeRequestSymbol,
+      providerName,
+      protocolInfo?.providerDetail.logoURI,
+      protocolInfo?.vault,
       actionTag,
+      btcFeeRate,
+      appNavigation,
       onSuccess,
-      btcStakingTerm,
+      removePermitCache,
       accountId,
       networkId,
-      btcFeeRate,
+      effectiveStakeTokenInfo?.token.address,
+      selectedStakeTokenAddress,
+      stakeType,
+      wrappedStakeAsset,
+      approveSpenderAddress,
     ],
   );
 
   const intl = useIntl();
-  const providerLabel = useProviderLabel(provider.name);
-
-  const isReachBabylonCap = useMemo<boolean | undefined>(() => {
-    if (provider && provider.name === EEarnProviderEnum.Babylon.toLowerCase()) {
-      return provider.stakeDisable;
-    }
-    return false;
-  }, [provider]);
-
-  const showEstReceive = useMemo<boolean>(
-    () => provider.name.toLowerCase() === EEarnProviderEnum.Lido.toLowerCase(),
-    [provider],
-  );
-
-  const { result: estimateFeeResp } = usePromiseResult(async () => {
-    const resp = await backgroundApiProxy.serviceStaking.estimateFee({
-      networkId,
-      provider: provider.name,
-      symbol: tokenInfo.symbol,
-      action: 'stake',
-      amount: '1',
-    });
-    return resp;
-  }, [networkId, provider.name, tokenInfo.symbol]);
 
   const { result: estimateFeeUTXO } = usePromiseResult(async () => {
     if (!networkUtils.isBTCNetwork(networkId)) {
@@ -164,45 +638,150 @@ const StakePage = () => {
       btcFeeRateInit.current = true;
     }
   }, [estimateFeeUTXO]);
+  const tokenSymbol = effectiveStakeTokenInfo?.token.symbol || '';
+  const balanceParsed = effectiveStakeTokenInfo?.balanceParsed || '';
+  const decimals =
+    protocolInfo?.protocolInputDecimals ??
+    effectiveStakeTokenInfo?.token.decimals ??
+    0;
+
+  let retainedView: ReactElement | undefined;
+  if (!isEtherFiProvider && retained.status === 'checking') {
+    retainedView = <Spinner />;
+  } else if (!isEtherFiProvider && retained.status === 'unavailable') {
+    retainedView = (
+      <Alert
+        type="critical"
+        title={intl.formatMessage({
+          id: ETranslations.global_an_error_occurred,
+        })}
+        action={{
+          primary: intl.formatMessage({ id: ETranslations.global_retry }),
+          onPrimaryPress: () => {
+            retained.retry();
+            void retryStakeAssets();
+          },
+        }}
+      />
+    );
+  } else if (retainedTask && !activeStakeAsset) {
+    retainedView = (
+      <RetainedTaskFallback
+        ownerKey={retainedOwnerKey}
+        retainedTask={retainedTask}
+        assetsLoading={isStakeAssetsLoading !== false}
+        onRetryAssets={() => void retryStakeAssets()}
+      />
+    );
+  }
 
   return (
-    <Page scrollEnabled>
+    <Page scrollEnabled scrollProps={{ keyboardShouldPersistTaps: 'handled' }}>
       <Page.Header
         title={intl.formatMessage(
-          { id: ETranslations.earn_stake_token },
-          { 'token': tokenInfo.symbol },
+          { id: ETranslations.earn_earn_token },
+          { token: tokenSymbol },
         )}
       />
       <Page.Body>
-        <UniversalStake
-          decimals={details.token.info.decimals}
-          details={details}
-          apr={Number(provider.apr) > 0 ? provider.apr : undefined}
-          price={price}
-          balance={balanceParsed}
-          minAmount={provider.minStakeAmount}
-          maxAmount={provider.maxStakeAmount}
-          minStakeTerm={provider.minStakeTerm}
-          minStakeBlocks={provider.minStakeBlocks}
-          tokenImageUri={tokenInfo.logoURI}
-          tokenSymbol={tokenInfo.symbol}
-          providerLogo={provider.logoURI}
-          providerName={provider.name}
-          providerLabel={providerLabel}
-          isReachBabylonCap={isReachBabylonCap}
-          isDisabled={isReachBabylonCap}
-          showEstReceive={showEstReceive}
-          estReceiveToken={rewardToken}
-          estReceiveTokenRate={provider.lidoStTokenRate}
-          onConfirm={onConfirm}
-          minTransactionFee={provider.minTransactionFee}
-          estimateFeeResp={estimateFeeResp}
-          estimateFeeUTXO={estimateFeeUTXO}
-          onFeeRateChange={onFeeRateChange}
-        />
+        {retainedView || (
+          <EarnStakeForm
+            retainedTask={retainedTask}
+            showStandaloneKeyboardFooter
+            key={`stake-input-${selectedStakeTokenUniqueKey || tokenInfo?.token?.uniqueKey || 'default'}`}
+            accountId={accountId}
+            networkId={networkId}
+            decimals={decimals}
+            balance={balanceParsed}
+            tokenImageUri={token?.logoURI}
+            tokenSymbol={token?.symbol}
+            providerLogo={protocolInfo?.providerDetail.logoURI}
+            providerName={protocolInfo?.provider}
+            onConfirm={onConfirm}
+            isDisabled={!isStakeAssetReady}
+            beforeFooter={
+              <>
+                {stakeAssetsError ||
+                wrappedStakeAssetsError ||
+                missingWrappedStakeAsset ||
+                selectedStakeApproval.error ? (
+                  <Alert
+                    type="critical"
+                    title={intl.formatMessage({
+                      id: ETranslations.global_an_error_occurred,
+                    })}
+                    action={{
+                      primary: intl.formatMessage({
+                        id: ETranslations.global_retry,
+                      }),
+                      onPrimaryPress: () => {
+                        if (
+                          stakeAssetsError ||
+                          wrappedStakeAssetsError ||
+                          missingWrappedStakeAsset
+                        ) {
+                          void retryStakeAssets();
+                          void retryWrappedToken();
+                        }
+                        if (selectedStakeApproval.error) {
+                          void selectedStakeApproval.retry();
+                        }
+                      },
+                    }}
+                  />
+                ) : null}
+              </>
+            }
+            approveType={effectiveApproveType}
+            currentAllowance={
+              isEtherFiProvider
+                ? selectedTokenAllowance
+                : (allowanceResult?.allowanceParsed ?? currentAllowance)
+            }
+            minTransactionFee={protocolInfo?.minTransactionFee}
+            estimateFeeUTXO={estimateFeeUTXO}
+            onFeeRateChange={onFeeRateChange}
+            tokenInfo={effectiveStakeTokenInfo}
+            protocolInfo={protocolInfo}
+            stakeType={stakeType}
+            approveTarget={{
+              accountId,
+              networkId,
+              spenderAddress: approveSpenderAddress,
+              token: effectiveStakeTokenInfo?.token,
+            }}
+            postWrapApproveTarget={
+              stakeType === 'wrap'
+                ? {
+                    spenderAddress: approveSpenderAddress,
+                    token: wrappedStakeAsset?.info,
+                  }
+                : undefined
+            }
+            tokenSelectorTriggerProps={stakeTokenSelectorTriggerProps}
+            requestSymbol={stakeRequestSymbol}
+            transactionInputTokenAddress={selectedStakeTokenAddress}
+          />
+        )}
       </Page.Body>
     </Page>
   );
-};
+}
 
-export default StakePage;
+export default function StakePage() {
+  return (
+    <AccountSelectorProviderMirror
+      config={{
+        sceneName: EAccountSelectorSceneName.home,
+        sceneUrl: '',
+      }}
+      enabledNum={[0]}
+    >
+      <EarnProviderMirror storeName={EJotaiContextStoreNames.earn}>
+        <DiscoveryBrowserProviderMirror>
+          <BasicStakePage />
+        </DiscoveryBrowserProviderMirror>
+      </EarnProviderMirror>
+    </AccountSelectorProviderMirror>
+  );
+}

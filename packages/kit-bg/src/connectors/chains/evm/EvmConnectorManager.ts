@@ -1,10 +1,16 @@
 import { injected } from '@wagmi/core';
-import { createStore as createMipd } from 'mipd';
+import { isNil, isNumber } from 'lodash';
 
+import { IMPL_EVM } from '@onekeyhq/shared/src/engine/engineConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import type { EventData } from '@onekeyhq/shared/src/eventBus/WagmiEventEmitter';
 import { createEmitter } from '@onekeyhq/shared/src/eventBus/WagmiEventEmitter';
-import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
+import {
+  getEIP6963Providers,
+  requestEIP6963Providers,
+} from '@onekeyhq/shared/src/utils/eip6963ProviderUtils';
 import { uidForWagmi } from '@onekeyhq/shared/src/utils/miscUtils';
+import { waitForDataLoaded } from '@onekeyhq/shared/src/utils/promiseUtils';
 import type {
   IExternalConnectionInfo,
   IExternalConnectionInfoEvmEIP6963,
@@ -12,39 +18,28 @@ import type {
   IExternalWalletProviderEvm,
 } from '@onekeyhq/shared/types/externalWallet.types';
 
+import type { IBackgroundApi } from '../../../apis/IBackgroundApi';
 import type { ConnectorEventMap, CreateConnectorFn } from '@wagmi/core';
-import type { Store } from 'mipd';
+import type { Chain } from 'viem';
 
 export class EvmConnectorManager {
-  _mipd: Store | undefined;
+  backgroundApi: IBackgroundApi;
 
-  private get mipdStore() {
-    const multiInjectedProviderDiscovery = true;
-    if (!this._mipd) {
-      this._mipd =
-        typeof window !== 'undefined' && multiInjectedProviderDiscovery
-          ? createMipd()
-          : undefined;
-    }
-    checkIsDefined(this._mipd);
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    return this._mipd!;
+  constructor({ backgroundApi }: { backgroundApi: IBackgroundApi }) {
+    this.backgroundApi = backgroundApi;
   }
 
-  providerDetailToConnector(
+  private findProviderDetail(
     providerDetail: IExternalConnectionInfoEvmEIP6963,
-  ): CreateConnectorFn<any> {
-    // save info to dbAccount
+  ) {
     const { info } = providerDetail;
 
-    // find provider by info.rdns which is saved in dbAccount
-    // TODO mipd auto discovery by subscribe
-    let providerDetailFound = this.mipdStore?.findProvider({
-      rdns: info.rdns,
-    });
-    // uuid not matched, should find provider by uuid & rdns
+    const allProvidersDetail = getEIP6963Providers();
+    let providerDetailFound = allProvidersDetail.find(
+      (item) => item.info.rdns === info.rdns,
+    );
+
     if (providerDetailFound?.info.uuid !== info.uuid) {
-      const allProvidersDetail = this.mipdStore.getProviders();
       let detail = allProvidersDetail.find(
         (item) => item.info.uuid === info.uuid && item.info.rdns === info.rdns,
       );
@@ -59,11 +54,35 @@ export class EvmConnectorManager {
       providerDetailFound = detail || providerDetailFound;
     }
 
+    return providerDetailFound;
+  }
+
+  async providerDetailToConnector(
+    providerDetail: IExternalConnectionInfoEvmEIP6963,
+  ): Promise<CreateConnectorFn<any>> {
+    requestEIP6963Providers();
+
+    let providerDetailFound = this.findProviderDetail(providerDetail);
+    if (!providerDetailFound) {
+      await waitForDataLoaded({
+        data: () => {
+          requestEIP6963Providers();
+          return this.findProviderDetail(providerDetail);
+        },
+        logName: 'evm_eip6963_provider_detail',
+        wait: 120,
+        timeout: 1200,
+      }).catch(() => undefined);
+      providerDetailFound = this.findProviderDetail(providerDetail);
+    }
+
+    const { info } = providerDetail;
     const provider = providerDetailFound?.provider;
-    // const provider2 = providerDetail.provider as any;
 
     if (!provider) {
-      throw new Error(`EVM EIP6963 provider not found: ${info.rdns}`);
+      throw new OneKeyLocalError(
+        `EVM EIP6963 provider not found: ${info.rdns}`,
+      );
     }
     const connectorFn = injected({
       target: {
@@ -82,12 +101,48 @@ export class EvmConnectorManager {
   ): Promise<IExternalConnectorEvm> {
     // Set up emitter with uid and add to connector so they are "linked" together.
     const emitter = createEmitter<ConnectorEventMap>(uidForWagmi());
+
+    const { networks: evmNetworks } =
+      await this.backgroundApi.serviceNetwork.getNetworksByImpls({
+        impls: [IMPL_EVM],
+      });
+    const chains: Chain[] = evmNetworks.map((item) => {
+      const currencyDecimals = item.decimals;
+      // const currencyDecimals = NaN;
+      if (
+        isNil(currencyDecimals) ||
+        Number.isNaN(currencyDecimals) ||
+        !isNumber(currencyDecimals)
+      ) {
+        throw new OneKeyLocalError(
+          `network (${item.name}) invalid currency decimals: ${currencyDecimals}`,
+        );
+      }
+
+      return {
+        id: Number(item.chainId),
+        name: item.name,
+        nativeCurrency: {
+          name: item.symbol,
+          symbol: item.symbol,
+          decimals: currencyDecimals,
+        },
+        rpcUrls: {
+          default: {
+            http: [],
+          },
+        },
+        // blockExplorers: undefined,
+      };
+    });
+
     const innerConnector = connectorFn({
       // @ts-ignore
       emitter,
-      chains: [{ id: 1, name: 'Ethereum' }] as any,
+      chains: chains as unknown as readonly [Chain, ...Chain[]],
       // storage: {} as any,
     });
+
     const connector: IExternalConnectorEvm = {
       ...innerConnector,
       emitter,
@@ -99,7 +154,7 @@ export class EvmConnectorManager {
           if (!isAuthorized) {
             const accounts = await innerConnector.getAccounts();
             const chainId = await innerConnector.getChainId();
-            // throw new Error('Wallet is disconnected');
+            // throw new OneKeyLocalError('Wallet is disconnected');
             return {
               accounts,
               chainId,
@@ -124,7 +179,8 @@ export class EvmConnectorManager {
   }
 
   getProviders() {
-    return this.mipdStore.getProviders();
+    requestEIP6963Providers();
+    return getEIP6963Providers();
   }
 
   private connect = (data: EventData<ConnectorEventMap, 'connect'>) => {

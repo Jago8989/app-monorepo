@@ -1,66 +1,81 @@
-import type { ComponentType, ReactElement, ReactNode } from 'react';
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+/* cspell:ignore hoverable */
+import type { ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import {
+  OverlayView,
+  useNestedOverlayLevel,
+} from '@onekeyfe/react-native-native-overlay';
+import { FocusScope } from '@tamagui/focus-scope';
 import { useWindowDimensions } from 'react-native';
-import { Popover as TMPopover, useMedia } from 'tamagui';
 
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { useMedia, useTheme } from '@onekeyhq/components/src/hooks/useStyle';
+import { withStaticProperties } from '@onekeyhq/components/src/shared/tamagui';
 
-import { FIX_SHEET_PROPS } from '../../composite/Dialog';
-import { Portal } from '../../hocs';
-import {
-  useBackHandler,
-  useKeyboardHeight,
-  useSafeAreaInsets,
-} from '../../hooks';
-import { SizableText, XStack } from '../../primitives';
-import { NATIVE_HIT_SLOP } from '../../utils';
+import { useSafeAreaInsets } from '../../hooks';
+import { useDeferredGuideBlocker } from '../../hooks/useDeferredGuideBlocker';
+import { OVERLAY_SHEET_MAX_WIDTH } from '../../hooks/useOverlayWidthClass';
+import { ScrollView } from '../../layouts/ScrollView';
+import { SizableText, XStack, YStack } from '../../primitives';
+import { assertOverlayProps } from '../../shared/assertOverlayProps';
 import { IconButton } from '../IconButton';
 import { Trigger } from '../Trigger';
 
-import { PopoverContent } from './PopoverContent';
+import { useAnchoredPosition, useHoverOpen } from './anchoredPopover';
+import { PopoverContext, usePopoverContext } from './context';
+import {
+  runPopoverCloseSideEffects,
+  runPopoverOpenSideEffects,
+} from './popoverSideEffects';
 
-import type { UseMediaState } from '@tamagui/core';
-import type { LayoutChangeEvent } from 'react-native';
+import type { IPopoverHoverable } from './anchoredPopover';
+import type { IPopoverProps, IPopoverTooltip } from './type';
+import type { IIconButtonProps } from '../IconButton';
+import type { Placement } from '@floating-ui/dom';
 import type {
-  PopoverContentTypeProps,
-  SheetProps,
-  PopoverProps as TMPopoverProps,
-} from 'tamagui';
+  IOverlayBackdrop,
+  IOverlaySheetOptions,
+} from '@onekeyfe/react-native-native-overlay';
+import type { LayoutChangeEvent, ViewInstance } from 'react-native';
 
-export interface IPopoverProps extends TMPopoverProps {
-  title: string;
-  usingSheet?: boolean;
-  renderTrigger: ReactNode;
-  openPopover?: () => void;
-  closePopover?: () => void;
-  renderContent:
-    | ReactElement
-    | ComponentType<{ isOpen?: boolean; closePopover: () => void }>
-    | null;
-  floatingPanelProps?: PopoverContentTypeProps;
-  sheetProps?: SheetProps;
-}
+// Fit-mode sheets size their frame to the content, and the sheet only caps the
+// inner ScrollView at the full screen height, so a tall list plus the header
+// pushes the frame past the screen (header under the status bar, last rows
+// clipped). Keep the whole frame within the footprint percent-mode sheets use,
+// so short lists stay compact and long lists scroll.
+const FIT_SHEET_MAX_HEIGHT_RATIO = 0.92;
+// Matches the `$5` fallback margin under the sheet ScrollView.
+const SHEET_BOTTOM_MARGIN = 20;
 
-interface IPopoverContext {
-  closePopover?: () => Promise<void>;
-}
-
-const PopoverContext = createContext({} as IPopoverContext);
+const POPOVER_PANEL_WEB_STYLE = {
+  boxShadow:
+    '0 4px 6px -4px rgba(0, 0, 0, 0.10), 0 10px 15px -3px rgba(0, 0, 0, 0.10)',
+} as const;
+// The positioned box Floating UI moves; it caps its height to the space left.
+const ANCHORED_PANEL_STYLE = {
+  position: 'absolute',
+  top: 0,
+  left: 0,
+  display: 'flex',
+  flexDirection: 'column',
+} as const;
+const ANCHORED_BACKDROP = {
+  color: 'transparent',
+  dismissOnPress: true,
+} as const;
+const WORD_BREAK_ALL_STYLE = { wordBreak: 'break-all' } as const;
+// Longest overlay exit plus slack; only a safety net for `closePopover()`.
+const POPOVER_CLOSE_FALLBACK_MS = 1000;
+const noop = () => undefined;
 
 const usePopoverValue = (
   open?: boolean,
   onOpenChange?: IPopoverProps['onOpenChange'],
+  trackID?: string,
 ) => {
   const [isOpen, setIsOpen] = useState(false);
   const isControlled = typeof open !== 'undefined';
+
   const openPopover = useCallback(() => {
     if (isControlled) {
       onOpenChange?.(true);
@@ -68,7 +83,10 @@ const usePopoverValue = (
       setIsOpen(true);
       onOpenChange?.(true);
     }
-  }, [isControlled, onOpenChange]);
+
+    runPopoverOpenSideEffects(trackID);
+  }, [isControlled, onOpenChange, trackID]);
+
   const closePopover = useCallback(() => {
     if (isControlled) {
       onOpenChange?.(false);
@@ -76,7 +94,10 @@ const usePopoverValue = (
       setIsOpen(false);
       onOpenChange?.(false);
     }
-  }, [isControlled, onOpenChange]);
+
+    runPopoverCloseSideEffects(trackID);
+  }, [isControlled, onOpenChange, trackID]);
+
   return {
     ...(isControlled
       ? {
@@ -92,341 +113,411 @@ const usePopoverValue = (
   };
 };
 
-const useContentDisplay = platformEnv.isNative
-  ? () => undefined
-  : (isOpen?: boolean, keepChildrenMounted?: boolean) => {
-      const [display, setDisplay] = useState<'none' | undefined>(undefined);
-      useEffect(() => {
-        if (!keepChildrenMounted) {
-          return;
-        }
-        if (isOpen) {
-          setDisplay(undefined);
-        } else {
-          setTimeout(() => {
-            setDisplay('none');
-          }, 250);
-        }
-      }, [isOpen, keepChildrenMounted]);
-      return display;
-    };
-
-export const usePopoverContext = () => {
-  const { closePopover } = useContext(PopoverContext);
-  return {
-    closePopover,
-  };
-};
-
-const when: (state: { media: UseMediaState }) => boolean = () => true;
+// Web: a native-overlay sheet on narrow windows, an anchored panel otherwise;
+// both at the `modal` level, or the level of the overlay they open from.
 function RawPopover({
   title,
-  open: isOpen,
+  description,
+  open: isOpenProp,
   renderTrigger,
   renderContent,
   floatingPanelProps,
   sheetProps,
-  onOpenChange,
+  sheetContentScrollable = true,
   openPopover,
   closePopover,
   placement = 'bottom-end',
   usingSheet = true,
   allowFlip = true,
-  ...props
+  showHeader = true,
+  offset: offsetProp,
+  hoverable,
+  keepChildrenMounted: keepChildrenMountedProp,
+  nativeAnchorRect,
+  webAnchorElement,
 }: IPopoverProps) {
-  const { bottom } = useSafeAreaInsets();
-  const transformOrigin = useMemo(() => {
-    switch (placement) {
-      case 'top':
-        return 'bottom center';
-      case 'bottom':
-        return 'top center';
-      case 'left':
-        return 'right center';
-      case 'right':
-        return 'left center';
-      case 'top-start':
-        return 'bottom left';
-      case 'top-end':
-        return 'bottom right';
-      case 'right-start':
-        return 'top left';
-      case 'bottom-start':
-        return 'top left';
-      case 'left-start':
-        return 'top right';
-      case 'left-end':
-        return 'bottom right';
-      default:
-        return 'top right';
+  const isOpen = Boolean(isOpenProp);
+  useDeferredGuideBlocker(isOpen);
+  const offset = offsetProp ?? 8;
+  const [hasOpened, setHasOpened] = useState(isOpen);
+  useEffect(() => {
+    if (isOpen && !hasOpened) {
+      setHasOpened(true);
     }
-  }, [placement]);
+  }, [hasOpened, isOpen]);
+  // 'lazy' defers mounting parked content until the first open, then keeps it mounted.
+  const keepChildrenMounted =
+    keepChildrenMountedProp === 'lazy'
+      ? hasOpened
+      : Boolean(keepChildrenMountedProp);
+  const theme = useTheme();
+  const { md } = useMedia();
+  const { bottom } = useSafeAreaInsets();
+  const { height: viewportHeight } = useWindowDimensions();
+  const isSheet = usingSheet && md;
+  const level = useNestedOverlayLevel();
+  const triggerRef = useRef<ViewInstance | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  const handlePanelRef = useCallback((node: HTMLDivElement | null) => {
+    panelRef.current = node;
+    setPanel(node);
+  }, []);
 
+  // Resolves once the overlay finished its exit animation.
+  const closeResolversRef = useRef<Array<() => void>>([]);
+  const flushCloseResolvers = useCallback(() => {
+    const resolvers = closeResolversRef.current;
+    closeResolversRef.current = [];
+    resolvers.forEach((resolve) => resolve());
+  }, []);
   const handleClosePopover = useCallback(
     () =>
       new Promise<void>((resolve) => {
+        closeResolversRef.current.push(resolve);
+        setTimeout(resolve, POPOVER_CLOSE_FALLBACK_MS);
         closePopover?.();
-        setTimeout(
-          () => {
-            resolve();
-          },
-          // Need to execute the callback after the sheet animation ends on the Native side
-          platformEnv.isNative ? 300 : 0,
-        );
       }),
     [closePopover],
   );
-
-  const handleBackPress = useCallback(() => {
-    if (!isOpen) {
-      return false;
-    }
+  const requestClose = useCallback(() => {
     void handleClosePopover();
-    return true;
-  }, [handleClosePopover, isOpen]);
+  }, [handleClosePopover]);
 
-  useBackHandler(handleBackPress);
-
-  const [maxScrollViewHeight, setMaxScrollViewHeight] = useState<
-    number | undefined
-  >(undefined);
-  const { height: windowHeight } = useWindowDimensions();
-  const handleLayout = useCallback(
-    ({ nativeEvent }: LayoutChangeEvent) => {
-      if (!platformEnv.isNative && !allowFlip) {
-        const { top, height } = nativeEvent.layout as unknown as {
-          top: number;
-          height: number;
-        };
-        let contentHeight = 0;
-        if (placement.startsWith('bottom')) {
-          contentHeight = windowHeight - top - height - 20;
-        } else if (placement.startsWith('top')) {
-          contentHeight = top - 20;
-        } else {
-          contentHeight = windowHeight;
-        }
-        setMaxScrollViewHeight(Math.max(contentHeight, 0));
-      }
-    },
-    [allowFlip, placement, windowHeight],
+  const [sheetHeaderHeight, setSheetHeaderHeight] = useState(0);
+  const handleSheetHeaderLayout = useCallback((event: LayoutChangeEvent) => {
+    setSheetHeaderHeight(Math.ceil(event.nativeEvent.layout.height));
+  }, []);
+  const isFitSheet =
+    !sheetProps?.snapPointsMode || sheetProps.snapPointsMode === 'fit';
+  const percentSheetHeight = !isFitSheet
+    ? Math.min(
+        viewportHeight * FIT_SHEET_MAX_HEIGHT_RATIO,
+        Math.max(
+          1,
+          (viewportHeight * (sheetProps?.snapPoints?.[0] ?? 80)) / 100,
+        ),
+      )
+    : undefined;
+  const sheetScrollViewMaxHeight = Math.max(
+    0,
+    Math.floor(
+      percentSheetHeight ?? viewportHeight * FIT_SHEET_MAX_HEIGHT_RATIO,
+    ) -
+      sheetHeaderHeight -
+      (bottom || SHEET_BOTTOM_MARGIN),
   );
+
+  const reposition = useAnchoredPosition({
+    open: isOpen && !isSheet,
+    triggerRef,
+    anchorElement: renderTrigger ? undefined : webAnchorElement,
+    // Without a trigger, anchor to the viewport rect the caller measured
+    // (e.g. a pager toolbar button drawn outside React).
+    anchorRect: renderTrigger ? undefined : nativeAnchorRect,
+    panel,
+    placement: placement as Placement,
+    offset,
+    allowFlip,
+  });
+  // Without a trigger, hovering the anchor element opens the panel.
+  const webAnchorRef = useMemo(
+    () => ({ current: webAnchorElement ?? null }),
+    [webAnchorElement],
+  );
+  const cancelHover = useHoverOpen({
+    hoverable: isSheet ? undefined : (hoverable as IPopoverHoverable),
+    triggerRef: renderTrigger ? triggerRef : webAnchorRef,
+    panel,
+    open: isOpen,
+    onOpen: openPopover ?? noop,
+    onClose: requestClose,
+  });
 
   const RenderContent =
     typeof renderContent === 'function' ? renderContent : null;
   const popoverContextValue = useMemo(
-    () => ({
-      closePopover: handleClosePopover,
-    }),
-    [handleClosePopover],
+    () => ({ open: isOpen, closePopover: handleClosePopover }),
+    [handleClosePopover, isOpen],
   );
-  const display = useContentDisplay(isOpen, props.keepChildrenMounted);
-  const keyboardHeight = useKeyboardHeight();
-
   const content = (
     <PopoverContext.Provider value={popoverContextValue}>
-      <PopoverContent isOpen={isOpen} closePopover={handleClosePopover}>
-        {RenderContent
-          ? ((
-              <RenderContent
-                isOpen={isOpen}
-                closePopover={handleClosePopover}
-              />
-            ) as ReactElement)
-          : (renderContent as ReactElement)}
-      </PopoverContent>
+      {RenderContent
+        ? ((
+            <RenderContent isOpen={isOpen} closePopover={handleClosePopover} />
+          ) as ReactElement)
+        : (renderContent as ReactElement)}
     </PopoverContext.Provider>
   );
 
+  const sheetBackdrop = useMemo<IOverlayBackdrop>(
+    () => ({
+      color: String(theme.bgBackdrop.val),
+      dismissOnPress: sheetProps?.dismissOnOverlayPress ?? true,
+    }),
+    [sheetProps?.dismissOnOverlayPress, theme.bgBackdrop.val],
+  );
+  const sheetOptions = useMemo<IOverlaySheetOptions>(
+    () => ({
+      height: percentSheetHeight,
+      maxWidth: OVERLAY_SHEET_MAX_WIDTH,
+      cornerRadius: 0,
+      showHandle: false,
+      backgroundColor: 'transparent',
+      dismissOnPanDown:
+        !sheetProps?.disableDrag && (sheetProps?.dismissOnSnapToBottom ?? true),
+    }),
+    [
+      percentSheetHeight,
+      sheetProps?.disableDrag,
+      sheetProps?.dismissOnSnapToBottom,
+    ],
+  );
+  const {
+    zIndex: _panelZIndex,
+    onOpenAutoFocus: _openFocus,
+    onCloseAutoFocus: _closeFocus,
+    trapFocus: _trapFocus,
+    ...panelProps
+  } = (floatingPanelProps ?? {}) as NonNullable<
+    IPopoverProps['floatingPanelProps']
+  > & { trapFocus?: boolean };
+
+  const handleTriggerPress = useCallback(() => {
+    cancelHover();
+    if (isOpen) {
+      requestClose();
+    } else {
+      openPopover?.();
+    }
+  }, [cancelHover, isOpen, openPopover, requestClose]);
+
   return (
-    <TMPopover
-      offset={8}
-      allowFlip={allowFlip}
-      placement={placement}
-      onOpenChange={onOpenChange}
-      open={isOpen}
-      {...props}
-    >
-      <TMPopover.Trigger asChild>
-        <Trigger onLayout={handleLayout} onPress={openPopover}>
+    <>
+      {renderTrigger ? (
+        // testID is carried by renderTrigger from the caller.
+        // oxlint-disable-next-line onekey/require-testid
+        <Trigger ref={triggerRef} onPress={handleTriggerPress}>
           {renderTrigger}
         </Trigger>
-      </TMPopover.Trigger>
-      {/* floating panel */}
-      <TMPopover.Content
-        unstyled
-        outlineColor="$neutral3"
-        outlineStyle="solid"
-        outlineWidth="$px"
-        display={display}
-        style={{
-          transformOrigin,
-        }}
-        enterStyle={{
-          scale: 0.95,
-          opacity: 0,
-        }}
-        exitStyle={{ scale: 0.95, opacity: 0 }}
-        w="$96"
-        bg="$bg"
-        borderRadius="$3"
-        elevation={20}
-        animation={[
-          'quick',
-          {
-            opacity: {
-              overshootClamping: true,
-            },
-          },
-        ]}
-        {...floatingPanelProps}
-      >
-        <TMPopover.ScrollView
-          testID="TMPopover-ScrollView"
-          style={{ maxHeight: maxScrollViewHeight }}
+      ) : null}
+      {isSheet ? (
+        <OverlayView
+          visible={isOpen}
+          level={level}
+          presentation="sheet"
+          sheet={sheetOptions}
+          backdrop={sheetBackdrop}
+          dismissOnBackPress
+          keepContentMounted={keepChildrenMounted}
+          onRequestDismiss={requestClose}
+          onClose={flushCloseResolvers}
         >
-          {content}
-        </TMPopover.ScrollView>
-      </TMPopover.Content>
-      {/* sheet */}
-      {usingSheet ? (
-        <TMPopover.Adapt when={platformEnv.isNative ? when : 'md'}>
-          <TMPopover.Sheet
-            dismissOnSnapToBottom
-            animation="quick"
-            snapPointsMode="fit"
-            {...sheetProps}
-          >
-            <TMPopover.Sheet.Overlay
-              {...FIX_SHEET_PROPS}
-              backgroundColor="$bgBackdrop"
-              animation="quick"
-              enterStyle={{ opacity: 0 }}
-              exitStyle={{ opacity: 0 }}
-            />
-            <TMPopover.Sheet.Frame
-              unstyled
-              paddingBottom={keyboardHeight}
-              $gtMd={{
-                minWidth: 400,
-                maxWidth: 480,
-                mx: 'auto',
-              }}
-            >
-              {/* header */}
+          <YStack height={percentSheetHeight}>
+            {showHeader ? (
               <XStack
+                onLayout={handleSheetHeaderLayout}
                 borderTopLeftRadius="$6"
                 borderTopRightRadius="$6"
                 backgroundColor="$bg"
-                marginHorizontal="$5"
-                paddingHorizontal="$5"
-                paddingVertical="$4"
+                mx="$5"
+                p="$5"
                 justifyContent="space-between"
-                alignItems="center"
+                alignItems="flex-start"
                 borderCurve="continuous"
                 gap="$2"
               >
-                <SizableText
-                  size="$headingXl"
-                  color="$text"
-                  flexShrink={1}
-                  style={{
-                    wordBreak: 'break-all',
-                  }}
-                >
-                  {title}
-                </SizableText>
+                <YStack flexShrink={1}>
+                  {typeof title === 'string' ? (
+                    <SizableText
+                      size="$headingXl"
+                      color="$text"
+                      style={WORD_BREAK_ALL_STYLE}
+                    >
+                      {title}
+                    </SizableText>
+                  ) : (
+                    title
+                  )}
+                  {description ? (
+                    <SizableText size="$bodyMd" color="$textSubdued" pt="$2">
+                      {description}
+                    </SizableText>
+                  ) : null}
+                </YStack>
                 <IconButton
                   icon="CrossedSmallOutline"
                   size="small"
-                  hitSlop={NATIVE_HIT_SLOP}
-                  onPress={closePopover}
+                  onPress={requestClose}
                   testID="popover-btn-close"
                 />
               </XStack>
-
-              {/* divider */}
-              {/* <YStack
-                backgroundColor="$bg"
-                marginHorizontal="$5"
-                paddingHorizontal="$5"
-              >
-                <Divider />
-              </YStack> */}
-
-              <TMPopover.Sheet.ScrollView
+            ) : null}
+            {sheetContentScrollable ? (
+              <ScrollView
+                flex={isFitSheet ? undefined : 1}
+                showsVerticalScrollIndicator={false}
+                marginTop="$-0.5"
+                borderTopLeftRadius={showHeader ? undefined : '$6'}
+                borderTopRightRadius={showHeader ? undefined : '$6'}
                 borderBottomLeftRadius="$6"
                 borderBottomRightRadius="$6"
                 backgroundColor="$bg"
-                showsVerticalScrollIndicator={false}
-                marginHorizontal="$5"
-                marginBottom={bottom || '$5'}
+                mx="$5"
+                mb={bottom || '$5'}
+                maxHeight={sheetScrollViewMaxHeight}
                 borderCurve="continuous"
               >
                 {content}
-              </TMPopover.Sheet.ScrollView>
-            </TMPopover.Sheet.Frame>
-          </TMPopover.Sheet>
-        </TMPopover.Adapt>
-      ) : null}
-    </TMPopover>
+              </ScrollView>
+            ) : (
+              <YStack
+                flex={1}
+                minHeight={0}
+                overflow="hidden"
+                marginTop="$-0.5"
+                borderTopLeftRadius={showHeader ? undefined : '$6'}
+                borderTopRightRadius={showHeader ? undefined : '$6'}
+                borderBottomLeftRadius="$6"
+                borderBottomRightRadius="$6"
+                backgroundColor="$bg"
+                mx="$5"
+                mb={bottom || '$5'}
+                maxHeight={sheetScrollViewMaxHeight}
+                borderCurve="continuous"
+              >
+                {content}
+              </YStack>
+            )}
+          </YStack>
+        </OverlayView>
+      ) : (
+        <OverlayView
+          visible={isOpen}
+          level={level}
+          presentation="anchored"
+          // A transparent backdrop intercepts outside clicks without taking
+          // modal focus. Hover panels keep their pointer passthrough.
+          blocking={false}
+          backdrop={hoverable ? false : ANCHORED_BACKDROP}
+          dismissOnBackPress={!hoverable}
+          keepContentMounted={keepChildrenMounted}
+          onRequestDismiss={requestClose}
+          onPresented={reposition}
+          onClose={flushCloseResolvers}
+        >
+          <FocusScope
+            ref={handlePanelRef}
+            enabled={isOpen && !hoverable}
+            loop
+            trapped={
+              isOpen && !hoverable && Boolean(floatingPanelProps?.trapFocus)
+            }
+            forceUnmount={!isOpen}
+            onMountAutoFocus={floatingPanelProps?.onOpenAutoFocus}
+            onUnmountAutoFocus={floatingPanelProps?.onCloseAutoFocus}
+          >
+            <div style={ANCHORED_PANEL_STYLE}>
+              <YStack
+                testID="popover-panel"
+                w="$96"
+                bg="$bg"
+                borderRadius="$3"
+                maxHeight="100%"
+                flexShrink={1}
+                minHeight={0}
+                overflow="hidden"
+                outlineColor="$neutral3"
+                outlineStyle="solid"
+                outlineWidth="$px"
+                style={POPOVER_PANEL_WEB_STYLE}
+                {...panelProps}
+              >
+                <ScrollView testID="TMPopover-ScrollView" flexShrink={1}>
+                  {content}
+                </ScrollView>
+              </YStack>
+            </div>
+          </FocusScope>
+        </OverlayView>
+      )}
+    </>
   );
 }
 
-const Popover = ({
+function BasicPopover({
   open,
   onOpenChange: onOpenChangeFunc,
-  renderTrigger,
-  sheetProps,
+  trackID,
   ...rest
-}: IPopoverProps) => {
-  const { isOpen, onOpenChange, openPopover, closePopover } = usePopoverValue(
+}: IPopoverProps) {
+  assertOverlayProps('Popover', rest);
+  const { isOpen, openPopover, closePopover } = usePopoverValue(
     open,
     onOpenChangeFunc,
+    trackID,
   );
-  const { md } = useMedia();
-  const memoPopover = useMemo(
-    () => (
-      <RawPopover
-        open={isOpen}
-        onOpenChange={onOpenChange}
-        openPopover={openPopover}
-        closePopover={closePopover}
-        renderTrigger={undefined}
-        {...rest}
-        sheetProps={sheetProps}
-      />
-    ),
-    [closePopover, isOpen, onOpenChange, openPopover, rest, sheetProps],
-  );
-  if (platformEnv.isNative) {
-    // on native and ipad, we add the popover to the RNScreen.FULL_WINDOW_OVERLAY
-    return (
-      <>
-        <Trigger onPress={openPopover}>{renderTrigger}</Trigger>
-        <Portal.Body container={Portal.Constant.FULL_WINDOW_OVERLAY_PORTAL}>
-          {memoPopover}
-        </Portal.Body>
-      </>
-    );
-  }
-
-  // on web, we add the popover into the RNRootView
+  // The overlay renders in the native-overlay layers, so the popover stays
+  // in the caller's tree (and its contexts) without a portal.
   return (
     <RawPopover
       open={isOpen}
-      // On the web platform of md size,
-      //  the sheet needs to use the onOpenChange function to close the popover
-      onOpenChange={md ? onOpenChange : undefined}
       openPopover={openPopover}
       closePopover={closePopover}
-      sheetProps={{ ...sheetProps, modal: true }}
-      renderTrigger={renderTrigger}
+      trackID={trackID}
       {...rest}
     />
   );
-};
+}
 
-Popover.Close = TMPopover.Close;
+function Tooltip({
+  tooltip,
+  title,
+  placement = 'bottom',
+  iconSize = '$4',
+  renderContent,
+  triggerProps,
+}: IPopoverTooltip & {
+  iconSize?: IIconButtonProps['iconSize'];
+}) {
+  const triggerMemo = useMemo(
+    () => (
+      // testID flows through {...triggerProps} so caller controls it.
+      // oxlint-disable-next-line onekey/require-testid
+      <IconButton
+        iconColor="$iconSubdued"
+        iconSize={iconSize}
+        icon="InfoCircleOutline"
+        variant="tertiary"
+        {...triggerProps}
+      />
+    ),
+    [iconSize, triggerProps],
+  );
 
-export { Popover };
+  const contentMemo = useMemo(
+    () =>
+      renderContent || (
+        <YStack p="$5">
+          <SizableText size="$bodyLg">{tooltip}</SizableText>
+        </YStack>
+      ),
+    [renderContent, tooltip],
+  );
+
+  return (
+    <BasicPopover
+      placement={placement}
+      title={title}
+      renderTrigger={triggerMemo}
+      renderContent={contentMemo}
+    />
+  );
+}
+
+export const Popover = withStaticProperties(BasicPopover, {
+  Tooltip,
+});
+
+export * from './type';
+export { usePopoverContext };

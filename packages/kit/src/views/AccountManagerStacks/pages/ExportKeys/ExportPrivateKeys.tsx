@@ -7,6 +7,7 @@ import type {
   IKeyOfIcons,
   IPageScreenProps,
   IPropsWithTestId,
+  ITextAreaInputProps,
 } from '@onekeyhq/components';
 import {
   Form,
@@ -15,9 +16,9 @@ import {
   Stack,
   TextAreaInput,
   useClipboard,
-  useForm,
   useMedia,
 } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import {
   AccountSelectorProviderMirror,
@@ -26,6 +27,7 @@ import {
 import { DeriveTypeSelectorFormField } from '@onekeyhq/kit/src/components/AccountSelector/DeriveTypeSelectorTrigger';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
+import useRecoveryPhraseProtected from '@onekeyhq/kit/src/hooks/useRecoveryPhraseProtected';
 import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
 import type { IAccountDeriveTypes } from '@onekeyhq/kit-bg/src/vaults/types';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
@@ -35,6 +37,7 @@ import {
 } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import errorUtils from '@onekeyhq/shared/src/errors/utils/errorUtils';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type {
   EAccountManagerStacksRoutes,
   IAccountManagerStacksParamList,
@@ -50,8 +53,30 @@ type IFormValues = {
   networkId?: string;
   deriveType?: IAccountDeriveTypes | '';
   rawKeyContent: string;
-  hiddenKeyContent?: string;
 };
+
+const SECURE_ENTRY_PLACEHOLDER =
+  '••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••';
+
+function SecureEntryTextArea({
+  secureEntry,
+  value,
+  onChange,
+  ...props
+}: Omit<ITextAreaInputProps, 'onChange'> & {
+  onChange?: ITextAreaInputProps['onChangeText'];
+  secureEntry: boolean;
+}) {
+  return (
+    <TextAreaInput
+      testID="account-key-input"
+      value={secureEntry ? SECURE_ENTRY_PLACEHOLDER : value}
+      onChangeText={onChange}
+      numberOfLines={platformEnv.isNativeAndroid ? 10 : 3}
+      {...props}
+    />
+  );
+}
 
 function ExportPrivateKeysPage({
   indexedAccount,
@@ -73,8 +98,8 @@ function ExportPrivateKeysPage({
     () =>
       Boolean(
         account &&
-          !indexedAccount &&
-          accountUtils.isImportedAccount({ accountId: account?.id }),
+        !indexedAccount &&
+        accountUtils.isImportedAccount({ accountId: account?.id }),
       ),
     [account, indexedAccount],
   );
@@ -83,8 +108,8 @@ function ExportPrivateKeysPage({
     () =>
       Boolean(
         account &&
-          !indexedAccount &&
-          accountUtils.isWatchingAccount({ accountId: account?.id }),
+        !indexedAccount &&
+        accountUtils.isWatchingAccount({ accountId: account?.id }),
       ),
     [account, indexedAccount],
   );
@@ -102,6 +127,7 @@ function ExportPrivateKeysPage({
       await backgroundApiProxy.serviceNetwork.getSupportExportAccountKeyNetworks(
         {
           exportType,
+          walletId: indexedAccount?.walletId,
         },
       );
     return networksInfo.map((n) => n.network.id);
@@ -110,6 +136,7 @@ function ExportPrivateKeysPage({
     exportType,
     isImportedAccount,
     isWatchingAccount,
+    indexedAccount?.walletId,
   ]);
 
   const initialNetworkId = useMemo(() => {
@@ -128,28 +155,30 @@ function ExportPrivateKeysPage({
       networkId: initialNetworkId,
       deriveType: activeAccount?.deriveType ?? undefined,
       rawKeyContent: '',
-      hiddenKeyContent: '',
     },
     mode: 'onChange',
     reValidateMode: 'onBlur',
+  });
+  const rawKeyContent = form.watch('rawKeyContent');
+
+  const isKeyContentVisible =
+    !secureEntry &&
+    Boolean(rawKeyContent) &&
+    rawKeyContent !== SECURE_ENTRY_PLACEHOLDER;
+
+  useRecoveryPhraseProtected({
+    enabled: isKeyContentVisible,
+    dialogType: 'sensitiveInformation',
   });
 
   const networkIdValue = form.watch('networkId');
   const deriveTypeValue = form.watch('deriveType');
 
-  const reset = useCallback(
-    (key?: keyof IFormValues) => {
-      if (key) {
-        form.setValue(key, '');
-      } else {
-        form.setValue('rawKeyContent', '');
-        form.clearErrors('rawKeyContent');
-        form.setValue('hiddenKeyContent', '');
-        setSecureEntry(true);
-      }
-    },
-    [form],
-  );
+  const reset = useCallback(() => {
+    form.setValue('rawKeyContent', '');
+    form.clearErrors('rawKeyContent');
+    setSecureEntry(true);
+  }, [form]);
 
   const generateKey = useCallback(
     async ({
@@ -157,15 +186,13 @@ function ExportPrivateKeysPage({
       indexedAccountId,
       networkId,
       deriveType,
-      showText = false,
     }: {
       accountId: string | undefined;
       indexedAccountId: string | undefined;
       networkId: string;
       deriveType: IAccountDeriveTypes | undefined | '';
-      showText?: boolean;
     }) => {
-      reset(showText ? undefined : 'hiddenKeyContent');
+      reset();
       if ((!indexedAccountId && !accountId) || !networkId) {
         return;
       }
@@ -183,7 +210,7 @@ function ExportPrivateKeysPage({
             accountName,
           });
         if (key) {
-          form.setValue(showText ? 'rawKeyContent' : 'hiddenKeyContent', key);
+          form.setValue('rawKeyContent', key);
         }
       } catch (error) {
         const ignoreErrorClasses: Array<EOneKeyErrorClassNames | undefined> = [
@@ -205,17 +232,13 @@ function ExportPrivateKeysPage({
   const generateKeyDebounced = useDebouncedCallback(generateKey, 600);
 
   const refreshKey = useCallback(
-    async ({
-      noDebouncedCall,
-      showText = false,
-    }: { noDebouncedCall?: boolean; showText?: boolean } = {}) => {
+    async ({ noDebouncedCall }: { noDebouncedCall?: boolean } = {}) => {
       const fn = noDebouncedCall ? generateKey : generateKeyDebounced;
       await fn({
         accountId: account?.id,
         indexedAccountId: indexedAccount?.id,
         networkId: networkIdValue || '',
         deriveType: deriveTypeValue,
-        showText,
       });
     },
     [
@@ -239,23 +262,26 @@ function ExportPrivateKeysPage({
         iconName: secureEntry ? 'EyeOutline' : 'EyeOffOutline',
         onPress: async () => {
           const rawKeyValue = form.getValues('rawKeyContent') || '';
-          if (!rawKeyValue) {
-            await refreshKey({ noDebouncedCall: true, showText: true });
-          } else {
-            reset();
+          if (!rawKeyValue || rawKeyValue === SECURE_ENTRY_PLACEHOLDER) {
+            await refreshKey({ noDebouncedCall: true });
           }
-          setSecureEntry(!secureEntry);
+          const nextSecureEntry = !secureEntry;
+          if (nextSecureEntry) {
+            reset();
+          } else {
+            setSecureEntry(nextSecureEntry);
+          }
         },
       },
       {
         iconName: 'Copy3Outline',
         testID: 'account-key-copy-btn',
         onPress: async () => {
-          let keyContent = form.getValues('hiddenKeyContent') || '';
+          let keyContent = form.getValues('rawKeyContent') || '';
           if (!keyContent) {
             await refreshKey({ noDebouncedCall: true });
           }
-          keyContent = form.getValues('hiddenKeyContent') || '';
+          keyContent = form.getValues('rawKeyContent') || '';
           if (exportType === 'privateKey') {
             showCopyPrivateKeysDialog({
               title: intl.formatMessage({
@@ -331,13 +357,12 @@ function ExportPrivateKeysPage({
           ) : null}
 
           <Form.Field label={keyLabel} name="rawKeyContent">
-            <TextAreaInput
+            <SecureEntryTextArea
+              secureEntry={secureEntry}
               testID="account-key-input"
               size={media.gtMd ? 'medium' : 'large'}
               editable={false}
-              placeholder="••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••"
               addOns={actions}
-              displayAsMaskWhenEmptyValue
             />
           </Form.Field>
         </Form>

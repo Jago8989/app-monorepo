@@ -1,74 +1,143 @@
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import type { IPageNavigationProp } from '@onekeyhq/components';
+import type {
+  IIconButtonProps,
+  IPageNavigationProp,
+} from '@onekeyhq/components';
 import {
+  Icon,
   IconButton,
   NATIVE_HIT_SLOP,
   SizableText,
   Tooltip,
   XStack,
-  useClipboard,
 } from '@onekeyhq/components';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import { useWalletAddress } from '@onekeyhq/kit/src/views/WalletAddress/hooks/useWalletAddress';
+import { useAllNetworkCopyAddressHandler } from '@onekeyhq/kit/src/views/WalletAddress/hooks/useAllNetworkCopyAddressHandler';
+import { ALL_NETWORK_ACCOUNT_MOCK_ADDRESS } from '@onekeyhq/shared/src/consts/addresses';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type { IModalReceiveParamList } from '@onekeyhq/shared/src/routes';
-import {
-  EModalReceiveRoutes,
-  EModalRoutes,
-  ETabRoutes,
-} from '@onekeyhq/shared/src/routes';
-import { ESpotlightTour } from '@onekeyhq/shared/src/spotlight';
+import { EModalReceiveRoutes, EModalRoutes } from '@onekeyhq/shared/src/routes';
+import { EShortcutEvents } from '@onekeyhq/shared/src/shortcuts/shortcuts.enum';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 
-import useListenTabFocusState from '../../hooks/useListenTabFocusState';
+import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
+import { useBotWalletDeactivatedStatus } from '../../hooks/useBotWalletDeactivatedStatus';
+import { useCopyAddressWithDeriveType } from '../../hooks/useCopyAccountAddress';
+import { useShortcutsOnRouteFocused } from '../../hooks/useShortcutsOnRouteFocused';
 import {
   useActiveAccount,
   useSelectedAccount,
 } from '../../states/jotai/contexts/accountSelector';
-import { Spotlight } from '../Spotlight';
+import { showBotWalletDisabledToast } from '../../utils/botWalletDisabledToast';
+import { shouldBlockBotWalletCopyAddress } from '../../utils/botWalletStatusUtils';
+import { blockIfWalletLocalSecretEnvelopeUnavailable } from '../LocalSecretEnvelopeRecovery/walletLocalSecretEnvelopeGuard';
 
-import { AccountSelectorCreateAddressButton } from './AccountSelectorCreateAddressButton';
+import { LazyAccountSelectorCreateAddressButton } from './LazyAccountSelectorCreateAddressButton';
+import { AccountSelectorTestIDs } from './testIDs';
 
-const AllNetworkAccountSelector = ({ num }: { num: number }) => {
+const AllNetworkAccountSelector = ({
+  num,
+  showCopyButton,
+}: {
+  num: number;
+  showCopyButton: boolean;
+}) => {
   const intl = useIntl();
   const { activeAccount } = useActiveAccount({ num });
-  const [isFocus, setIsFocus] = useState(false);
-  const { handleWalletAddress, isEnable } = useWalletAddress({ activeAccount });
-  // const { isFirstVisit, tourVisited } = useSpotlight(
-  //   ESpotlightTour.createAllNetworks,
-  // );
-  useListenTabFocusState(
-    ETabRoutes.Home,
-    async (focus: boolean, hideByModal: boolean) => {
-      setIsFocus(!hideByModal);
+
+  const { isAllNetworkEnabled, handleAllNetworkCopyAddress } =
+    useAllNetworkCopyAddressHandler({
+      activeAccount,
+    });
+  const { isBotWallet, isBotWalletDeactivated } = useBotWalletDeactivatedStatus(
+    {
+      walletId: activeAccount?.wallet?.id,
     },
   );
-  if (!isEnable) {
+  const isCopyDisabled = shouldBlockBotWalletCopyAddress({
+    isBotWallet,
+    isBotWalletDeactivated,
+  });
+  const handleCopyAddress = useCallback(async () => {
+    if (isCopyDisabled) {
+      showBotWalletDisabledToast('copyAddress');
+      return;
+    }
+
+    if (
+      await blockIfWalletLocalSecretEnvelopeUnavailable({
+        walletId: activeAccount?.wallet?.id,
+        accountId: activeAccount?.dbAccount?.id ?? activeAccount?.account?.id,
+      })
+    ) {
+      return;
+    }
+
+    if (
+      await backgroundApiProxy.serviceAccount.checkIsWalletNotBackedUp({
+        walletId: activeAccount?.wallet?.id ?? '',
+      })
+    ) {
+      return;
+    }
+    await handleAllNetworkCopyAddress(true);
+  }, [
+    activeAccount?.account?.id,
+    activeAccount?.dbAccount?.id,
+    activeAccount?.wallet?.id,
+    handleAllNetworkCopyAddress,
+    isCopyDisabled,
+  ]);
+
+  if (!isAllNetworkEnabled) {
     return null;
   }
 
-  return (
-    <Spotlight
-      delayMs={150}
-      isVisible={isFocus ? !platformEnv.isE2E : undefined}
-      message={intl.formatMessage({
-        id: ETranslations.spotlight_enable_network_message,
+  return showCopyButton ? (
+    <Tooltip
+      shortcutKey={EShortcutEvents.CopyAddressOrUrl}
+      renderContent={intl.formatMessage({
+        id: ETranslations.global_copy_address,
       })}
-      tourName={ESpotlightTour.createAllNetworks}
-    >
-      <IconButton
-        title={intl.formatMessage({ id: ETranslations.global_copy_address })}
-        variant="tertiary"
-        icon="Copy3Outline"
-        size="small"
-        onPress={handleWalletAddress}
-      />
-    </Spotlight>
-  );
+      placement="bottom"
+      renderTrigger={
+        <XStack
+          testID={AccountSelectorTestIDs.copyAddressButton}
+          gap="$2"
+          p="$1"
+          m="$-1"
+          borderRadius="$2"
+          hoverStyle={{
+            bg: isCopyDisabled ? '$transparent' : '$bgHover',
+          }}
+          pressStyle={{
+            bg: isCopyDisabled ? '$transparent' : '$bgActive',
+          }}
+          opacity={isCopyDisabled ? 0.5 : 1}
+          focusVisibleStyle={{
+            outlineColor: '$focusRing',
+            outlineWidth: 2,
+            outlineStyle: 'solid',
+            outlineOffset: 0,
+          }}
+          hitSlop={{
+            right: 8,
+            bottom: 8,
+            top: 8,
+          }}
+          userSelect="none"
+          onPress={handleCopyAddress}
+        >
+          <Icon size="$5" name="Copy3Outline" color="$iconSubdued" />
+        </XStack>
+      }
+    />
+  ) : null;
 
   // const visible = isFirstVisit && isFocus;
   // console.log('AllNetworkAccountSelector____visible', visible);
@@ -95,29 +164,138 @@ const AllNetworkAccountSelector = ({ num }: { num: number }) => {
   // );
 };
 
-export function AccountSelectorActiveAccountHome({ num }: { num: number }) {
+function CopyButton({
+  onPress,
+  visible,
+  disabled,
+}: {
+  onPress: IIconButtonProps['onPress'];
+  visible: boolean;
+  disabled?: boolean;
+}) {
+  const intl = useIntl();
+  return visible ? (
+    <IconButton
+      testID={AccountSelectorTestIDs.copyAddressButton}
+      title={intl.formatMessage({
+        id: ETranslations.global_copy_address,
+      })}
+      icon="Copy3Outline"
+      size="small"
+      variant="tertiary"
+      disabled={disabled}
+      allowPressWhenDisabled={disabled}
+      onPress={onPress}
+    />
+  ) : null;
+}
+
+export function AccountSelectorActiveAccountHome({
+  num,
+  showAccountAddress = true,
+  showCopyButton = false,
+  showCreateAddressButton = true,
+  showNoAddressTip = true,
+}: {
+  num: number;
+  showAccountAddress?: boolean;
+  showCopyButton?: boolean;
+  showCreateAddressButton?: boolean;
+  showNoAddressTip?: boolean;
+}) {
   const intl = useIntl();
   const { activeAccount } = useActiveAccount({ num });
-  const { copyText } = useClipboard();
-  const { account, wallet, network, deriveInfo } = activeAccount;
+  const copyAddressWithDeriveType = useCopyAddressWithDeriveType();
+  const {
+    account,
+    wallet,
+    network,
+    indexedAccount,
+    vaultSettings,
+    deriveInfoItems,
+  } = activeAccount;
 
   const { selectedAccount } = useSelectedAccount({ num });
-  const { isEnable: walletAddressEnable } = useWalletAddress({ activeAccount });
+  const { isAllNetworkEnabled, handleAllNetworkCopyAddress } =
+    useAllNetworkCopyAddressHandler({
+      activeAccount,
+    });
   const navigation =
     useAppNavigation<IPageNavigationProp<IModalReceiveParamList>>();
 
-  const logActiveAccount = useCallback(() => {
-    console.log({
-      selectedAccount,
-      addressDetail: activeAccount?.account?.addressDetail,
-      activeAccount,
-      walletAvatar: activeAccount?.wallet?.avatar,
-    });
-    console.log(activeAccount?.wallet?.avatar);
-  }, [activeAccount, selectedAccount]);
+  const { isBotWallet, isBotWalletDeactivated } = useBotWalletDeactivatedStatus(
+    {
+      walletId: wallet?.id,
+    },
+  );
+  const isCopyDisabled = shouldBlockBotWalletCopyAddress({
+    isBotWallet,
+    isBotWalletDeactivated,
+  });
+  const handleAllNetworkCopyAddressOnPress = useCallback(async () => {
+    if (isCopyDisabled) {
+      showBotWalletDisabledToast('copyAddress');
+      return;
+    }
+    if (
+      await blockIfWalletLocalSecretEnvelopeUnavailable({
+        walletId: wallet?.id,
+        accountId: activeAccount?.dbAccount?.id ?? account?.id,
+      })
+    ) {
+      return;
+    }
+    await handleAllNetworkCopyAddress();
+  }, [
+    account?.id,
+    activeAccount?.dbAccount?.id,
+    handleAllNetworkCopyAddress,
+    isCopyDisabled,
+    wallet?.id,
+  ]);
 
-  const handleAddressOnPress = useCallback(() => {
-    if (!account || !network || !deriveInfo || !wallet) return;
+  const logActiveAccount = useCallback(() => {
+    defaultLogger.accountSelector.perf.trace('activeAccountInteraction', {
+      hasAccount: Boolean(activeAccount?.account),
+      hasAddressDetail: Boolean(activeAccount?.account?.addressDetail),
+      hasIndexedAccount: Boolean(activeAccount?.indexedAccount),
+      hasWallet: Boolean(activeAccount?.wallet),
+      num,
+    });
+  }, [activeAccount, num]);
+
+  const handleAddressOnPress = useCallback(async () => {
+    if (!account?.address || !network || !wallet) {
+      return;
+    }
+
+    if (
+      shouldBlockBotWalletCopyAddress({
+        isBotWallet,
+        isBotWalletDeactivated,
+      })
+    ) {
+      showBotWalletDisabledToast('copyAddress');
+      return;
+    }
+
+    if (
+      await blockIfWalletLocalSecretEnvelopeUnavailable({
+        walletId: wallet.id,
+        accountId: activeAccount?.dbAccount?.id ?? account.id,
+      })
+    ) {
+      return;
+    }
+
+    if (
+      await backgroundApiProxy.serviceAccount.checkIsWalletNotBackedUp({
+        walletId: wallet.id,
+      })
+    ) {
+      return;
+    }
+
     if (
       wallet?.id &&
       (accountUtils.isHwWallet({
@@ -133,90 +311,162 @@ export function AccountSelectorActiveAccountHome({ num }: { num: number }) {
           networkId: network.id,
           accountId: account.id,
           walletId: wallet.id,
+          source: 'accountSelector',
         },
       });
+    } else if (
+      vaultSettings?.mergeDeriveAssetsEnabled &&
+      accountUtils.isHdWallet({ walletId: wallet?.id ?? '' })
+    ) {
+      const defaultDeriveType =
+        await backgroundApiProxy.serviceNetwork.getGlobalDeriveTypeOfNetwork({
+          networkId: network?.id ?? '',
+        });
+
+      const { accounts } =
+        await backgroundApiProxy.serviceAccount.getAccountsByIndexedAccounts({
+          indexedAccountIds: [indexedAccount?.id ?? ''],
+          networkId: network?.id ?? '',
+          deriveType: defaultDeriveType,
+        });
+
+      copyAddressWithDeriveType({
+        address: accounts?.[0]?.address || '',
+        deriveInfo: deriveInfoItems.find(
+          (item) => item.value === defaultDeriveType,
+        )?.item,
+        networkName: network?.name,
+      });
     } else {
-      copyText(account.address);
+      let networkName = network?.name;
+      if (
+        network?.isAllNetworks &&
+        accountUtils.isOthersWallet({ walletId: wallet?.id ?? '' }) &&
+        account?.createAtNetwork
+      ) {
+        const createAtNetwork =
+          await backgroundApiProxy.serviceNetwork.getNetworkSafe({
+            networkId: account.createAtNetwork,
+          });
+        networkName = createAtNetwork?.shortname ?? networkName;
+      }
+
+      copyAddressWithDeriveType({
+        address: account.address,
+        networkName,
+      });
     }
     logActiveAccount();
   }, [
-    account,
-    copyText,
-    deriveInfo,
+    account?.address,
+    account?.createAtNetwork,
+    account?.id,
+    activeAccount?.dbAccount?.id,
+    copyAddressWithDeriveType,
+    deriveInfoItems,
+    indexedAccount?.id,
     logActiveAccount,
     navigation,
     network,
+    vaultSettings?.mergeDeriveAssetsEnabled,
     wallet,
+    isBotWallet,
+    isBotWalletDeactivated,
   ]);
 
-  if (walletAddressEnable) {
-    return <AllNetworkAccountSelector num={num} />;
+  useShortcutsOnRouteFocused(
+    EShortcutEvents.CopyAddressOrUrl,
+    account?.address === ALL_NETWORK_ACCOUNT_MOCK_ADDRESS
+      ? handleAllNetworkCopyAddressOnPress
+      : handleAddressOnPress,
+  );
+
+  if (isAllNetworkEnabled) {
+    return (
+      <AllNetworkAccountSelector num={num} showCopyButton={showCopyButton} />
+    );
+  }
+
+  if (accountUtils.isAllNetworkMockAddress({ address: account?.address })) {
+    return null;
   }
 
   // show address if account has an address
   if (account?.address) {
+    if (showAccountAddress) {
+      return (
+        <Tooltip
+          shortcutKey={EShortcutEvents.CopyAddressOrUrl}
+          renderContent={intl.formatMessage({
+            id: ETranslations.global_copy_address,
+          })}
+          placement="top"
+          renderTrigger={
+            <XStack
+              alignItems="center"
+              onPress={handleAddressOnPress}
+              opacity={isCopyDisabled ? 0.5 : 1}
+              py="$1"
+              px="$2"
+              my="$-1"
+              mx="$-2"
+              borderRadius="$2"
+              hoverStyle={{
+                bg: isCopyDisabled ? '$transparent' : '$bgHover',
+              }}
+              pressStyle={{
+                bg: isCopyDisabled ? '$transparent' : '$bgActive',
+              }}
+              focusable
+              focusVisibleStyle={{
+                outlineWidth: 2,
+                outlineColor: '$focusRing',
+                outlineStyle: 'solid',
+              }}
+              hitSlop={NATIVE_HIT_SLOP}
+              userSelect="none"
+              testID={AccountSelectorTestIDs.address}
+            >
+              {platformEnv.isE2E ? (
+                <SizableText
+                  testID={AccountSelectorTestIDs.addressText}
+                  size="$bodyMd"
+                  width={200}
+                >
+                  {account?.address}
+                </SizableText>
+              ) : (
+                <SizableText
+                  testID={AccountSelectorTestIDs.addressText}
+                  size="$bodyMd"
+                >
+                  {accountUtils.shortenAddress({ address: account?.address })}
+                </SizableText>
+              )}
+            </XStack>
+          }
+        />
+      );
+    }
+
     return (
-      <Tooltip
-        renderContent={intl.formatMessage({
-          id: ETranslations.global_copy_address,
-        })}
-        placement="top"
-        renderTrigger={
-          <XStack
-            alignItems="center"
-            onPress={handleAddressOnPress}
-            py="$1"
-            px="$2"
-            my="$-1"
-            mx="$-2"
-            borderRadius="$2"
-            hoverStyle={{
-              bg: '$bgHover',
-            }}
-            pressStyle={{
-              bg: '$bgActive',
-            }}
-            focusable
-            focusVisibleStyle={{
-              outlineWidth: 2,
-              outlineColor: '$focusRing',
-              outlineStyle: 'solid',
-            }}
-            hitSlop={NATIVE_HIT_SLOP}
-            userSelect="none"
-            testID="account-selector-address"
-          >
-            {platformEnv.isE2E ? (
-              <SizableText
-                testID="account-selector-address-text"
-                size="$bodyMd"
-                width={200}
-              >
-                {account?.address}
-              </SizableText>
-            ) : (
-              <SizableText
-                testID="account-selector-address-text"
-                size="$bodyMd"
-              >
-                {accountUtils.shortenAddress({ address: account?.address })}
-              </SizableText>
-            )}
-          </XStack>
-        }
+      <CopyButton
+        onPress={handleAddressOnPress}
+        visible={showCopyButton}
+        disabled={isCopyDisabled}
       />
     );
   }
 
   // show nothing if account exists, but has not an address
-  if (account) {
+  if (account || !activeAccount?.ready) {
     return null;
   }
 
-  if (activeAccount.canCreateAddress) {
+  if (activeAccount.canCreateAddress && showCreateAddressButton) {
     // show create button if account not exists
     return (
-      <AccountSelectorCreateAddressButton
+      <LazyAccountSelectorCreateAddressButton
         // autoCreateAddress // use EmptyAccount autoCreateAddress instead
         num={num}
         account={selectedAccount}
@@ -239,11 +489,11 @@ export function AccountSelectorActiveAccountHome({ num }: { num: number }) {
     );
   }
 
-  return (
+  return showNoAddressTip ? (
     <XStack onPress={() => logActiveAccount()}>
       <SizableText size="$bodyMd" color="$textCaution">
         {intl.formatMessage({ id: ETranslations.wallet_no_address })}
       </SizableText>
     </XStack>
-  );
+  ) : null;
 }

@@ -7,23 +7,31 @@ import { useIntl } from 'react-intl';
 
 import {
   Divider,
-  Image,
-  NumberSizeableText,
+  Icon,
   SizableText,
   Stack,
   XStack,
   YStack,
 } from '@onekeyhq/components';
 import { useAccountData } from '@onekeyhq/kit/src/hooks/useAccountData';
+import {
+  resolvePrivacyChainTargetDisplay,
+  toPrivacyChainLocalWalletDisplay,
+} from '@onekeyhq/kit/src/utils/privacyChainEndpointLabel';
 import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
-import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import {
+  collectPrivacyChainOwnAddresses,
+  getPrivacyChainPublicDisplayAddress,
+} from '@onekeyhq/shared/src/utils/privacyChainDisplayUtils';
 import { EOnChainHistoryTxType } from '@onekeyhq/shared/types/history';
 import {
   EDecodedTxDirection,
   EDecodedTxStatus,
+  type IDecodedTx,
   type IDecodedTxActionAssetTransfer,
+  type IDecodedTxShieldedEndpoint,
   type IDecodedTxTransferInfo,
 } from '@onekeyhq/shared/types/tx';
 
@@ -34,10 +42,13 @@ import {
 } from '../../views/AssetDetails/pages/HistoryDetails/components/TxDetailsInfoItem';
 import { AddressInfo } from '../AddressInfo';
 import { ListItem } from '../ListItem';
+import { NetworkAvatar } from '../NetworkAvatar';
 import NumberSizeableTextWrapper from '../NumberSizeableTextWrapper';
 import { Token } from '../Token';
 
+import { MAX_DISPLAYED_TRANSFERS, formatTransferOverflowLabel } from './consts';
 import { TxActionCommonListView } from './TxActionCommon';
+import { TxActionSwapInfo } from './TxActionSwapInfo';
 
 import type { ITxActionCommonListViewProps, ITxActionProps } from './types';
 import type { IntlShape } from 'react-intl';
@@ -48,6 +59,114 @@ type ITransferBlock = {
   direction: EDecodedTxDirection;
 };
 
+type IPrivateSendCreateTokenAccountFee = {
+  amount?: string;
+  symbol?: string;
+};
+
+function isSendLikeHistoryTxType(type?: EOnChainHistoryTxType) {
+  return (
+    type === EOnChainHistoryTxType.Send ||
+    type === EOnChainHistoryTxType.PrivateSend
+  );
+}
+
+function getPrivateSendCreateTokenAccountFee(decodedTx: IDecodedTx) {
+  const createTokenAccountFee = (
+    decodedTx.extraInfo as
+      | { createTokenAccountFee?: IPrivateSendCreateTokenAccountFee }
+      | null
+      | undefined
+  )?.createTokenAccountFee;
+  const feeAmountBN = new BigNumber(createTokenAccountFee?.amount ?? '');
+  if (
+    feeAmountBN.isNaN() ||
+    !feeAmountBN.isFinite() ||
+    !feeAmountBN.isGreaterThan(0)
+  ) {
+    return undefined;
+  }
+  return createTokenAccountFee;
+}
+
+function getPositiveNumberValue(value?: string) {
+  const valueBN = new BigNumber(value ?? '');
+  return valueBN.isNaN() || !valueBN.isFinite() || !valueBN.isGreaterThan(0)
+    ? undefined
+    : valueBN;
+}
+
+function getPrivateSendNativePriceFromFee(decodedTx: IDecodedTx) {
+  const totalFeeInNativeBN = getPositiveNumberValue(decodedTx.totalFeeInNative);
+  const totalFeeFiatValueBN = getPositiveNumberValue(
+    decodedTx.totalFeeFiatValue,
+  );
+  if (!totalFeeInNativeBN || !totalFeeFiatValueBN) {
+    return undefined;
+  }
+
+  return totalFeeFiatValueBN.div(totalFeeInNativeBN).toFixed();
+}
+
+function hasPrivateSendCreateTokenAccountFeeTransfer({
+  transfers,
+  createTokenAccountFee,
+}: {
+  transfers: IDecodedTxTransferInfo[];
+  createTokenAccountFee: IPrivateSendCreateTokenAccountFee;
+}) {
+  return transfers.some((transfer) => {
+    const amountBN = new BigNumber(transfer.amount ?? '');
+    const feeAmountBN = new BigNumber(createTokenAccountFee.amount ?? '');
+    return (
+      transfer.isNative &&
+      !amountBN.isNaN() &&
+      !feeAmountBN.isNaN() &&
+      amountBN.isEqualTo(feeAmountBN)
+    );
+  });
+}
+
+function buildPrivateSendDisplaySends({
+  decodedTx,
+  sends,
+  networkLogoURI,
+}: {
+  decodedTx: IDecodedTx;
+  sends: IDecodedTxTransferInfo[];
+  networkLogoURI?: string;
+}) {
+  const createTokenAccountFee = getPrivateSendCreateTokenAccountFee(decodedTx);
+  if (!createTokenAccountFee) {
+    return sends;
+  }
+  if (
+    hasPrivateSendCreateTokenAccountFeeTransfer({
+      transfers: sends,
+      createTokenAccountFee,
+    })
+  ) {
+    return sends;
+  }
+  const nativePrice = getPrivateSendNativePriceFromFee(decodedTx);
+  return [
+    ...sends,
+    {
+      from: decodedTx.signer || decodedTx.owner,
+      to: '',
+      tokenIdOnNetwork: '',
+      icon: networkLogoURI ?? '',
+      name: createTokenAccountFee.symbol ?? '',
+      symbol: createTokenAccountFee.symbol ?? '',
+      amount: createTokenAccountFee.amount ?? '',
+      isNFT: false,
+      isNative: true,
+      networkId: decodedTx.networkId,
+      price: nativePrice,
+    },
+  ];
+}
+
 function getTxActionTransferInfo(
   props: ITxActionProps & { isUTXO?: boolean; intl: IntlShape },
 ) {
@@ -56,6 +175,8 @@ function getTxActionTransferInfo(
   const {
     from,
     to,
+    shieldedFrom,
+    shieldedTo,
     sends,
     receives,
     label,
@@ -67,6 +188,10 @@ function getTxActionTransferInfo(
   const { type } = decodedTx.payload ?? {};
 
   let transferTarget = '';
+  // Privacy chains: the target is a shielded endpoint with no address.
+  let transferTargetShielded: IDecodedTxShieldedEndpoint | undefined;
+  let transferTargetSide: 'from' | 'to' = 'to';
+  let transferTargetIsCount = false;
 
   const sendsWithNFT = sends.filter((send) => send.isNFT);
   const sendsWithToken = sends.filter((send) => !send.isNFT);
@@ -80,23 +205,49 @@ function getTxActionTransferInfo(
     !isEmpty(sends) &&
     sends[0]?.tokenIdOnNetwork === receives[0]?.tokenIdOnNetwork;
 
+  // Drop EVM mint/burn sentinels (zero address) so protocol interactions
+  // like Aave Borrow (debt-token mint) or wrap/burn flows don't end up with
+  // an ambiguous endpoint set. The literal is harmless on non-EVM chains
+  // (their addresses can't collide with this 20-byte hex form).
+  const isZeroAddress = (addr?: string) =>
+    !!addr &&
+    addr.toLowerCase() === '0x0000000000000000000000000000000000000000';
+
   if (!isEmpty(sends) && isEmpty(receives)) {
-    const targets = uniq(map(sends, 'to'));
+    const targets = uniq(
+      map(sends, 'to').filter((addr) => !isZeroAddress(addr)),
+    );
     if (targets.length === 1) {
       [transferTarget] = targets;
+      transferTargetShielded = sends.find(
+        (send) => send.to === transferTarget,
+      )?.shieldedTo;
     } else {
       transferTarget = to;
+      transferTargetShielded = shieldedTo;
     }
   } else if (isEmpty(sends) && !isEmpty(receives)) {
-    const targets = uniq(map(receives, 'from'));
+    const targets = uniq(
+      map(receives, 'from').filter((addr) => !isZeroAddress(addr)),
+    );
     if (targets.length === 1) {
       [transferTarget] = targets;
+      transferTargetShielded = receives.find(
+        (receive) => receive.from === transferTarget,
+      )?.shieldedFrom;
+      transferTargetSide = 'from';
     } else {
-      transferTarget = from;
+      // Fall back to the contract being interacted with (e.g. Aave Pool).
+      // `from` here is the user's own address and never the right
+      // counterparty in a receive-only tx; only use it if `to` is empty.
+      transferTarget = to || from;
+      transferTargetShielded = to ? undefined : shieldedFrom;
+      transferTargetSide = to ? 'to' : 'from';
     }
   } else if (isUTXO) {
-    if (type === EOnChainHistoryTxType.Send) {
+    if (isSendLikeHistoryTxType(type)) {
       const filteredReceives = receives.filter((receive) => !receive.isOwn);
+      transferTargetIsCount = filteredReceives.length > 1;
       transferTarget =
         filteredReceives.length > 1
           ? intl.formatMessage(
@@ -104,10 +255,12 @@ function getTxActionTransferInfo(
               { 'count': filteredReceives.length },
             )
           : filteredReceives[0]
-          ? filteredReceives[0].to
-          : receives[0].to;
+            ? filteredReceives[0].to
+            : receives[0].to;
+      transferTargetShielded = (filteredReceives[0] ?? receives[0])?.shieldedTo;
     } else if (type === EOnChainHistoryTxType.Receive) {
       const filteredSends = sends.filter((send) => !send.isOwn);
+      transferTargetIsCount = filteredSends.length > 1;
       transferTarget =
         filteredSends.length > 1
           ? intl.formatMessage(
@@ -115,11 +268,17 @@ function getTxActionTransferInfo(
               { 'count': filteredSends.length },
             )
           : filteredSends[0]
-          ? filteredSends[0].from
-          : sends[0].from;
+            ? filteredSends[0].from
+            : sends[0].from;
+      transferTargetShielded = (filteredSends[0] ?? sends[0])?.shieldedFrom;
+      transferTargetSide = 'from';
     }
   } else {
     transferTarget = to;
+    transferTargetShielded = shieldedTo;
+  }
+  if (transferTarget) {
+    transferTargetShielded = undefined;
   }
 
   return {
@@ -129,6 +288,9 @@ function getTxActionTransferInfo(
     to,
     label: label ?? '',
     transferTarget,
+    transferTargetShielded,
+    transferTargetSide,
+    transferTargetIsCount,
     sendNFTIcon: sendsWithNFT[0]?.icon,
     receiveNFTIcon: receivesWithNFT[0]?.icon,
     sendTokenIcon: sendsWithToken[0]?.icon,
@@ -156,6 +318,14 @@ function buildTransferChangeInfo({
   let changeSymbol = '';
   let changeDescription = '';
 
+  if (transfers.length === 0) {
+    return {
+      change,
+      changeSymbol,
+      changeDescription,
+    };
+  }
+
   if (isUTXO) {
     if (transfers.length > 1) {
       const tokens = uniq(map(transfers, 'tokenIdOnNetwork'));
@@ -169,7 +339,7 @@ function buildTransferChangeInfo({
         changeDescription = intl.formatMessage(
           { id: ETranslations.symbol_and_more },
           {
-            symbol: transfers[0].symbol,
+            symbol: transfers[0]?.symbol ?? '',
           },
         );
         return {
@@ -182,10 +352,10 @@ function buildTransferChangeInfo({
 
     const amountBN = new BigNumber(nativeAmount ?? 0).abs();
     change = amountBN.toFixed();
-    changeSymbol = transfers[0].symbol;
-    changeDescription = isNil(transfers[0].price)
+    changeSymbol = transfers[0]?.symbol ?? '';
+    changeDescription = isNil(transfers[0]?.price)
       ? ''
-      : amountBN.multipliedBy(transfers[0].price).toFixed();
+      : amountBN.multipliedBy(transfers[0]?.price ?? 0).toFixed();
     return {
       change: `${changePrefix}${change}`,
       changeSymbol,
@@ -195,13 +365,15 @@ function buildTransferChangeInfo({
 
   if (transfers.length === 1) {
     if (transfers[0].amount) {
-      const amountBN = new BigNumber(transfers[0].amount).abs();
+      const amountBN = new BigNumber(transfers[0]?.amount ?? 0).abs();
       change = amountBN.toFixed();
-      changeDescription = isNil(transfers[0].price)
+      changeDescription = isNil(transfers[0]?.price)
         ? ''
-        : amountBN.multipliedBy(transfers[0].price ?? 0).toFixed();
+        : amountBN.multipliedBy(transfers[0]?.price ?? 0).toFixed();
     }
-    changeSymbol = transfers[0].isNFT ? transfers[0].name : transfers[0].symbol;
+    changeSymbol = transfers[0]?.isNFT
+      ? (transfers[0]?.name ?? '')
+      : (transfers[0]?.symbol ?? '');
   } else {
     const tokens = uniq(map(transfers, 'tokenIdOnNetwork'));
     if (tokens.length === 1) {
@@ -210,11 +382,11 @@ function buildTransferChangeInfo({
         new BigNumber(0),
       );
       change = totalAmountBN.toFixed();
-      changeSymbol = transfers[0].symbol;
+      changeSymbol = transfers[0]?.symbol ?? '';
 
-      changeDescription = isNil(transfers[0].price)
+      changeDescription = isNil(transfers[0]?.price)
         ? ''
-        : totalAmountBN.multipliedBy(transfers[0].price ?? 0).toFixed();
+        : totalAmountBN.multipliedBy(transfers[0]?.price ?? 0).toFixed();
     } else {
       const transfersWithNFT = transfers.filter((send) => send.isNFT);
       const transfersWithToken = transfers.filter((send) => !send.isNFT);
@@ -228,12 +400,14 @@ function buildTransferChangeInfo({
         changeDescription = intl.formatMessage(
           { id: ETranslations.symbol_and_more },
           {
-            symbol: transfersWithToken[0].symbol,
+            symbol: transfersWithToken[0]?.symbol ?? '',
           },
         );
       } else if (transfersWithNFT.length === 1) {
-        change = new BigNumber(transfersWithNFT[0].amount).abs().toFixed();
-        changeSymbol = transfersWithNFT[0].name;
+        change = new BigNumber(transfersWithNFT[0]?.amount ?? 0)
+          .abs()
+          .toFixed();
+        changeSymbol = transfersWithNFT[0]?.name ?? '';
       } else {
         const totalNFTs = transfersWithNFT
           .reduce(
@@ -246,7 +420,7 @@ function buildTransferChangeInfo({
         changeDescription = intl.formatMessage(
           { id: ETranslations.symbol_and_more },
           {
-            symbol: transfersWithNFT[0].name,
+            symbol: transfersWithNFT[0]?.name ?? '',
           },
         );
       }
@@ -260,6 +434,144 @@ function buildTransferChangeInfo({
   };
 }
 
+function groupTransfersByToken(transfers: IDecodedTxTransferInfo[]) {
+  const tokenGroup = groupBy(transfers, 'tokenIdOnNetwork');
+  return Object.values(tokenGroup).map((tokens) => ({
+    ...tokens[0],
+    amount: tokens
+      .reduce(
+        (acc, t) => acc.plus(new BigNumber(t.amount).abs()),
+        new BigNumber(0),
+      )
+      .toFixed(),
+  }));
+}
+
+function buildExpandedTransferView({
+  sends = [],
+  receives = [],
+  hideValue,
+  currencySymbol,
+  intl,
+}: {
+  sends?: IDecodedTxTransferInfo[];
+  receives?: IDecodedTxTransferInfo[];
+  hideValue?: boolean;
+  currencySymbol?: string;
+  intl: IntlShape;
+}) {
+  // INVARIANT: each transfer line is a single fixed-height row — the token icon
+  // (xs) and the amount/fiat texts share one horizontal XStack and are all
+  // numberOfLines={1}, so a line never wraps. TxHistoryListView relies on this
+  // (CHANGE_LINE_HEIGHT) to pin an exact fast-path row height without
+  // CellMeasurer. If you make a line wrap or stack vertically, update
+  // CHANGE_LINE_HEIGHT in TxHistoryListView/index.tsx accordingly.
+  const renderTransferLine = (
+    transfer: IDecodedTxTransferInfo,
+    prefix: string,
+    color: string,
+  ) => {
+    const amountBN = new BigNumber(transfer.amount).abs();
+    const fiatValue =
+      !isNil(transfer.price) && currencySymbol
+        ? amountBN.multipliedBy(transfer.price ?? 0).toFixed()
+        : null;
+    return (
+      <XStack
+        key={`${prefix}-${transfer.tokenIdOnNetwork}`}
+        alignItems="center"
+        gap="$1"
+      >
+        <Token size="xs" isNFT={transfer.isNFT} tokenImageUri={transfer.icon} />
+        <NumberSizeableTextWrapper
+          hideValue={hideValue}
+          formatter="balance"
+          formatterOptions={{
+            tokenSymbol: transfer.isNFT ? transfer.name : transfer.symbol,
+            showPlusMinusSigns: true,
+          }}
+          numberOfLines={1}
+          size="$bodyMd"
+          color={color}
+        >
+          {`${prefix === 'r' ? '+' : '-'}${transfer.amount}`}
+        </NumberSizeableTextWrapper>
+        {fiatValue ? (
+          <NumberSizeableTextWrapper
+            hideValue={hideValue}
+            formatter="value"
+            formatterOptions={{ currency: currencySymbol }}
+            size="$bodyMd"
+            color="$textSubdued"
+            numberOfLines={1}
+          >
+            {fiatValue}
+          </NumberSizeableTextWrapper>
+        ) : null}
+      </XStack>
+    );
+  };
+
+  // Cap the rendered lines for the whole tx (receives + sends combined). A tx
+  // that moves many assets at once (e.g. thousands of NFTs) would otherwise
+  // render one line per transfer and freeze the UI. Slice the data to the first
+  // MAX_DISPLAYED_TRANSFERS *before* mapping so we never build the thousands of
+  // throwaway rows, and show a single "+N" overflow line for the rest.
+  // getTransferChangeLineCount in TxHistoryListView mirrors this cap so the row
+  // height stays bounded.
+  // Order sends before receives to match the detail page (transfersToRender),
+  // so the cap hides the same items on the list row and the detail page.
+  const combinedTransfers = [...sends, ...receives];
+  // Only collapse into a "+N" row when it hides 2+ transfers — showing a single
+  // trailing transfer is cheaper than a "+1" row that hides it, and it keeps the
+  // overflow count >= 2 so the plural-only "+N assets" label stays grammatically
+  // correct. Rendered lines stay min(total, MAX_DISPLAYED_TRANSFERS + 1) either
+  // way, which getTransferChangeLineCount mirrors for the row height.
+  const visibleCount =
+    combinedTransfers.length > MAX_DISPLAYED_TRANSFERS + 1
+      ? MAX_DISPLAYED_TRANSFERS
+      : combinedTransfers.length;
+  const overflowTransfers = combinedTransfers.slice(visibleCount);
+  const overflowCount = overflowTransfers.length;
+  // Match the overflow chip's corner to what it summarizes: NFT images use a
+  // rounded square ($2), fungible tokens use a circle ($full).
+  const overflowIsNFT =
+    overflowCount > 0 && overflowTransfers.every((t) => t.isNFT);
+
+  return (
+    <>
+      {combinedTransfers
+        .slice(0, visibleCount)
+        .map((t, index) =>
+          index < sends.length
+            ? renderTransferLine(t, 's', '$text')
+            : renderTransferLine(t, 'r', '$textSuccess'),
+        )}
+      {overflowCount > 0 ? (
+        <XStack key="transfer-overflow" alignItems="center" gap="$1">
+          <Stack
+            w="$5"
+            h="$5"
+            borderRadius={overflowIsNFT ? '$2' : '$full'}
+            bg="$bgStrong"
+            justifyContent="center"
+            alignItems="center"
+          >
+            <Icon name="DotHorOutline" size="$4" color="$iconSubdued" />
+          </Stack>
+          <SizableText size="$bodyMd" color="$textSubdued" numberOfLines={1}>
+            {formatTransferOverflowLabel({
+              count: overflowCount,
+              isNFT: overflowIsNFT,
+              intl,
+            })}
+          </SizableText>
+        </XStack>
+      ) : null}
+    </>
+  );
+}
+
 function TxActionTransferListView(props: ITxActionProps) {
   const {
     tableLayout,
@@ -267,11 +579,14 @@ function TxActionTransferListView(props: ITxActionProps) {
     componentProps,
     showIcon,
     replaceType,
+    displayStatus,
     hideValue,
+    compact,
   } = props;
   const { networkId, payload, nativeAmount, actions, networkLogoURI } =
     decodedTx;
   const { type } = payload ?? {};
+  const isPrivateSend = type === EOnChainHistoryTxType.PrivateSend;
   const intl = useIntl();
   const [settings] = useSettingsPersistAtom();
   const { txFee, txFeeFiatValue, txFeeSymbol, hideFeeInfo } =
@@ -280,6 +595,9 @@ function TxActionTransferListView(props: ITxActionProps) {
     });
 
   const { vaultSettings } = useAccountData({ networkId });
+  // Local-wallet history rows carry private addresses the public flow must
+  // hide, and their server label describes the wrong side of the transaction.
+  const isLocalWalletHistory = !!vaultSettings?.localWallet;
 
   const isUTXO = vaultSettings?.isUtxo;
   const isPending = decodedTx.status === EDecodedTxStatus.Pending;
@@ -288,6 +606,9 @@ function TxActionTransferListView(props: ITxActionProps) {
     receives,
     label,
     transferTarget,
+    transferTargetShielded,
+    transferTargetSide,
+    transferTargetIsCount,
     sendNFTIcon,
     sendTokenIcon,
     receiveNFTIcon,
@@ -297,11 +618,53 @@ function TxActionTransferListView(props: ITxActionProps) {
     intl,
     isUTXO,
   });
+  const privateSendDisplaySends = isPrivateSend
+    ? buildPrivateSendDisplaySends({
+        decodedTx,
+        sends,
+        networkLogoURI,
+      })
+    : sends;
+  const isSendLikeHistory = isSendLikeHistoryTxType(type);
+  let descriptionTarget = isPrivateSend
+    ? (payload?.privateSend?.originalRecipient ?? '')
+    : transferTarget;
+  let descriptionLabel = '';
+  if (isLocalWalletHistory && !isPrivateSend && transferTargetIsCount) {
+    descriptionTarget = '';
+    descriptionLabel = transferTarget;
+  } else if (
+    isLocalWalletHistory &&
+    vaultSettings?.localWallet &&
+    !isPrivateSend
+  ) {
+    const target = resolvePrivacyChainTargetDisplay({
+      intl,
+      localWallet: toPrivacyChainLocalWalletDisplay(vaultSettings.localWallet),
+      address: descriptionTarget,
+      shielded: transferTargetShielded,
+      side: transferTargetSide,
+      ownAddresses: collectPrivacyChainOwnAddresses({
+        owner: decodedTx.owner,
+        transfer: props.action.assetTransfer,
+      }),
+    });
+    // A pool name is shown but never looked up as an address.
+    descriptionTarget = target?.address ?? '';
+    descriptionLabel = target?.address ? '' : (target?.poolLabel ?? '');
+  } else if (isLocalWalletHistory) {
+    descriptionTarget = getPrivacyChainPublicDisplayAddress({
+      publicAddressPattern: vaultSettings?.localWallet?.publicAddressPattern,
+      address: descriptionTarget,
+    });
+  }
   const description = {
     prefix: '',
-    children: accountUtils.shortenAddress({
-      address: transferTarget,
-    }),
+    children:
+      accountUtils.shortenAddress({
+        address: descriptionTarget,
+      }) || descriptionLabel,
+    originalAddress: descriptionTarget,
   };
 
   const avatar: ITxActionCommonListViewProps['avatar'] = {
@@ -316,138 +679,267 @@ function TxActionTransferListView(props: ITxActionProps) {
 
   title = label;
 
-  if (!isEmpty(sends) && isEmpty(receives)) {
-    const changeInfo = buildTransferChangeInfo({
-      changePrefix: '-',
-      transfers: sends,
-      intl,
-    });
-    change = changeInfo.change;
-    changeSymbol = changeInfo.changeSymbol;
-    changeDescription = changeInfo.changeDescription;
-    avatar.src = sendNFTIcon || sendTokenIcon;
-    title = intl.formatMessage({ id: ETranslations.global_send });
-  } else if (isEmpty(sends) && !isEmpty(receives)) {
-    const changeInfo = buildTransferChangeInfo({
-      changePrefix: '+',
-      transfers: receives,
-      intl,
-    });
-    change = changeInfo.change;
-    changeSymbol = changeInfo.changeSymbol;
-    changeDescription = changeInfo.changeDescription;
-    avatar.src = receiveNFTIcon || receiveTokenIcon;
-    title = intl.formatMessage({ id: ETranslations.global_receive });
-  } else if (vaultSettings?.isUtxo) {
-    if (type === EOnChainHistoryTxType.Send) {
+  if (tableLayout) {
+    const currencySymbol = settings.currencyInfo.symbol;
+
+    if (isPrivateSend) {
+      change = buildExpandedTransferView({
+        intl,
+        sends: groupTransfersByToken(privateSendDisplaySends),
+        hideValue,
+        currencySymbol,
+      });
+      avatar.fallbackIcon = 'ArrowTopOutline';
+      title = intl.formatMessage({
+        id: ETranslations.private_send_private_send,
+      });
+    } else if (!isEmpty(sends) && isEmpty(receives)) {
+      change = buildExpandedTransferView({
+        intl,
+        sends: groupTransfersByToken(sends),
+        hideValue,
+        currencySymbol,
+      });
+      avatar.fallbackIcon = 'ArrowTopOutline';
+      title = intl.formatMessage({ id: ETranslations.global_send });
+    } else if (isEmpty(sends) && !isEmpty(receives)) {
+      change = buildExpandedTransferView({
+        intl,
+        receives: groupTransfersByToken(receives),
+        hideValue,
+        currencySymbol,
+      });
+      avatar.fallbackIcon = 'ArrowBottomOutline';
+      title = intl.formatMessage({ id: ETranslations.global_receive });
+    } else if (vaultSettings?.isUtxo) {
+      if (isSendLikeHistory) {
+        const tokens = uniq(map(sends, 'tokenIdOnNetwork'));
+        if (tokens.length > 1) {
+          change = buildExpandedTransferView({
+            intl,
+            sends: groupTransfersByToken(sends),
+            hideValue,
+            currencySymbol,
+          });
+        } else {
+          const amountBN = new BigNumber(nativeAmount ?? 0).abs();
+          change = buildExpandedTransferView({
+            intl,
+            sends: [{ ...sends[0], amount: amountBN.toFixed() }],
+            hideValue,
+            currencySymbol,
+          });
+        }
+        avatar.fallbackIcon = 'ArrowTopOutline';
+        title = intl.formatMessage({ id: ETranslations.global_send });
+      } else if (type === EOnChainHistoryTxType.Receive) {
+        const tokens = uniq(map(receives, 'tokenIdOnNetwork'));
+        if (tokens.length > 1) {
+          change = buildExpandedTransferView({
+            intl,
+            receives: groupTransfersByToken(receives),
+            hideValue,
+            currencySymbol,
+          });
+        } else {
+          const amountBN = new BigNumber(nativeAmount ?? 0).abs();
+          change = buildExpandedTransferView({
+            intl,
+            receives: [{ ...receives[0], amount: amountBN.toFixed() }],
+            hideValue,
+            currencySymbol,
+          });
+        }
+        avatar.fallbackIcon = 'ArrowBottomOutline';
+        title = intl.formatMessage({ id: ETranslations.global_receive });
+      }
+    } else {
+      change = buildExpandedTransferView({
+        intl,
+        sends: groupTransfersByToken(sends),
+        receives: groupTransfersByToken(receives),
+        hideValue,
+        currencySymbol,
+      });
+      avatar.fallbackIcon = 'Document2Outline';
+    }
+
+    // swap / staking icon overrides
+    if (!isPrivateSend && actions[0]?.assetTransfer?.isInternalSwap) {
+      avatar.fallbackIcon = 'SwitchHorOutline';
+    } else if (!isPrivateSend && actions[0]?.assetTransfer?.isInternalStaking) {
+      avatar.fallbackIcon = 'CoinsOutline';
+    }
+
+    changeDescription = null;
+  } else {
+    const isStackedLayout = !tableLayout;
+    if (isPrivateSend) {
+      const changeInfo = buildTransferChangeInfo({
+        changePrefix: '-',
+        transfers: privateSendDisplaySends,
+        intl,
+      });
+      change = changeInfo.change;
+      changeSymbol = changeInfo.changeSymbol;
+      changeDescription = changeInfo.changeDescription;
+      avatar.src = sendNFTIcon || sendTokenIcon;
+      title = intl.formatMessage({
+        id: ETranslations.private_send_private_send,
+      });
+    } else if (!isEmpty(sends) && isEmpty(receives)) {
       const changeInfo = buildTransferChangeInfo({
         changePrefix: '-',
         transfers: sends,
-        nativeAmount,
         intl,
-        isUTXO,
       });
       change = changeInfo.change;
       changeSymbol = changeInfo.changeSymbol;
       changeDescription = changeInfo.changeDescription;
-      avatar.src = sendTokenIcon;
+      avatar.src = sendNFTIcon || sendTokenIcon;
       title = intl.formatMessage({ id: ETranslations.global_send });
-    } else if (type === EOnChainHistoryTxType.Receive) {
+    } else if (isEmpty(sends) && !isEmpty(receives)) {
       const changeInfo = buildTransferChangeInfo({
         changePrefix: '+',
         transfers: receives,
-        nativeAmount,
         intl,
-        isUTXO,
       });
       change = changeInfo.change;
       changeSymbol = changeInfo.changeSymbol;
       changeDescription = changeInfo.changeDescription;
-      avatar.src = receiveTokenIcon;
+      avatar.src = receiveNFTIcon || receiveTokenIcon;
       title = intl.formatMessage({ id: ETranslations.global_receive });
+    } else if (vaultSettings?.isUtxo) {
+      if (isSendLikeHistory) {
+        const changeInfo = buildTransferChangeInfo({
+          changePrefix: '-',
+          transfers: sends,
+          nativeAmount,
+          intl,
+          isUTXO,
+        });
+        change = changeInfo.change;
+        changeSymbol = changeInfo.changeSymbol;
+        changeDescription = changeInfo.changeDescription;
+        avatar.src = sendTokenIcon;
+        title = intl.formatMessage({ id: ETranslations.global_send });
+      } else if (type === EOnChainHistoryTxType.Receive) {
+        const changeInfo = buildTransferChangeInfo({
+          changePrefix: '+',
+          transfers: receives,
+          nativeAmount,
+          intl,
+          isUTXO,
+        });
+        change = changeInfo.change;
+        changeSymbol = changeInfo.changeSymbol;
+        changeDescription = changeInfo.changeDescription;
+        avatar.src = receiveTokenIcon;
+        title = intl.formatMessage({ id: ETranslations.global_receive });
+      }
+    } else {
+      const sendChangeInfo = buildTransferChangeInfo({
+        changePrefix: '-',
+        transfers: sends,
+        intl,
+      });
+      const receiveChangeInfo = buildTransferChangeInfo({
+        changePrefix: '+',
+        transfers: receives,
+        intl,
+      });
+      change = receiveChangeInfo.change;
+      changeSymbol = receiveChangeInfo.changeSymbol;
+      changeDescription = sendChangeInfo.change;
+      changeDescriptionSymbol = sendChangeInfo.changeSymbol;
+      avatar.src = [
+        sendNFTIcon || sendTokenIcon,
+        receiveNFTIcon || receiveTokenIcon,
+      ].filter(Boolean);
     }
-  } else {
-    const sendChangeInfo = buildTransferChangeInfo({
-      changePrefix: '-',
-      transfers: sends,
-      intl,
-    });
-    const receiveChangeInfo = buildTransferChangeInfo({
-      changePrefix: '+',
-      transfers: receives,
-      intl,
-    });
-    change = receiveChangeInfo.change;
-    changeSymbol = receiveChangeInfo.changeSymbol;
-    changeDescription = sendChangeInfo.change;
-    changeDescriptionSymbol = sendChangeInfo.changeSymbol;
-    avatar.src = [
-      sendNFTIcon || sendTokenIcon,
-      receiveNFTIcon || receiveTokenIcon,
-    ].filter(Boolean);
+
+    change = change ? (
+      <NumberSizeableTextWrapper
+        hideValue={hideValue}
+        formatter="balance"
+        formatterOptions={{
+          tokenSymbol: changeSymbol,
+          showPlusMinusSigns: true,
+        }}
+        numberOfLines={1}
+        size="$bodyLgMedium"
+        {...(isStackedLayout && {
+          minWidth: 0,
+          maxWidth: '100%',
+          textAlign: 'right',
+          flexShrink: 1,
+        })}
+        {...((change as string)?.includes('+') && {
+          color: '$textSuccess',
+        })}
+      >
+        {change as string}
+      </NumberSizeableTextWrapper>
+    ) : (
+      <NumberSizeableTextWrapper
+        size="$bodyLgMedium"
+        formatter="value"
+        hideValue={hideValue}
+      >
+        -
+      </NumberSizeableTextWrapper>
+    );
+    changeDescription = changeDescription ? (
+      <NumberSizeableTextWrapper
+        hideValue={hideValue}
+        formatter={changeDescriptionSymbol ? 'balance' : 'value'}
+        formatterOptions={{
+          tokenSymbol: changeDescriptionSymbol,
+          currency: changeDescriptionSymbol ? '' : settings.currencyInfo.symbol,
+          showPlusMinusSigns: !!changeDescriptionSymbol,
+        }}
+        size="$bodyMd"
+        color="$textSubdued"
+        numberOfLines={1}
+        maxWidth={isStackedLayout ? '100%' : '$40'}
+        {...(isStackedLayout && {
+          minWidth: 0,
+          textAlign: 'right',
+          flexShrink: 1,
+        })}
+      >
+        {changeDescription as string}
+      </NumberSizeableTextWrapper>
+    ) : (
+      <NumberSizeableTextWrapper
+        hideValue={hideValue}
+        size="$bodyMd"
+        color="$textSubdued"
+        formatter="value"
+        {...(isStackedLayout && {
+          minWidth: 0,
+          maxWidth: '100%',
+          textAlign: 'right',
+          flexShrink: 1,
+        })}
+      >
+        -
+      </NumberSizeableTextWrapper>
+    );
   }
 
-  change = change ? (
-    <NumberSizeableTextWrapper
-      hideValue={hideValue}
-      formatter="balance"
-      formatterOptions={{
-        tokenSymbol: changeSymbol,
-        showPlusMinusSigns: true,
-      }}
-      numberOfLines={1}
-      size="$bodyLgMedium"
-      {...((change as string)?.includes('+') && {
-        color: '$textSuccess',
-      })}
-      {...(tableLayout && {
-        size: '$bodyMdMedium',
-      })}
-    >
-      {change as string}
-    </NumberSizeableTextWrapper>
-  ) : (
-    <NumberSizeableTextWrapper
-      size="$bodyLgMedium"
-      formatter="value"
-      hideValue={hideValue}
-    >
-      -
-    </NumberSizeableTextWrapper>
-  );
-  changeDescription = changeDescription ? (
-    <NumberSizeableTextWrapper
-      hideValue={hideValue}
-      formatter={changeDescriptionSymbol ? 'balance' : 'value'}
-      formatterOptions={{
-        tokenSymbol: changeDescriptionSymbol,
-        currency: changeDescriptionSymbol ? '' : settings.currencyInfo.symbol,
-        showPlusMinusSigns: !!changeDescriptionSymbol,
-      }}
-      size="$bodyMd"
-      color="$textSubdued"
-      numberOfLines={1}
-      maxWidth="$40"
-    >
-      {changeDescription as string}
-    </NumberSizeableTextWrapper>
-  ) : (
-    <NumberSizeableTextWrapper
-      hideValue={hideValue}
-      size="$bodyMd"
-      color="$textSubdued"
-      formatter="value"
-    >
-      -
-    </NumberSizeableTextWrapper>
-  );
-
-  if (!isPending && label) {
+  if (isPrivateSend) {
+    title = intl.formatMessage({
+      id: ETranslations.private_send_private_send,
+    });
+  } else if (!isPending && label && !isLocalWalletHistory) {
     title = label;
   }
 
   if (!label && actions[0]?.assetTransfer?.isInternalSwap) {
     title = intl.formatMessage({ id: ETranslations.global_swap });
+  } else if (!label && actions[0]?.assetTransfer?.isInternalStaking) {
+    title = actions[0]?.assetTransfer?.internalStakingLabel ?? '';
   }
 
   return (
@@ -465,9 +957,17 @@ function TxActionTransferListView(props: ITxActionProps) {
       timestamp={decodedTx.updatedAt ?? decodedTx.createdAt}
       showIcon={showIcon}
       replaceType={replaceType}
-      status={decodedTx.status}
+      status={displayStatus ?? decodedTx.status}
       networkId={networkId}
       networkLogoURI={networkLogoURI}
+      riskyLevel={decodedTx.riskyLevel}
+      kytRiskLevel={
+        // Hide the KYT risk badge for watch-only accounts.
+        accountUtils.isWatchingAccount({ accountId: decodedTx.accountId })
+          ? undefined
+          : decodedTx.kytRiskLevel
+      }
+      compact={compact}
       {...componentProps}
     />
   );
@@ -511,8 +1011,6 @@ function TxActionTransferDetailView(props: ITxActionProps) {
     swapInfo,
   } = props;
 
-  const { networkId } = decodedTx;
-
   const {
     sends,
     receives,
@@ -525,14 +1023,6 @@ function TxActionTransferDetailView(props: ITxActionProps) {
     ...props,
     intl,
   });
-
-  const { network: swapReceiveNetwork } = useAccountData({
-    networkId: swapInfo?.receiver?.token?.networkId,
-  });
-
-  const { vaultSettings } = useAccountData({ networkId });
-
-  const isUTXO = vaultSettings?.isUtxo;
 
   const sendsBlock = buildTransfersBlock(
     groupBy(sends, 'to'),
@@ -585,7 +1075,12 @@ function TxActionTransferDetailView(props: ITxActionProps) {
 
           transferChangeElements.push(
             <ListItem key={`${approve.tokenIdOnNetwork}-approve`}>
-              <Token isNFT={false} tokenImageUri={approve.icon} />
+              <Token
+                isNFT={false}
+                showNetworkIcon
+                networkId={swapInfo.sender.accountInfo.networkId}
+                tokenImageUri={approve.icon}
+              />
               <Stack flex={1}>
                 <SizableText size="$bodyLgMedium">{approveContent}</SizableText>
               </Stack>
@@ -598,7 +1093,12 @@ function TxActionTransferDetailView(props: ITxActionProps) {
         transfersInfo.forEach((transfer) =>
           transferChangeElements.push(
             <ListItem key={transfer.tokenIdOnNetwork}>
-              <Token isNFT={transfer.isNFT} tokenImageUri={transfer.icon} />
+              <Token
+                isNFT={transfer.isNFT}
+                tokenImageUri={transfer.icon}
+                showNetworkIcon
+                networkId={transfer.networkId}
+              />
               <Stack flex={1}>
                 <SizableText size="$bodyLgMedium">{`${
                   block.direction === EDecodedTxDirection.OUT ? '-' : '+'
@@ -623,7 +1123,7 @@ function TxActionTransferDetailView(props: ITxActionProps) {
 
       const transfersContent = (
         <YStack py="$2.5">
-          <XStack px="$5" pb="$2">
+          <XStack px="$5" pb="$1">
             {isInternalStaking && isEmpty(transfersBlock) ? null : (
               <SizableText size="$bodyMdMedium">
                 {intl.formatMessage({
@@ -747,48 +1247,14 @@ function TxActionTransferDetailView(props: ITxActionProps) {
 
       let networkInfo: React.ReactElement | null = null;
 
-      if (
-        swapInfo &&
-        swapReceiveNetwork?.id &&
-        swapReceiveNetwork?.id !== network?.id
-      ) {
+      if (!swapInfo) {
         networkInfo = (
           <InfoItem
             compact
             label={intl.formatMessage({ id: ETranslations.network__network })}
             renderContent={
               <XStack alignItems="center" gap="$2">
-                <XStack alignItems="center">
-                  <Image w="$5" h="$5" source={{ uri: network?.logoURI }} />
-                  <Stack
-                    p="$0.5"
-                    m="$-0.5"
-                    ml="$-1"
-                    borderRadius="$full"
-                    bg="$bgApp"
-                  >
-                    <Image
-                      w="$5"
-                      h="$5"
-                      source={{ uri: swapReceiveNetwork?.logoURI }}
-                    />
-                  </Stack>
-                </XStack>
-                <SizableText size="$bodyMd" color="$textSubdued">
-                  {network?.name} → {swapReceiveNetwork?.name}
-                </SizableText>
-              </XStack>
-            }
-          />
-        );
-      } else {
-        networkInfo = (
-          <InfoItem
-            compact
-            label={intl.formatMessage({ id: ETranslations.network__network })}
-            renderContent={
-              <XStack alignItems="center" gap="$2">
-                <Image w="$5" h="$5" source={{ uri: network?.logoURI }} />
+                <NetworkAvatar networkId={network?.id} size="$5" />
                 <SizableText size="$bodyMd" color="$textSubdued">
                   {network?.name}
                 </SizableText>
@@ -798,34 +1264,8 @@ function TxActionTransferDetailView(props: ITxActionProps) {
         );
       }
 
-      transferExtraElements.push(networkInfo);
-
-      if (application) {
-        transferExtraElements.push(
-          <InfoItem
-            compact
-            label={intl.formatMessage({
-              id: ETranslations.transaction_application,
-            })}
-            renderContent={
-              <XStack alignItems="center" gap="$2">
-                <Image
-                  borderRadius="$1"
-                  w="$5"
-                  h="$5"
-                  source={{ uri: application.icon }}
-                />
-                <SizableText
-                  size="$bodyMd"
-                  color="$textSubdued"
-                  textTransform="capitalize"
-                >
-                  {application.name}
-                </SizableText>
-              </XStack>
-            }
-          />,
-        );
+      if (networkInfo) {
+        transferExtraElements.push(networkInfo);
       }
 
       return (
@@ -835,6 +1275,12 @@ function TxActionTransferDetailView(props: ITxActionProps) {
           <InfoItemGroup testID="transfer-tx-action">
             {transferExtraElements}
           </InfoItemGroup>
+          {swapInfo ? (
+            <>
+              <Divider mx="$5" />
+              <TxActionSwapInfo swapInfo={swapInfo} />
+            </>
+          ) : null}
         </>
       );
     },
@@ -849,12 +1295,8 @@ function TxActionTransferDetailView(props: ITxActionProps) {
       isSendNativeToken,
       nativeTokenTransferAmountToUpdate,
       network?.id,
-      network?.logoURI,
       network?.name,
       swapInfo,
-      swapReceiveNetwork?.id,
-      swapReceiveNetwork?.logoURI,
-      swapReceiveNetwork?.name,
       to,
     ],
   );
@@ -862,4 +1304,11 @@ function TxActionTransferDetailView(props: ITxActionProps) {
   return <>{renderTransferBlock([...sendsBlock, ...receivesBlock])}</>;
 }
 
-export { TxActionTransferListView, TxActionTransferDetailView };
+export {
+  TxActionTransferListView,
+  TxActionTransferDetailView,
+  getTxActionTransferInfo,
+  buildTransferChangeInfo,
+  groupTransfersByToken,
+  buildPrivateSendDisplaySends,
+};

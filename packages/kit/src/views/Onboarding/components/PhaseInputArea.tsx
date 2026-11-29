@@ -35,24 +35,34 @@ import {
   Page,
   Popover,
   ScrollView,
-  SecureView,
   Select,
   SizableText,
   Stack,
   XStack,
-  useForm,
   useIsKeyboardShown,
   useKeyboardEvent,
   useMedia,
 } from '@onekeyhq/components';
-import type { EMnemonicType } from '@onekeyhq/core/src/secret';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import useRecoveryPhraseProtected from '@onekeyhq/kit/src/hooks/useRecoveryPhraseProtected';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { parseSecretRecoveryPhraseToWords } from '@onekeyhq/shared/src/utils/phrase';
+import type { EMnemonicType } from '@onekeyhq/shared/src/utils/secret';
 
-import { PHRASE_LENGTHS, useSuggestion } from './hooks';
+import {
+  PHRASE_LENGTHS,
+  getMnemonicPasteWordsFromChangeText,
+} from '../utils/mnemonicPasteUtils';
 
-import type { ReturnKeyTypeOptions, TextInput, ViewProps } from 'react-native';
+import { useSuggestion } from './hooks';
+
+import type {
+  ReturnKeyTypeOptions,
+  TextInputInstance,
+  ViewProps,
+} from 'react-native';
 
 const KeyDownView = View as unknown as ComponentType<
   PropsWithChildren<
@@ -62,7 +72,7 @@ const KeyDownView = View as unknown as ComponentType<
         preventDefault: () => void;
         stopPropagation: () => void;
       }) => void;
-    } & ViewProps
+    } & Omit<ViewProps, 'onKeyDown'>
   >
 >;
 
@@ -88,6 +98,7 @@ function WordItem({
   return (
     <Stack position="relative">
       <Button
+        testID="onboarding-handle-press-btn"
         size="small"
         ref={buttonRef}
         onPress={handlePress}
@@ -127,7 +138,7 @@ function SuggestionList({
   suggestions: string[];
   onPressItem: (text: string) => void;
   isFocusable?: boolean;
-  firstButtonRef?: RefObject<IElement>;
+  firstButtonRef?: RefObject<IElement | null>;
 }) {
   const wordItems = suggestions
     .slice(0, 9)
@@ -219,7 +230,7 @@ function BasicPhaseInput(
     onInputChange: (value: string) => string;
     onChange?: (value: string) => void;
     onInputFocus: (index: number) => void;
-    onPasteMnemonic: (text: string, index: number) => void;
+    onPasteMnemonic: (words: string[], index: number) => boolean;
     onInputBlur: (index: number) => void;
     suggestionsRef: RefObject<string[]>;
     selectInputIndex: number;
@@ -231,7 +242,7 @@ function BasicPhaseInput(
   }>,
   ref: any,
 ) {
-  const inputRef: RefObject<TextInput> | null = useRef(null);
+  const inputRef: RefObject<TextInputInstance | null> | null = useRef(null);
   const media = useMedia();
   const firstButtonRef = useRef<IElement>(null);
   const [tabFocusable, setTabFocusable] = useState(false);
@@ -257,11 +268,24 @@ function BasicPhaseInput(
 
   const handleChangeText = useCallback(
     (v: string) => {
+      // Native fallback for multi-word input from keyboard toolbars such as 1Password.
+      const phraseWords = getMnemonicPasteWordsFromChangeText({
+        value: v,
+        isNative: platformEnv.isNative,
+      });
+      if (phraseWords) {
+        if (onPasteMnemonic(phraseWords, 0)) {
+          onInputChange('');
+          onChange?.('');
+          return;
+        }
+      }
+
       const rawText = v.replaceAll(PINYIN_COMPOSITION_SPACE, '');
       const text = onInputChange(rawText);
       onChange?.(text);
     },
-    [onChange, onInputChange],
+    [onChange, onInputChange, onPasteMnemonic],
   );
 
   const handleOpenChange = useCallback(
@@ -292,9 +316,14 @@ function BasicPhaseInput(
 
   const handlePaste = useCallback(
     (event: IPasteEventParams) => {
-      const item = event.nativeEvent?.items?.[0];
-      if (item?.type === EPasteEventPayloadItemType.TextPlain && item.data) {
-        onPasteMnemonic(item?.data, index);
+      if (!platformEnv.isNative) {
+        const item = event.nativeEvent?.items?.[0];
+        if (item?.type === EPasteEventPayloadItemType.TextPlain && item.data) {
+          onPasteMnemonic(
+            parseSecretRecoveryPhraseToWords(item?.data || ''),
+            index,
+          );
+        }
       }
     },
     [index, onPasteMnemonic],
@@ -330,30 +359,31 @@ function BasicPhaseInput(
   const suggestions = suggestionsRef.current ?? [];
 
   const keyLabel = handleGetReturnKeyLabel();
-  const inputProps: IInputProps & { ref: RefObject<TextInput> } = {
-    value: displayValue,
-    ref: inputRef,
-    keyboardType: 'ascii-capable',
-    autoCapitalize: 'none',
-    autoCorrect: false,
-    spellCheck: false,
-    autoComplete: 'off',
-    size: media.md ? 'large' : 'medium',
-    leftAddOnProps: {
-      label: `${index + 1}`,
-      pr: '$0',
-      justifyContent: 'center',
-    },
-    onPaste: handlePaste,
-    error: isShowError,
-    onChangeText: handleChangeText,
-    onFocus: handleInputFocus,
-    onBlur: handleInputBlur,
-    returnKeyLabel: keyLabel.toUpperCase(),
-    returnKeyType: keyLabel,
-    // auto focus on the first input when entering the page.
-    autoFocus: index === 0,
-  };
+  const inputProps: IInputProps & { ref: RefObject<TextInputInstance | null> } =
+    {
+      value: displayValue,
+      ref: inputRef,
+      keyboardType: 'ascii-capable',
+      autoCapitalize: 'none',
+      autoCorrect: false,
+      spellCheck: false,
+      autoComplete: 'off',
+      size: media.md ? 'large' : 'medium',
+      leftAddOnProps: {
+        label: `${index + 1}`,
+        pr: '$0',
+        justifyContent: 'center',
+      },
+      onPaste: handlePaste,
+      error: isShowError,
+      onChangeText: handleChangeText,
+      onFocus: handleInputFocus,
+      onBlur: handleInputBlur,
+      returnKeyLabel: keyLabel.toUpperCase(),
+      returnKeyType: keyLabel,
+      // auto focus on the first input when entering the page.
+      autoFocus: index === 0,
+    };
   if (platformEnv.isNative) {
     return (
       <Input
@@ -442,14 +472,15 @@ export function PhaseInputArea({
   const [phraseLength, setPhraseLength] = useState(
     phraseLengthOptions[0].value,
   );
+  const phraseLengthNumber = Number(phraseLength);
   const { serviceAccount, servicePassword } = backgroundApiProxy;
   const defaultPhrasesMap = useMemo(() => {
     const map: Record<string, string> = {};
-    range(0, Number(phraseLength))?.forEach((_, i) => {
+    range(0, phraseLengthNumber)?.forEach((_, i) => {
       map[`phrase${i + 1}`] = defaultPhrases[i] || '';
     });
     return map;
-  }, [defaultPhrases, phraseLength]);
+  }, [defaultPhrases, phraseLengthNumber]);
   const form = useForm({
     defaultValues: defaultPhrasesMap,
   });
@@ -468,9 +499,8 @@ export function PhaseInputArea({
     const mnemonicEncoded = await servicePassword.encodeSensitiveText({
       text: mnemonic,
     });
-    const { mnemonicType } = await serviceAccount.validateMnemonic(
-      mnemonicEncoded,
-    );
+    const { mnemonicType } =
+      await serviceAccount.validateMnemonic(mnemonicEncoded);
     onConfirm({ mnemonic: mnemonicEncoded, mnemonicType });
   }, [form, onConfirm, serviceAccount, servicePassword]);
 
@@ -487,19 +517,19 @@ export function PhaseInputArea({
     focusNextInput,
     onPasteMnemonic,
     isShowErrors,
-  } = useSuggestion(form, Number(phraseLength), {
+  } = useSuggestion(form, phraseLengthNumber, {
     setPhraseLength,
   });
 
   const handleReturnKeyPressed = useCallback(
     (index: number) => {
-      if (index === Number(phraseLength) - 1) {
+      if (index === phraseLengthNumber - 1) {
         void handlePageFooterConfirm();
       } else {
         void focusNextInput();
       }
     },
-    [focusNextInput, handlePageFooterConfirm, phraseLength],
+    [focusNextInput, handlePageFooterConfirm, phraseLengthNumber],
   );
 
   useKeyboardEvent({
@@ -509,11 +539,11 @@ export function PhaseInputArea({
   const getReturnKeyLabel: (index: number) => ReturnKeyTypeOptions =
     useCallback(
       (index: number) =>
-        index === Number(phraseLength) - 1 ||
-        compact(Object.values(form.getValues())).length === Number(phraseLength)
+        index === phraseLengthNumber - 1 ||
+        compact(Object.values(form.getValues())).length === phraseLengthNumber
           ? 'done'
           : 'next',
-      [form, phraseLength],
+      [form, phraseLengthNumber],
     );
 
   const handleClear = useCallback(() => {
@@ -531,6 +561,8 @@ export function PhaseInputArea({
     [handleClear],
   );
 
+  useRecoveryPhraseProtected();
+
   return (
     <>
       <Page.Body>
@@ -538,6 +570,7 @@ export function PhaseInputArea({
           <XStack px="$5" pb="$2" pt="$2" justifyContent="space-between">
             {showPhraseLengthSelector ? (
               <Select
+                testID="onboarding-handle-change-phrase-length-select"
                 title={intl.formatMessage({
                   id: ETranslations.select_recovery_phrase_length,
                 })}
@@ -575,42 +608,39 @@ export function PhaseInputArea({
             ) : null}
           </XStack>
         ) : null}
-
-        <SecureView>
-          <Form form={form}>
-            <XStack px="$4" flexWrap="wrap">
-              {Array.from({ length: Number(phraseLength) }).map((_, index) => (
-                <Stack
-                  key={index}
-                  $md={{
-                    flexBasis: '50%',
-                  }}
-                  flexBasis="33.33%"
-                  p="$1"
-                >
-                  <Form.Field name={`phrase${index + 1}`}>
-                    <PhaseInput
-                      index={index}
-                      isShowError={isShowErrors[index]}
-                      onInputBlur={onInputBlur}
-                      onInputChange={onInputChange}
-                      onInputFocus={onInputFocus}
-                      onPasteMnemonic={onPasteMnemonic}
-                      suggestionsRef={suggestionsRef}
-                      updateInputValue={updateInputValue}
-                      openStatusRef={openStatusRef}
-                      selectInputIndex={selectInputIndex}
-                      closePopover={closePopover}
-                      onReturnKeyPressed={handleReturnKeyPressed}
-                      getReturnKeyLabel={getReturnKeyLabel}
-                      testID={`phrase-input-index${index}`}
-                    />
-                  </Form.Field>
-                </Stack>
-              ))}
-            </XStack>
-          </Form>
-        </SecureView>
+        <Form form={form}>
+          <XStack px="$4" flexWrap="wrap">
+            {Array.from({ length: phraseLengthNumber }).map((_, index) => (
+              <Stack
+                key={index}
+                $md={{
+                  flexBasis: '50%',
+                }}
+                flexBasis="33.33%"
+                p="$1"
+              >
+                <Form.Field name={`phrase${index + 1}`}>
+                  <PhaseInput
+                    index={index}
+                    isShowError={isShowErrors[index]}
+                    onInputBlur={onInputBlur}
+                    onInputChange={onInputChange}
+                    onInputFocus={onInputFocus}
+                    onPasteMnemonic={onPasteMnemonic}
+                    suggestionsRef={suggestionsRef}
+                    updateInputValue={updateInputValue}
+                    openStatusRef={openStatusRef}
+                    selectInputIndex={selectInputIndex}
+                    closePopover={closePopover}
+                    onReturnKeyPressed={handleReturnKeyPressed}
+                    getReturnKeyLabel={getReturnKeyLabel}
+                    testID={`phrase-input-index${index}`}
+                  />
+                </Form.Field>
+              </Stack>
+            ))}
+          </XStack>
+        </Form>
 
         <HeightTransition>
           {invalidWordsLength > 0 ? (

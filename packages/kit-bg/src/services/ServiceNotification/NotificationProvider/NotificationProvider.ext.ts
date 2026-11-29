@@ -1,10 +1,9 @@
 import { isNil } from 'lodash';
 
-import { BLANK_ICON_BASE64 } from '@onekeyhq/shared/src/consts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import extUtils from '@onekeyhq/shared/src/utils/extUtils';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
-import notificationsUtils from '@onekeyhq/shared/src/utils/notificationsUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import type {
   INotificationPermissionDetail,
@@ -19,12 +18,13 @@ import {
 } from '@onekeyhq/shared/types/notification';
 
 import NotificationProviderBase from './NotificationProviderBase';
+import { resolveExtNotificationIconUrl } from './resolveExtNotificationIconUrl';
 
-import type { INotificationProviderBaseOptions } from './NotificationProviderBase';
+import type { INotificationProviderBaseParams } from './NotificationProviderBase';
 
 export default class NotificationProvider extends NotificationProviderBase {
-  constructor(options: INotificationProviderBaseOptions) {
-    super(options);
+  constructor(params: INotificationProviderBaseParams) {
+    super(params);
     this.initWebSocketProvider();
     this.addNotificationListeners();
   }
@@ -104,7 +104,9 @@ export default class NotificationProvider extends NotificationProviderBase {
         permissions: ['notifications'],
       });
     if (!isNotificationsPermissionDefined) {
-      throw new Error('notifications permissions not defined in manifest.json');
+      throw new OneKeyLocalError(
+        'notifications permissions not defined in manifest.json',
+      );
     }
   }
 
@@ -177,7 +179,8 @@ export default class NotificationProvider extends NotificationProviderBase {
       title,
       description,
     } = params;
-    // eslint-disable-next-line spellcheck/spell-checker
+
+    // oxlint-disable-next-line @cspell/spellchecker
     /*
     iconUrl
     - base64 img
@@ -199,7 +202,7 @@ export default class NotificationProvider extends NotificationProviderBase {
       const options: chrome.notifications.NotificationOptions<true> = {
         // export type TemplateType = "basic" | "image" | "list" | "progress";
         type: 'basic',
-        iconUrl: icon || BLANK_ICON_BASE64, // ONEKEY_LOGO_ICON_URL
+        iconUrl: resolveExtNotificationIconUrl(icon),
         title,
         message: description,
         silent: false,
@@ -217,8 +220,9 @@ export default class NotificationProvider extends NotificationProviderBase {
             notificationId,
             {
               ...options,
-              // image url may be invalid, use blank icon as default
-              iconUrl: BLANK_ICON_BASE64, // ONEKEY_LOGO_ICON_URL
+              // Remote extras.image may be invalid; fall back to the packaged
+              // OneKey icon so the OS notification still has a source identity.
+              iconUrl: resolveExtNotificationIconUrl(),
             },
             (id2) => {
               resolve(id2);
@@ -242,12 +246,12 @@ export default class NotificationProvider extends NotificationProviderBase {
     if (notificationId) {
       try {
         this.notificationCache.delete(notificationId);
-      } catch (error) {
+      } catch (_error) {
         // ignore
       }
       try {
         chrome.notifications.clear(notificationId);
-      } catch (error) {
+      } catch (_error) {
         // ignore
       }
       defaultLogger.notification.common.removeNotification({
@@ -263,17 +267,12 @@ export default class NotificationProvider extends NotificationProviderBase {
       params.count === 0 ||
       (params.count as unknown as string) === '0'
     ) {
-      void chrome.action.setBadgeTextColor({ color: [0, 0, 0, 255] }); // black
-      void chrome.action.setBadgeBackgroundColor({
-        color: [190, 190, 190, 255],
-      }); // gray
       return chrome.action.setBadgeText({ text: '' });
     }
-    // chrome extension set badge
     void chrome.action.setBadgeTextColor({ color: '#ffffff' });
     void chrome.action.setBadgeBackgroundColor({ color: '#eb5b4a' });
     return chrome.action.setBadgeText({
-      text: notificationsUtils.formatBadgeNumber(params.count),
+      text: params.count > 99 ? '99+' : String(params.count),
     });
   }
 

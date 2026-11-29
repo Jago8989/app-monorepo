@@ -2,32 +2,66 @@ import { type FC, useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { IconButton, useClipboard } from '@onekeyhq/components';
+import { Button, IconButton, Toast, useClipboard } from '@onekeyhq/components';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { EInputAddressChangeType } from '@onekeyhq/shared/types/address';
 
 import type { IAddressPluginProps } from '../types';
 
-export const ClipboardPlugin: FC<IAddressPluginProps> = ({
+type IClipboardPluginProps = IAddressPluginProps & {
+  display?: 'icon' | 'button';
+};
+
+export const ClipboardPlugin: FC<IClipboardPluginProps> = ({
   onChange,
-  onInputTypeChange,
   testID,
+  disabled,
+  display = 'icon',
 }) => {
-  const { getClipboard } = useClipboard();
+  const { getClipboard, supportPaste } = useClipboard();
   const intl = useIntl();
   const onPress = useCallback(async () => {
     const text = await getClipboard();
-    onChange?.(text);
-    onInputTypeChange?.(EInputAddressChangeType.Paste);
-  }, [getClipboard, onChange, onInputTypeChange]);
-  return platformEnv.isExtensionUiPopup ||
-    platformEnv.isExtensionUiSidePanel ? null : (
+    onChange?.({
+      text,
+      inputType: EInputAddressChangeType.Paste,
+    });
+
+    if (text?.length) {
+      Toast.success({
+        title: intl.formatMessage({
+          id: ETranslations.feedback_address_pasted_text,
+        }),
+      });
+    }
+  }, [getClipboard, intl, onChange]);
+
+  if (!supportPaste) {
+    return null;
+  }
+
+  if (display === 'button') {
+    return (
+      <Button
+        size="small"
+        variant="secondary"
+        icon="ClipboardOutline"
+        disabled={disabled}
+        onPress={disabled ? undefined : onPress}
+        testID={testID}
+      >
+        {intl.formatMessage({ id: ETranslations.send_to_paste_tooltip })}
+      </Button>
+    );
+  }
+
+  return (
     <IconButton
       title={intl.formatMessage({ id: ETranslations.send_to_paste_tooltip })}
       variant="tertiary"
       icon="ClipboardOutline"
-      onPress={onPress}
+      disabled={disabled}
+      onPress={disabled ? undefined : onPress}
       testID={testID}
     />
   );

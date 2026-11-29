@@ -1,8 +1,9 @@
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { checkIsDefined } from '@onekeyhq/shared/src/utils/assertUtils';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
-import { decrypt, encrypt } from '../../secret';
+import { decryptAsync, encryptAsync } from '../../secret';
 import {
   ECoreApiExportedSecretKeyType,
   type ICoreApiGetAddressItem,
@@ -23,19 +24,22 @@ import {
 import { getUtxoAccountPrefixPath } from '../../utils';
 
 import {
-  batchGetShelleyAddressByRootKey,
-  batchGetShelleyAddresses,
   decodePrivateKeyByXprv,
   encodePrivateKey,
   generateExportedCredential,
   generateXprvFromPrivateKey,
   getPathIndex,
+  getRootKey,
   getXprvString,
   sdk,
 } from './sdkAda';
 import { EAdaNetworkId } from './types';
 
-import type { IAdaBaseAddressInfo, IAdaStakingAddressInfo } from './sdkAda';
+import type {
+  IAdaBaseAddressInfo,
+  IAdaShelleyAddressInfo,
+  IAdaStakingAddressInfo,
+} from './sdkAda';
 import type { IAdaUTXO, IEncodedTxAda } from './types';
 import type { ISigner } from '../../base/ChainSigner';
 
@@ -53,7 +57,10 @@ export default class CoreChainSoftware extends CoreChainApiBase {
 
     const xprv = await generateExportedCredential(password, hdCredential, path);
     const privateKey = decodePrivateKeyByXprv(xprv);
-    const privateKeyEncrypt = encrypt(password, privateKey);
+    const privateKeyEncrypt = await encryptAsync({
+      password,
+      data: privateKey,
+    });
 
     const map: ICoreApiPrivateKeysMap = {
       [path]: bufferUtils.bytesToHex(privateKeyEncrypt),
@@ -110,8 +117,8 @@ export default class CoreChainSoftware extends CoreChainApiBase {
       Number(accountIndex),
       encodedTx.inputs as unknown as IAdaUTXO[],
       xprv,
-      !!encodedTx.signOnly,
-      false,
+      encodedTx.staking?.isStakingTx ? false : !!encodedTx.signOnly,
+      !!encodedTx.partialSign,
     );
 
     return {
@@ -175,8 +182,26 @@ export default class CoreChainSoftware extends CoreChainApiBase {
         [stakingAddressPath]: stakingAddress.address,
       },
       relPath: firstAddressRelPath,
+      __hwExtraInfo__: undefined,
     };
     return result;
+  }
+
+  private async batchGetShelleyAddressInfosByRootKey({
+    rootKey,
+    indexes,
+    networkId,
+  }: {
+    indexes: number[];
+    networkId: EAdaNetworkId;
+    rootKey: Buffer;
+  }): Promise<IAdaShelleyAddressInfo[]> {
+    const CardanoApi = await sdk.getCardanoApi();
+    return CardanoApi.batchGetShelleyAddressByRootKeyHex({
+      indexes,
+      networkId,
+      rootKeyHex: rootKey.toString('hex'),
+    });
   }
 
   override async getAddressFromPrivate(
@@ -189,11 +214,11 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const encodeKey = encodePrivateKey(privateKey);
 
     const index = parseInt(encodeKey.index, 10);
-    const addressInfos = batchGetShelleyAddressByRootKey(
-      encodeKey.rootKey,
-      [index],
-      EAdaNetworkId.MAINNET,
-    );
+    const addressInfos = await this.batchGetShelleyAddressInfosByRootKey({
+      rootKey: encodeKey.rootKey,
+      indexes: [index],
+      networkId: EAdaNetworkId.MAINNET,
+    });
     const { baseAddress, stakingAddress } = addressInfos[0];
 
     const result: ICoreApiGetAddressItem = this.buildAdaAddressItem({
@@ -204,7 +229,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
   }
 
   override async getAddressFromPublic(): Promise<ICoreApiGetAddressItem> {
-    throw new Error(
+    throw new OneKeyLocalError(
       'Method not implemented. use getAddressFromPrivate instead.',
     );
   }
@@ -212,19 +237,30 @@ export default class CoreChainSoftware extends CoreChainApiBase {
   override async getAddressesFromHd(
     query: ICoreApiGetAddressesQueryHd,
   ): Promise<ICoreApiGetAddressesResult> {
-    const { hdCredential, password, indexes } = query;
+    const {
+      hdCredential,
+      password,
+      indexes,
+      hdCredentialCacheScopeId,
+      kdfBackend,
+      enablePbkdf2Cache,
+    } = query;
 
     // const { pathPrefix, pathSuffix } = slicePathTemplate(query.template);
     // const indexFormatted = indexes.map((index) =>
     //   pathSuffix.replace('{index}', index.toString()),
     // );
 
-    const addressInfos = await batchGetShelleyAddresses(
-      hdCredential,
-      password,
+    const rootKey = await getRootKey(password, hdCredential, {
+      hdCredentialCacheScopeId,
+      kdfBackend,
+      enablePbkdf2Cache,
+    });
+    const addressInfos = await this.batchGetShelleyAddressInfosByRootKey({
+      rootKey,
       indexes,
-      EAdaNetworkId.MAINNET,
-    );
+      networkId: EAdaNetworkId.MAINNET,
+    });
 
     const addresses = addressInfos.map((info) => {
       const { baseAddress, stakingAddress } = info;
@@ -268,7 +304,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
 
     if (keyType === ECoreApiExportedSecretKeyType.xprvt) {
@@ -280,11 +316,16 @@ export default class CoreChainSoftware extends CoreChainApiBase {
         );
       }
       if (credentials.imported) {
-        const privateKey = decrypt(password, privateKeyRaw);
+        const privateKey = await decryptAsync({
+          password,
+          data: privateKeyRaw,
+          kdfBackend: query.kdfBackend,
+          enablePbkdf2Cache: query.enablePbkdf2Cache,
+        });
         return generateXprvFromPrivateKey(privateKey);
       }
     }
 
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 }

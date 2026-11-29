@@ -1,25 +1,6 @@
 import { IInjectedProviderNames } from '@onekeyfe/cross-inpage-provider-types';
 
-import ProviderApiAlgo from './ProviderApiAlgo';
-import ProviderApiAlph from './ProviderApiAlph';
-import ProviderApiAptos from './ProviderApiAptos';
-import ProviderApiBtc from './ProviderApiBtc';
-import ProviderApiCardano from './ProviderApiCardano';
-import ProviderApiConflux from './ProviderApiConflux';
-import ProviderApiCosmos from './ProviderApiCosmos';
-import ProviderApiEthereum from './ProviderApiEthereum';
-import ProviderApiNear from './ProviderApiNear';
-import ProviderApiNostr from './ProviderApiNostr';
-import ProviderApiPolkadot from './ProviderApiPolkadot';
 import ProviderApiPrivate from './ProviderApiPrivate';
-// import ProviderApiPrivateExternalAccount from './ProviderApiPrivateExternalAccount';
-import ProviderApiScdo from './ProviderApiScdo';
-import ProviderApiSolana from './ProviderApiSolana';
-// import ProviderApiStarcoin from './ProviderApiStarcoin';
-import ProviderApiSui from './ProviderApiSui';
-import ProviderApiTon from './ProviderApiTon';
-import ProviderApiTron from './ProviderApiTron';
-import ProviderApiWebln from './ProviderApiWebln';
 
 import type ProviderApiBase from './ProviderApiBase';
 import type {
@@ -27,75 +8,62 @@ import type {
   IBackgroundApiBridge,
 } from '../apis/IBackgroundApi';
 
+export type IProviderApiModule = {
+  default: new (props: {
+    backgroundApi: IBackgroundApiBridge | IBackgroundApi;
+  }) => ProviderApiBase;
+};
+
+// Per-chain ProviderApi async loaders.
+//
+// Why import() (not require()): a static-string require() bundles the target
+// module — and its heavy chain SDK — into the INITIAL (web) / startup (native)
+// graph even when wrapped in a lazy getter, because webpack/Metro treat sync
+// require as a build-time dependency. import() instead emits a webpack async
+// chunk (web) / a lazy split-bundle segment (native, see
+// apps/mobile/plugins/asyncRequireCore.js + bundle-groups.config.js), so a
+// chain's ProviderApi + SDK only loads when a dapp actually invokes that chain.
+// Mirrors the cross-platform-proven vaults/factory.ts vaultsLoader pattern.
+export const providerApiLoaders: Partial<
+  Record<IInjectedProviderNames, () => Promise<IProviderApiModule>>
+> = {
+  [IInjectedProviderNames.ethereum]: () => import('./ProviderApiEthereum'),
+  [IInjectedProviderNames.solana]: () => import('./ProviderApiSolana'),
+  [IInjectedProviderNames.near]: () => import('./ProviderApiNear'),
+  [IInjectedProviderNames.aptos]: () => import('./ProviderApiAptos'),
+  [IInjectedProviderNames.conflux]: () => import('./ProviderApiConflux'),
+  [IInjectedProviderNames.tron]: () => import('./ProviderApiTron'),
+  [IInjectedProviderNames.algo]: () => import('./ProviderApiAlgo'),
+  [IInjectedProviderNames.sui]: () => import('./ProviderApiSui'),
+  [IInjectedProviderNames.bfc]: () => import('./ProviderApiBfc'),
+  [IInjectedProviderNames.ton]: () => import('./ProviderApiTon'),
+  [IInjectedProviderNames.alephium]: () => import('./ProviderApiAlph'),
+  [IInjectedProviderNames.scdo]: () => import('./ProviderApiScdo'),
+  [IInjectedProviderNames.cardano]: () => import('./ProviderApiCardano'),
+  [IInjectedProviderNames.cosmos]: () => import('./ProviderApiCosmos'),
+  [IInjectedProviderNames.polkadot]: () => import('./ProviderApiPolkadot'),
+  [IInjectedProviderNames.webln]: () => import('./ProviderApiWebln'),
+  [IInjectedProviderNames.nostr]: () => import('./ProviderApiNostr'),
+  [IInjectedProviderNames.btc]: () => import('./ProviderApiBtc'),
+  [IInjectedProviderNames.neo]: () => import('./ProviderApiNeoN3'),
+  [IInjectedProviderNames.stellar]: () => import('./ProviderApiStellar'),
+  [IInjectedProviderNames.starknet]: () => import('./ProviderApiStarknet'),
+};
+
+// $private stays EAGER: it is accessed SYNCHRONOUSLY by name in several places
+// (ProviderApiNear, ServiceDApp, ServiceContextMenu, ServiceSetting), so it must
+// always be present on backgroundApi.providers. All other providers are loaded
+// lazily via BackgroundApiBase.getProviderApi(scope).
 function createBackgroundProviders({
   backgroundApi,
 }: {
   backgroundApi: IBackgroundApiBridge | IBackgroundApi;
-}) {
-  const backgroundProviders: Record<string, ProviderApiBase> = {
+}): Partial<Record<IInjectedProviderNames, ProviderApiBase>> {
+  return {
     [IInjectedProviderNames.$private]: new ProviderApiPrivate({
       backgroundApi,
     }),
-    [IInjectedProviderNames.ethereum]: new ProviderApiEthereum({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.solana]: new ProviderApiSolana({
-      backgroundApi,
-    }),
-    // [IInjectedProviderNames.starcoin]: new ProviderApiStarcoin({
-    //   backgroundApi,
-    // }),
-    [IInjectedProviderNames.near]: new ProviderApiNear({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.aptos]: new ProviderApiAptos({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.conflux]: new ProviderApiConflux({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.tron]: new ProviderApiTron({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.algo]: new ProviderApiAlgo({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.sui]: new ProviderApiSui({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.ton]: new ProviderApiTon({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.alephium]: new ProviderApiAlph({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.scdo]: new ProviderApiScdo({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.cardano]: new ProviderApiCardano({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.cosmos]: new ProviderApiCosmos({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.polkadot]: new ProviderApiPolkadot({
-      backgroundApi,
-    }),
-    [IInjectedProviderNames.webln]: new ProviderApiWebln({ backgroundApi }),
-    [IInjectedProviderNames.nostr]: new ProviderApiNostr({ backgroundApi }),
-    [IInjectedProviderNames.btc]: new ProviderApiBtc({
-      backgroundApi,
-    }),
-    // [IInjectedProviderNames.$privateExternalAccount]:
-    //   new ProviderApiPrivateExternalAccount({
-    //     backgroundApi,
-    //   }),
-    // near
-    // eslint-disable-next-line spellcheck/spell-checker
-    // sollet
   };
-
-  return backgroundProviders;
 }
 
 export { createBackgroundProviders };

@@ -14,6 +14,7 @@ import type {
   IModalStakingParamList,
 } from '@onekeyhq/shared/src/routes';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
 import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
 import { EEarnLabels } from '@onekeyhq/shared/types/staking';
 
@@ -25,7 +26,6 @@ import {
   isLoadingState,
 } from '../../components/PageFrame';
 import { useUniversalClaim } from '../../hooks/useUniversalHooks';
-import { buildLocalTxStatusSyncId } from '../../utils/utils';
 
 const ClaimOptions = () => {
   const appRoute = useAppRoute<
@@ -33,17 +33,28 @@ const ClaimOptions = () => {
     EModalStakingRoutes.ClaimOptions
   >();
   const appNavigation = useAppNavigation();
-  const { accountId, networkId, symbol, provider, details } = appRoute.params;
+  const {
+    accountId,
+    networkId,
+    protocolInfo,
+    tokenInfo,
+    symbol,
+    provider,
+    onSuccess: externalOnSuccess,
+  } = appRoute.params;
 
+  const finalProvider = provider || protocolInfo?.provider || '';
+  const finalSymbol = symbol || tokenInfo?.token.symbol || '';
   const { result, isLoading, run } = usePromiseResult(
     () =>
       backgroundApiProxy.serviceStaking.getClaimableList({
         networkId,
         accountId,
-        symbol,
-        provider,
+        symbol: finalSymbol,
+        provider: finalProvider,
+        vault: protocolInfo?.vault,
       }),
-    [accountId, networkId, symbol, provider],
+    [accountId, networkId, finalSymbol, finalProvider, protocolInfo?.vault],
     { watchLoading: true },
   );
 
@@ -51,17 +62,27 @@ const ClaimOptions = () => {
 
   const onPress = useCallback<IOnSelectOption>(
     async ({ item }) => {
+      const receiveToken = earnUtils.convertEarnTokenToIToken(tokenInfo?.token);
+
       await handleClaim({
         identity: item.id,
         amount: item.amount,
-        symbol: details.token.info.symbol,
-        provider,
+        symbol: finalSymbol,
+        provider: finalProvider,
+        protocolVault: protocolInfo?.vault || '',
+        vault: protocolInfo?.vault || '',
+        claimApprove: result?.claimApprove,
+        claimFollowUp: result?.claimFollowUp,
         stakingInfo: {
           label: EEarnLabels.Claim,
-          protocol: provider,
-          protocolLogoURI: details.provider.logoURI,
-          receive: { token: details.token.info, amount: item.amount },
-          tags: [buildLocalTxStatusSyncId(details)],
+          protocol: earnUtils.getEarnProviderName({
+            providerName: finalProvider,
+          }),
+          protocolLogoURI: protocolInfo?.providerDetail.logoURI,
+          receive: receiveToken
+            ? { token: receiveToken, amount: item.amount }
+            : undefined,
+          tags: protocolInfo?.stakeTag ? [protocolInfo.stakeTag] : [],
         },
         onSuccess: async (txs) => {
           const tx = txs[0];
@@ -72,33 +93,43 @@ const ClaimOptions = () => {
               createAt: Date.now(),
               accountId,
               networkId,
+              amount: item.amount,
             });
           }
           appNavigation.pop();
           defaultLogger.staking.page.unstaking({
-            token: details.token.info,
-            stakingProtocol: provider,
+            token: tokenInfo?.token,
+            stakingProtocol: finalProvider,
           });
-          if (provider === 'babylon') {
+          if (finalProvider === 'babylon') {
             void backgroundApiProxy.serviceStaking.babylonClaimRecord({
               accountId,
               networkId,
-              provider,
-              symbol,
+              provider: finalProvider,
+              symbol: finalSymbol,
               identity: item.id,
             });
           }
+          // Trigger external onSuccess callback (from ManagePositionContent)
+          // This ensures the entire modal stack is closed when in modal context
+          externalOnSuccess?.();
         },
       });
     },
     [
-      appNavigation,
-      details,
       handleClaim,
-      provider,
+      result?.claimApprove,
+      result?.claimFollowUp,
+      finalSymbol,
+      finalProvider,
+      protocolInfo?.vault,
+      protocolInfo?.providerDetail.logoURI,
+      protocolInfo?.stakeTag,
+      tokenInfo?.token,
+      appNavigation,
       accountId,
       networkId,
-      symbol,
+      externalOnSuccess,
     ],
   );
 
@@ -123,6 +154,8 @@ const ClaimOptions = () => {
               items={result.items}
               token={result.token}
               network={result.network}
+              description={result.description}
+              showDescription
               onPress={onPress}
               onConfirmText={intl.formatMessage({
                 id: ETranslations.earn_claim,

@@ -5,19 +5,22 @@ import { XRPL } from '@onekeyhq/core/src/chains/xrp/sdkXrp';
 import type {
   IDecodedTxExtraXrp,
   IEncodedTxXrp,
+  IXrpMemoField,
 } from '@onekeyhq/core/src/chains/xrp/types';
 import {
-  decodeSensitiveText,
-  encodeSensitiveText,
+  decodeSensitiveTextAsync,
+  encodeSensitiveTextAsync,
 } from '@onekeyhq/core/src/secret';
-import type { IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import type { ISignedTxPro, IUnsignedTxPro } from '@onekeyhq/core/src/types';
 import {
   InvalidAddress,
   InvalidTransferValue,
   NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 import type {
@@ -28,6 +31,10 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
 import type { IOnChainHistoryTx } from '@onekeyhq/shared/types/history';
 import {
   EDecodedTxActionType,
@@ -42,10 +49,12 @@ import { KeyringHardware } from './KeyringHardware';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { ClientRipple } from './sdkRipple/ClientRipple';
 
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -55,6 +64,15 @@ import type {
   IUpdateUnsignedTxParams,
   IValidateGeneralInputParams,
 } from '../../types';
+
+// XRPL destination tag is a 32-bit unsigned integer.
+// Spec: https://xrpl.org/docs/references/protocol/transactions/common-fields#common-fields
+//   "DestinationTag ... UInt32 ... Arbitrary tag that identifies the reason
+//    for the payment to the destination, or a hosted recipient to pay."
+// Uint32 range: 0 – 4_294_967_295 (2^32 − 1). Values outside this range are
+// rejected by the XRPL network at submission time; we catch them client-side
+// so users get an actionable error in the form instead of a rippled failure.
+const XRP_DESTINATION_TAG_MAX = 4_294_967_295;
 
 export default class Vault extends VaultBase {
   override keyringMap: Record<IDBWalletType, typeof KeyringBase | undefined> = {
@@ -94,7 +112,9 @@ export default class Vault extends VaultBase {
     }
     const transferInfo = transfersInfo[0];
     if (!transferInfo.to) {
-      throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.to is missing',
+      );
     }
     const { to, amount } = transferInfo;
     const dbAccount = await this.getAccount();
@@ -102,6 +122,7 @@ export default class Vault extends VaultBase {
     let destinationTag: number | undefined = transferInfo.memo
       ? Number(transferInfo.memo)
       : undefined;
+    const memoFields: IXrpMemoField[] | undefined = transferInfo.xrpMemoFields;
     // Slice destination tag from swap address
     if (!XRPL.isValidAddress(to) && to.indexOf('#') > -1) {
       const [address, tag] = to.split('#');
@@ -144,6 +165,7 @@ export default class Vault extends VaultBase {
                   Destination: destination,
                   DestinationTag: destinationTag,
                   LastLedgerSequence: currentLedgerIndex + 50,
+                  Memos: memoFields,
                 },
               ],
             },
@@ -159,7 +181,7 @@ export default class Vault extends VaultBase {
   override async buildDecodedTx(
     params: IBuildDecodedTxParams,
   ): Promise<IDecodedTx> {
-    const { unsignedTx } = params;
+    const { unsignedTx, transferPayload } = params;
     const encodedTx = unsignedTx.encodedTx as IEncodedTxXrp;
     const network = await this.getNetwork();
 
@@ -222,7 +244,11 @@ export default class Vault extends VaultBase {
       status: EDecodedTxStatus.Pending,
       networkId: this.networkId,
       accountId: this.accountId,
-      extraInfo: null,
+      extraInfo: {
+        destinationTag: transferPayload?.memo
+          ? Number(transferPayload.memo)
+          : undefined,
+      },
       encodedTx,
     };
 
@@ -232,6 +258,11 @@ export default class Vault extends VaultBase {
   override async buildUnsignedTx(
     params: IBuildUnsignedTxParams,
   ): Promise<IUnsignedTxPro> {
+    if (params?.encodedTx) {
+      return {
+        encodedTx: params.encodedTx as IEncodedTxXrp,
+      };
+    }
     const encodedTx = await this.buildEncodedTx(params);
     if (encodedTx) {
       return {
@@ -250,7 +281,7 @@ export default class Vault extends VaultBase {
       if (encodedTx.Fee) {
         encodedTx.Amount = new BigNumber(encodedTx.Amount)
           .minus(encodedTx.Fee)
-          .toString();
+          .toFixed();
       }
     }
     return Promise.resolve({
@@ -288,12 +319,12 @@ export default class Vault extends VaultBase {
     });
   }
 
-  override getPrivateKeyFromImported(
+  override async getPrivateKeyFromImported(
     params: IGetPrivateKeyFromImportedParams,
   ): Promise<IGetPrivateKeyFromImportedResult> {
-    const input = decodeSensitiveText({ encodedText: params.input });
+    const input = await decodeSensitiveTextAsync({ encodedText: params.input });
     let privateKey = bufferUtils.bytesToHex(input);
-    privateKey = encodeSensitiveText({ text: privateKey });
+    privateKey = await encodeSensitiveTextAsync({ text: privateKey });
     return Promise.resolve({ privateKey });
   }
 
@@ -323,6 +354,10 @@ export default class Vault extends VaultBase {
         await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
           success: boolean;
           error: string;
+          result?: {
+            error?: string;
+            error_message?: string;
+          };
         }>({
           networkId: this.networkId,
           body: [
@@ -343,7 +378,12 @@ export default class Vault extends VaultBase {
           returnRawData: true,
         });
       if (accountInfo.success === false) {
-        throw new Error(accountInfo.error);
+        throw new OneKeyLocalError(accountInfo.error);
+      }
+      if (accountInfo.result?.error || accountInfo.result?.error_message) {
+        throw new OneKeyLocalError(
+          accountInfo.result.error_message || accountInfo.result.error,
+        );
       }
       return accountInfo;
     },
@@ -370,11 +410,11 @@ export default class Vault extends VaultBase {
     } catch (e) {
       const error = (e as Error).message ?? '';
       if (error.includes('Account not found')) {
-        if (amountBN.lt(10)) {
+        if (amountBN.lt(1)) {
           throw new InvalidTransferValue({
             key: ETranslations.form_amount_recipient_activate,
             info: {
-              amount: '10',
+              amount: '1',
               unit: 'XRP',
             },
           });
@@ -386,5 +426,71 @@ export default class Vault extends VaultBase {
     }
 
     return true;
+  }
+
+  override async validateMemo(
+    memo: string,
+    _tokenAddress?: string,
+  ): Promise<{ isValid: boolean; errorMessage?: string }> {
+    if (!memo) return { isValid: true };
+
+    // Strict digit-only check first — Number() would otherwise silently
+    // coerce "0x10", "1e2", "+123", whitespace-padded strings, etc., and
+    // callers that skip the form-layer regex (e.g. bulk imports) would
+    // happily store an entry that later becomes a wrong destinationTag.
+    if (!/^[0-9]+$/.test(memo)) {
+      return {
+        isValid: false,
+        errorMessage: appLocale.intl.formatMessage({
+          id: ETranslations.send_field_only_integer,
+        }),
+      };
+    }
+
+    const tag = Number(memo);
+    if (tag > XRP_DESTINATION_TAG_MAX) {
+      return {
+        isValid: false,
+        errorMessage: appLocale.intl.formatMessage(
+          { id: ETranslations.send_tag_out_of_range__msg },
+          { min: 0, max: XRP_DESTINATION_TAG_MAX },
+        ),
+      };
+    }
+
+    return { isValid: true };
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new ClientRipple({ url: params.rpcUrl });
+    const start = performance.now();
+    const { blockHeight } = await client.getBlockHeight();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: blockHeight,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+
+    const client = new ClientRipple({ url: rpcUrl });
+    const txId = await client.broadcastTransaction(signedTx.rawTx);
+    console.log('broadcastTransaction END:', {
+      txid: txId,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: txId,
+    };
   }
 }

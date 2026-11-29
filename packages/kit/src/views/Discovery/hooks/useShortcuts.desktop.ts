@@ -1,38 +1,43 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback } from 'react';
 
-import type { IPageNavigationProp } from '@onekeyhq/components';
-import { ipcMessageKeys } from '@onekeyhq/desktop/src-electron/config';
+import { useClipboard, useShortcuts } from '@onekeyhq/components';
 import type { IElectronWebView } from '@onekeyhq/kit/src/components/WebView/types';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import useListenTabFocusState from '@onekeyhq/kit/src/hooks/useListenTabFocusState';
 import { useBrowserTabActions } from '@onekeyhq/kit/src/states/jotai/contexts/discovery';
-import type { IDiscoveryModalParamList } from '@onekeyhq/shared/src/routes';
+import { useAppIsLockedAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms/passwordLock';
+import {
+  EAppEventBusNames,
+  appEventBus,
+} from '@onekeyhq/shared/src/eventBus/appEventBus';
 import {
   EDiscoveryModalRoutes,
   EModalRoutes,
   ETabRoutes,
 } from '@onekeyhq/shared/src/routes';
-import { EBrowserShortcutEvents } from '@onekeyhq/shared/src/shortcuts/shortcuts.enum';
+import { EShortcutEvents } from '@onekeyhq/shared/src/shortcuts/shortcuts.enum';
 
+import { useShortcutsRouteStatus } from '../../../hooks/useListenTabFocusState';
 import { webviewRefs } from '../utils/explorerUtils';
 
 import { useActiveTabId, useWebTabs } from './useWebTabs';
 
-export const useShortcuts = () => {
-  const navigation =
-    useAppNavigation<IPageNavigationProp<IDiscoveryModalParamList>>();
+function getActiveWebview(
+  tabId: string | null | undefined,
+): IElectronWebView | undefined {
+  if (!tabId) return undefined;
+  try {
+    return webviewRefs[tabId]?.innerRef as IElectronWebView | undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-  const isAtDiscoveryTab = useRef(false);
-  const isAtBrowserTab = useRef(false);
-  useListenTabFocusState(ETabRoutes.Discovery, (isFocus) => {
-    isAtDiscoveryTab.current = isFocus;
-  });
-  useListenTabFocusState(
-    ETabRoutes.MultiTabBrowser,
-    (isFocus, isHideByModal) => {
-      isAtBrowserTab.current = !isHideByModal && isFocus;
-    },
-  );
+export const useDiscoveryShortcuts = () => {
+  const { copyText } = useClipboard();
+  const navigation = useAppNavigation();
+
+  const { isAtBrowserTab } = useShortcutsRouteStatus();
+  const [isLocked] = useAppIsLockedAtom();
 
   const { activeTabId } = useActiveTabId();
   const { closeWebTab } = useBrowserTabActions().current;
@@ -43,76 +48,98 @@ export const useShortcuts = () => {
       return;
     }
     const tabIndex = tabs.findIndex((t) => t.id === activeTabId);
+    if (tabIndex === -1) {
+      return;
+    }
     if (tabs[tabIndex].isPinned) {
       navigation.switchTab(ETabRoutes.Discovery);
     } else {
-      closeWebTab({ tabId: activeTabId, entry: 'ShortCut' });
+      closeWebTab({
+        tabId: activeTabId,
+        entry: 'ShortCut',
+        navigation,
+      });
     }
   }, [activeTabId, tabs, closeWebTab, navigation]);
 
-  useEffect(() => {
-    const handleShortcuts = (_: any, data: EBrowserShortcutEvents) => {
-      // only handle shortcuts when at browser tab
-      if (isAtBrowserTab.current) {
-        if (data === EBrowserShortcutEvents.GoForwardHistory) {
-          try {
-            (
-              webviewRefs[activeTabId ?? '']?.innerRef as IElectronWebView
-            )?.goForward();
-          } catch {
-            // empty
+  const handleShortcuts = useCallback(
+    (data: EShortcutEvents) => {
+      switch (data) {
+        // webview-specific shortcuts — only when a browser tab is focused
+        case EShortcutEvents.CopyAddressOrUrl:
+        case EShortcutEvents.GoForwardHistory:
+        case EShortcutEvents.GoBackHistory:
+        case EShortcutEvents.Refresh:
+        case EShortcutEvents.CloseTab:
+        case EShortcutEvents.SearchInPage: {
+          if (!isAtBrowserTab.current || isLocked) {
+            return;
           }
-        }
-        if (data === EBrowserShortcutEvents.GoBackHistory) {
+          const webview = getActiveWebview(activeTabId);
           try {
-            (
-              webviewRefs[activeTabId ?? '']?.innerRef as IElectronWebView
-            )?.goBack();
+            switch (data) {
+              case EShortcutEvents.CopyAddressOrUrl: {
+                const url = webview?.getURL();
+                if (url) {
+                  copyText(url);
+                }
+                break;
+              }
+              case EShortcutEvents.GoForwardHistory:
+                webview?.goForward();
+                break;
+              case EShortcutEvents.GoBackHistory:
+                webview?.goBack();
+                break;
+              case EShortcutEvents.Refresh:
+                webview?.reload();
+                break;
+              case EShortcutEvents.CloseTab:
+                handleCloseWebTab();
+                break;
+              case EShortcutEvents.SearchInPage:
+                if (
+                  activeTabId &&
+                  tabs.some((tab) => tab.id === activeTabId && tab.url)
+                ) {
+                  appEventBus.emit(EAppEventBusNames.ShowFindInWebPage, {
+                    tabId: activeTabId,
+                  });
+                }
+                break;
+              default:
+                break;
+            }
           } catch {
-            // empty
+            // webview methods may throw if webContents is destroyed
           }
+          break;
         }
-        if (data === EBrowserShortcutEvents.Refresh) {
-          try {
-            (
-              webviewRefs[activeTabId ?? '']?.innerRef as IElectronWebView
-            )?.reload();
-          } catch {
-            // empty
-          }
-          return;
-        }
-        if (data === EBrowserShortcutEvents.CloseTab) {
-          handleCloseWebTab();
-          return;
-        }
-      }
-      if (isAtBrowserTab.current || isAtDiscoveryTab.current) {
-        if (data === EBrowserShortcutEvents.NewTab) {
+        // navigation shortcuts — available whenever Discovery is mounted
+        case EShortcutEvents.ViewHistory:
           navigation.pushModal(EModalRoutes.DiscoveryModal, {
-            screen: EDiscoveryModalRoutes.SearchModal,
+            screen: EDiscoveryModalRoutes.HistoryListModal,
           });
-        }
+          break;
+        case EShortcutEvents.ViewBookmark:
+          navigation.pushModal(EModalRoutes.DiscoveryModal, {
+            screen: EDiscoveryModalRoutes.BookmarkListModal,
+          });
+          break;
+        default:
+          break;
       }
+    },
+    [
+      activeTabId,
+      copyText,
+      handleCloseWebTab,
+      isAtBrowserTab,
+      isLocked,
+      navigation,
+      tabs,
+    ],
+  );
 
-      if (isAtBrowserTab.current) {
-        return;
-      }
-
-      if (data === EBrowserShortcutEvents.CloseTab) {
-        window.desktopApi.quitApp();
-      } else if (data === EBrowserShortcutEvents.Refresh) {
-        window.desktopApi.reload();
-      }
-    };
-    window.desktopApi.addIpcEventListener(
-      ipcMessageKeys.APP_SHORCUT,
-      handleShortcuts,
-    );
-    return () =>
-      window.desktopApi.removeIpcEventListener(
-        ipcMessageKeys.APP_SHORCUT,
-        handleShortcuts,
-      );
-  }, [activeTabId, closeWebTab, navigation, handleCloseWebTab]);
+  useShortcuts(undefined, handleShortcuts);
 };

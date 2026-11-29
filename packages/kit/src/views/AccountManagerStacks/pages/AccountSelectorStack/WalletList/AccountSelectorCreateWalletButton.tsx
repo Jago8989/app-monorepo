@@ -1,10 +1,11 @@
 import { useIntl } from 'react-intl';
 
 import { IconButton, SizableText, Stack } from '@onekeyhq/components';
-import { useToOnBoardingPage } from '@onekeyhq/kit/src/views/Onboarding/pages';
+import { useToOnBoardingPage } from '@onekeyhq/kit/src/views/Onboarding/hooks/useToOnBoardingPage';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 
 import { useAccountSelectorRoute } from '../../../router/useAccountSelectorRoute';
+import { AccountManagerTestIDs } from '../../../testIDs';
 
 export function AccountSelectorCreateWalletButton() {
   const intl = useIntl();
@@ -17,40 +18,19 @@ export function AccountSelectorCreateWalletButton() {
   if (!isEditableRouteParams) {
     return null;
   }
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const onboardingButton = (
-    <IconButton
-      onPress={() => {
-        void toOnBoardingPage({
-          params: {
-            showCloseButton: true,
-          },
-        });
-      }}
-      icon="PlusSmallOutline"
-      testID="account-add-wallet"
-    />
-  );
   return (
     <Stack p="$1" alignItems="center">
       <IconButton
         onPress={() => {
-          void toOnBoardingPage({
-            params: {
-              showCloseButton: true,
-            },
-          });
+          void toOnBoardingPage();
         }}
-        icon="PlusSmallOutline"
-        testID="add-wallet"
+        icon="PlusLargeOutline"
+        p="$2"
+        testID={AccountManagerTestIDs.addWalletButton}
+        variant="primary"
       />
-      <SizableText
-        textAlign="center"
-        size="$bodySm"
-        color="$textSubdued"
-        mt="$1"
-      >
-        {intl.formatMessage({ id: ETranslations.global_add_wallet })}
+      <SizableText textAlign="center" size="$bodySm" mt="$1">
+        {intl.formatMessage({ id: ETranslations.global_wallet })}
       </SizableText>
     </Stack>
   );

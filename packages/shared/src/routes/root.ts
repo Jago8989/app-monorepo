@@ -1,11 +1,26 @@
 export enum ERootRoutes {
-  Main = 'main',
+  Main = 'main', // TabNavigator -> ETabRoutes
 
   Modal = 'modal',
 
   iOSFullScreen = 'iOSFullScreen',
 
+  WalletConnectApproval = 'WalletConnectApproval',
+
+  FullScreenPush = 'fullScreenPush',
+
+  TradingViewNativeFullscreen = 'TradingViewNativeFullscreen',
+
+  Onboarding = 'onboarding',
+
+  WebView = 'RootWebView',
+
   Gallery = 'gallery',
 
   NotFound = 'NotFound',
+
+  PermissionWebDevice = 'PermissionWebDevice',
+
+  // web-only OAuth popup callback landing page (OAUTH_CALLBACK_WEB_PATH)
+  OAuthCallbackWeb = 'OAuthCallbackWeb',
 }

@@ -1,37 +1,52 @@
-import { useCallback } from 'react';
+import { memo } from 'react';
 
-import { Page } from '@onekeyhq/components';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import {
-  EDiscoveryModalRoutes,
-  EModalRoutes,
-} from '@onekeyhq/shared/src/routes';
+import { Page, useMedia } from '@onekeyhq/components';
+import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector/AccountSelectorProvider';
+import { LazyPageContainer } from '@onekeyhq/kit/src/components/LazyPageContainer';
+import { TabPageHeader } from '@onekeyhq/kit/src/components/TabPageHeader';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { ETabRoutes } from '@onekeyhq/shared/src/routes';
+import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 
-import CustomHeaderSearch from '../../components/CustomHeaderSearch';
+import Browser from '../Browser/Browser';
 import { withBrowserProvider } from '../Browser/WithBrowserProvider';
 
 import DashboardContent from './DashboardContent';
 
-function Dashboard() {
-  const navigation = useAppNavigation();
-  const handleSearchBarPress = useCallback(() => {
-    navigation.pushModal(EModalRoutes.DiscoveryModal, {
-      screen: EDiscoveryModalRoutes.SearchModal,
-    });
-  }, [navigation]);
-
-  const headerRight = useCallback(
-    () => <CustomHeaderSearch handleSearchBarPress={handleSearchBarPress} />,
-    [handleSearchBarPress],
-  );
-
+function BaseDashboard() {
   return (
-    <Page>
-      <Page.Header headerRight={headerRight} />
-      <Page.Body>
-        <DashboardContent />
-      </Page.Body>
-    </Page>
+    <LazyPageContainer>
+      <TabPageHeader
+        sceneName={EAccountSelectorSceneName.home}
+        tabRoute={ETabRoutes.Discovery}
+      />
+      <Page>
+        <Page.Body>
+          <DashboardContent />
+        </Page.Body>
+      </Page>
+    </LazyPageContainer>
+  );
+}
+
+const MemoizedBaseDashboard = memo(BaseDashboard);
+
+function Dashboard() {
+  const media = useMedia();
+  return (
+    <AccountSelectorProviderMirror
+      config={{
+        sceneName: EAccountSelectorSceneName.home,
+        sceneUrl: '',
+      }}
+      enabledNum={[0]}
+    >
+      {platformEnv.isExtension && media.md ? (
+        <Browser />
+      ) : (
+        <MemoizedBaseDashboard />
+      )}
+    </AccountSelectorProviderMirror>
   );
 }
 

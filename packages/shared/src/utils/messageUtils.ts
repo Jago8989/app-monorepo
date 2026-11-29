@@ -1,9 +1,8 @@
+import { addHexPrefix, isHexString, isValidAddress } from '@ethereumjs/util';
 import BigNumber from 'bignumber.js';
 import { TYPED_MESSAGE_SCHEMA, typedSignatureHash } from 'eth-sig-util';
-import { addHexPrefix, isHexString, isValidAddress } from 'ethereumjs-util';
 import { validate } from 'jsonschema';
 
-import { conflux } from '@onekeyhq/core/src/chains/cfx/sdkCfx';
 import type {
   IUnsignedMessage,
   IUnsignedMessageEth,
@@ -12,6 +11,26 @@ import { EMessageTypesEth } from '@onekeyhq/shared/types/message';
 
 import { IMPL_CFX } from '../engine/engineConsts';
 import { OneKeyError } from '../errors';
+import { OneKeyLocalError } from '../errors/errors/localError';
+
+/**
+ * Fixes a personal sign message by ensuring it has a valid hex prefix.
+ * If the message is not a valid hex-prefixed buffer input, it tries prepending '0x'.
+ *
+ * Migrated from @onekeyhq/core/src/chains/evm/sdkEvm/signMessage.ts
+ * to avoid core dependency in kit/shared.
+ */
+export function autoFixPersonalSignMessage({ message }: { message: string }) {
+  let messageFixed = message;
+  // isHexString from @ethereumjs/util requires 0x prefix
+  if (!isHexString(message)) {
+    const tmpMsg = `0x${message}`;
+    if (isHexString(tmpMsg)) {
+      messageFixed = tmpMsg;
+    }
+  }
+  return messageFixed;
+}
 
 const solidityTypes = () => {
   const types = [
@@ -77,7 +96,7 @@ export function sanitizeMessage(
   types: { [key: string]: { name: string; type: string }[] },
 ) {
   if (!types) {
-    throw new Error(`Invalid types definition`);
+    throw new OneKeyLocalError(`Invalid types definition`);
   }
 
   // Primary type can be an array.
@@ -98,7 +117,7 @@ export function sanitizeMessage(
 
   const baseTypeDefinitions = types[baseType];
   if (!baseTypeDefinitions) {
-    throw new Error(`Invalid primary type definition`);
+    throw new OneKeyLocalError(`Invalid primary type definition`);
   }
 
   const sanitizedStruct: { [index: string]: any } = {};
@@ -174,7 +193,7 @@ function isValidHexAddress(
   return isValidAddress(addressToCheck);
 }
 
-function validateAddress({
+async function validateAddress({
   address,
   propertyName,
   impl,
@@ -187,14 +206,17 @@ function validateAddress({
 
   if (address && typeof address === 'string') {
     if (impl === IMPL_CFX) {
-      isValid = conflux.address.isValidCfxAddress(address);
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+      const { isValidCfxAddress } =
+        await import('@conflux-dev/conflux-address-js');
+      isValid = (isValidCfxAddress as (addr: string) => boolean)(address);
     } else {
       isValid = isValidHexAddress(address);
     }
   }
 
   if (!isValid) {
-    throw new Error(
+    throw new OneKeyLocalError(
       `Invalid "${propertyName}" address: ${String(
         address,
       )} must be a valid string.`,
@@ -202,7 +224,7 @@ function validateAddress({
   }
 }
 
-export function validateSignMessageData(
+export async function validateSignMessageData(
   unsignedMessage: IUnsignedMessageEth,
   impl?: string,
 ) {
@@ -215,7 +237,7 @@ export function validateSignMessageData(
   } else if (unsignedMessage.type === EMessageTypesEth.ETH_SIGN) {
     [from, message] = payload as [string, string];
   }
-  validateAddress({
+  await validateAddress({
     address: from,
     propertyName: 'from',
     impl,
@@ -227,7 +249,7 @@ export function validateSignMessageData(
   }
 }
 
-export function validateTypedSignMessageDataV1(
+export async function validateTypedSignMessageDataV1(
   unsignedMessage: IUnsignedMessageEth,
   impl?: string,
 ) {
@@ -236,7 +258,7 @@ export function validateTypedSignMessageDataV1(
     Array<{ name: string; type: string; value: string }>,
     string,
   ];
-  validateAddress({
+  await validateAddress({
     address: from,
     propertyName: 'from',
     impl,
@@ -251,12 +273,12 @@ export function validateTypedSignMessageDataV1(
   try {
     // typedSignatureHash will throw if the data is invalid.
     typedSignatureHash(message as any);
-  } catch (e) {
-    throw new Error(`Expected EIP712 typed data.`);
+  } catch (_e) {
+    throw new OneKeyLocalError(`Expected EIP712 typed data.`);
   }
 }
 
-export function validateTypedSignMessageDataV3V4(
+export async function validateTypedSignMessageDataV3V4(
   unsignedMessage: IUnsignedMessageEth,
   currentChainId: string | undefined,
   impl?: string,
@@ -268,7 +290,7 @@ export function validateTypedSignMessageDataV3V4(
     types: { EIP712Domain: { name: string; type: string }[] };
   };
 
-  validateAddress({
+  await validateAddress({
     address: from,
     propertyName: 'from',
     impl,
@@ -279,7 +301,9 @@ export function validateTypedSignMessageDataV3V4(
     Array.isArray(message) ||
     (typeof message !== 'object' && typeof message !== 'string')
   ) {
-    throw new Error(`Invalid message: Must be a valid string or object.`);
+    throw new OneKeyLocalError(
+      `Invalid message: Must be a valid string or object.`,
+    );
   }
 
   if (typeof message === 'object') {
@@ -287,8 +311,10 @@ export function validateTypedSignMessageDataV3V4(
   } else {
     try {
       messageObject = JSON.parse(message);
-    } catch (e) {
-      throw new Error('Message data must be passed as a valid JSON string.');
+    } catch (_e) {
+      throw new OneKeyLocalError(
+        'Message data must be passed as a valid JSON string.',
+      );
     }
   }
 
@@ -314,7 +340,7 @@ export function validateTypedSignMessageDataV3V4(
 
     if (!activeChainIdBN.isEqualTo(chainIdBN)) {
       throw new OneKeyError(
-        `Provided chainId "${chainIdBN.toFixed()}" must match the active chainId "${activeChainIdBN.toFixed()}"`,
+        `OneKey Sign Message ERROR: Provided chainId "${chainIdBN.toFixed()}" must match the active chainId "${activeChainIdBN.toFixed()}"`,
       );
     }
   }

@@ -1,221 +1,452 @@
-import type { ComponentProps } from 'react';
-import { useCallback, useMemo } from 'react';
+import type { ReactNode } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
 
-import { useIntl } from 'react-intl';
-
-import { Dialog, useClipboard } from '@onekeyhq/components';
-import { ECoreApiExportedSecretKeyType } from '@onekeyhq/core/src/types';
+import { Divider } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import { useReviewControl } from '@onekeyhq/kit/src/components/ReviewControl';
-import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
-import { useReceiveToken } from '@onekeyhq/kit/src/hooks/useReceiveToken';
-import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
-import { openExplorerAddressUrl } from '@onekeyhq/kit/src/utils/explorerUtils';
-import { useFiatCrypto } from '@onekeyhq/kit/src/views/FiatCrypto/hooks';
-import { useWalletAddress } from '@onekeyhq/kit/src/views/WalletAddress/hooks/useWalletAddress';
-import { useDevSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { getRewardCenterConfig } from '@onekeyhq/kit/src/components/RewardCenter';
+import { useBotWalletDeactivatedStatus } from '@onekeyhq/kit/src/hooks/useBotWalletDeactivatedStatus';
 import {
-  WALLET_TYPE_HW,
-  WALLET_TYPE_WATCHING,
-} from '@onekeyhq/shared/src/consts/dbConsts';
-import { ETranslations } from '@onekeyhq/shared/src/locale';
+  buildOverviewOwnerKey,
+  useAccountOverviewActions,
+  useApprovalsInfoAtom,
+} from '@onekeyhq/kit/src/states/jotai/contexts/accountOverview';
+import {
+  useAccountSelectorSceneInfo,
+  useActiveAccount,
+} from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { shouldHideBotWalletExport } from '@onekeyhq/kit/src/utils/botWalletStatusUtils';
+import {
+  useDevSettingsPersistAtom,
+  useSettingsPersistAtom,
+} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type { IVaultSettings } from '@onekeyhq/kit-bg/src/vaults/types';
+import { getNetworksSupportBulkRevokeApproval } from '@onekeyhq/shared/src/config/presetNetworks';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import { EHomeWalletTab } from '@onekeyhq/shared/types/wallet';
 
+import { HomeTestIDs } from '../../testIDs';
+import { HomeStickyHeaderContext } from '../HomeStickyHeaderContext';
+import { HomeTokenListProviderMirrorWrapper } from '../HomeTokenListProvider';
+
+import { LazyWalletActionBulkSend } from './LazyWalletActionBulkSend';
 import { RawActions } from './RawActions';
+import { useWalletActionConfig } from './useWalletActionConfig';
+import { WalletActionAddressList } from './WalletActionAddressList';
+import { WalletActionApprovals } from './WalletActionApprovals';
+import { WalletActionBuy } from './WalletActionBuy';
+import { WalletActionCoins } from './WalletActionCoins';
+import { WalletActionCopy } from './WalletActionCopy';
+import { WalletActionExport } from './WalletActionExport';
+import { WalletActionPortfolioSync } from './WalletActionPortfolioSync';
+import { WalletActionRewardCenter } from './WalletActionRewardCenter';
+import { WalletActionSignAndVerify } from './WalletActionSignAndVerify';
+import { WalletActionSwap } from './WalletActionSwap';
+import { WalletActionViewInExplorer } from './WalletActionViewInExplorer';
+import { WalletActionVote } from './WalletActionVote';
+import { WalletPortfolioSpotlight } from './WalletPortfolioSpotlight';
 
-export function WalletActionMore() {
+type IRenderMoreItemsParams = {
+  handleActionListClose: () => void | Promise<void>;
+  resolvedVaultSettings?: IVaultSettings;
+  resolvedIsBotWalletDeactivated?: boolean;
+};
+
+export function WalletActionMore({ iconOnly }: { iconOnly?: boolean } = {}) {
   const [devSettings] = useDevSettingsPersistAtom();
   const { activeAccount } = useActiveAccount({ num: 0 });
-  const { account, network, wallet, deriveInfo, deriveType } = activeAccount;
-  const intl = useIntl();
-  const { copyText } = useClipboard();
-  const { handleOnReceive } = useReceiveToken({
-    accountId: account?.id ?? '',
-    networkId: network?.id ?? '',
-    walletId: wallet?.id ?? '',
-    deriveInfo,
-    deriveType,
-  });
-  const { isEnable: walletAddressEnable, handleWalletAddress } =
-    useWalletAddress({ activeAccount });
-
-  const { isSupported: isSellSupported, handleFiatCrypto: sellCrypto } =
-    useFiatCrypto({
-      accountId: account?.id ?? '',
-      networkId: network?.id ?? '',
-      fiatCryptoType: 'sell',
-    });
-
-  const isSellDisabled = useMemo(() => {
-    if (wallet?.type === WALLET_TYPE_WATCHING && !platformEnv.isDev) {
-      return true;
-    }
-
-    if (!isSellSupported) {
-      return true;
-    }
-
-    return false;
-  }, [isSellSupported, wallet?.type]);
-
-  const handleCopyAddress = useCallback(() => {
-    if (walletAddressEnable) {
-      handleWalletAddress();
-    } else if (wallet?.type === WALLET_TYPE_HW) {
-      handleOnReceive();
-    } else {
-      copyText(account?.address || '');
-    }
-  }, [
-    account?.address,
-    copyText,
-    handleOnReceive,
-    wallet?.type,
-    walletAddressEnable,
-    handleWalletAddress,
-  ]);
+  const activeTabId = useContext(HomeStickyHeaderContext)?.activeTabId;
+  const { sceneName, sceneUrl } = useAccountSelectorSceneInfo();
+  const { account, network } = activeAccount;
+  // Read here, not in the item: menu items render outside this context.
+  const [{ ownerKey: approvalsOwnerKey, showRiskApprovalsDot: ownerDot }] =
+    useApprovalsInfoAtom();
+  // A dot computed for the previous account must not show on the next one.
+  const showRiskApprovalsDot =
+    ownerDot &&
+    approvalsOwnerKey === buildOverviewOwnerKey(account?.id, network?.id);
+  const { updateApprovalsInfo } = useAccountOverviewActions().current;
+  const markRiskApprovalsSeen = useCallback(() => {
+    updateApprovalsInfo({ showRiskApprovalsDot: false });
+    if (!account?.id || !network?.id) return;
+    // Opening Approvals counts as reviewing the risks until they resurface.
+    void backgroundApiProxy.serviceApproval
+      .markRiskApprovalsDotSeen({
+        accountId: account.id,
+        networkId: network.id,
+      })
+      .catch((error: unknown) => {
+        defaultLogger.approval.revokeSuggestion.consoleError(
+          'Failed to persist risk approval review',
+          error,
+        );
+      });
+  }, [updateApprovalsInfo, account?.id, network?.id]);
 
   const show = useReviewControl();
+  const { config, getMoreActionGroups, getActionCustomization, vaultSettings } =
+    useWalletActionConfig();
 
-  const vaultSettings = usePromiseResult(async () => {
-    const settings = await backgroundApiProxy.serviceNetwork.getVaultSettings({
-      networkId: network?.id ?? '',
-    });
-    return settings;
-  }, [network?.id]).result;
+  const [{ enableBTCFreshAddress }] = useSettingsPersistAtom();
+  const isAddressListEnabled = useMemo(
+    () =>
+      Boolean(account?.id) &&
+      Boolean(network?.id) &&
+      Boolean(activeAccount?.wallet?.id) &&
+      accountUtils.isEnabledBtcFreshAddress({
+        enableBTCFreshAddress,
+        networkId: network?.id,
+        walletId: activeAccount?.wallet?.id,
+      }),
+    [
+      account?.id,
+      network?.id,
+      activeAccount?.wallet?.id,
+      enableBTCFreshAddress,
+    ],
+  );
 
-  const sections: ComponentProps<typeof RawActions.More>['sections'] = [];
+  const rewardCenterConfig = useMemo(
+    () =>
+      getRewardCenterConfig({
+        accountId: account?.id ?? '',
+        networkId: network?.id ?? '',
+      }),
+    [account?.id, network?.id],
+  );
 
-  if (
-    !vaultSettings?.copyAddressDisabled ||
-    !vaultSettings?.hideBlockExplorer
-  ) {
-    sections.unshift({
-      items: [
-        ...(!vaultSettings?.hideBlockExplorer
-          ? [
-              {
-                label: intl.formatMessage({
-                  id: ETranslations.global_view_in_blockchain_explorer,
-                }),
-                icon: 'GlobusOutline',
-                onPress: () =>
-                  openExplorerAddressUrl({
-                    networkId: network?.id,
-                    address: account?.address,
-                  }),
-              },
-            ]
-          : ([] as any)),
-        ...(!vaultSettings?.copyAddressDisabled
-          ? [
-              {
-                label: intl.formatMessage({
-                  id: ETranslations.global_copy_address,
-                }),
-                icon: 'Copy3Outline',
-                onPress: handleCopyAddress,
-              },
-            ]
-          : ([] as any)),
-      ],
-    });
-  }
+  const { isBotWallet, isBotWalletDeactivated } = useBotWalletDeactivatedStatus(
+    {
+      walletId: activeAccount?.wallet?.id,
+    },
+  );
 
-  if (show) {
-    sections.unshift({
-      items: [
-        {
-          label: intl.formatMessage({ id: ETranslations.global_cash_out }),
-          icon: 'MinusLargeOutline',
-          disabled: Boolean(isSellDisabled || !account?.id || !network?.id),
-          onPress: sellCrypto,
-        },
-      ],
-    });
-  }
-
-  if (devSettings?.settings?.showDevExportPrivateKey) {
-    const exportAccountCredentialKey = async ({
-      keyType,
-    }: {
-      keyType: ECoreApiExportedSecretKeyType;
-    }) => {
-      console.log('ExportSecretKeys >>>> ', keyType);
-      let r: string | undefined = '';
+  const isApprovalEnabled = useMemo(() => {
+    const networksSupportApproval = getNetworksSupportBulkRevokeApproval();
+    if (network?.isAllNetworks) {
       if (
-        keyType === ECoreApiExportedSecretKeyType.xpub ||
-        keyType === ECoreApiExportedSecretKeyType.publicKey
+        accountUtils.isOthersAccount({
+          accountId: account?.id ?? '',
+        })
       ) {
-        r = await backgroundApiProxy.serviceAccount.exportAccountPublicKey({
-          accountId: account?.id || '',
-          networkId: network?.id || '',
-          keyType,
-        });
-      } else {
-        r = await backgroundApiProxy.serviceAccount.exportAccountSecretKey({
-          accountId: account?.id || '',
-          networkId: network?.id || '',
-          keyType,
+        return networkUtils.isEvmNetwork({
+          networkId: account?.createAtNetwork ?? '',
         });
       }
-      console.log('ExportSecretKeys >>>> ', r);
-      console.log(
-        'ExportSecretKeys >>>> ',
-        wallet?.type,
-        keyType,
-        account?.address,
-      );
-      Dialog.show({
-        title: 'Key',
-        description: r,
-        onConfirmText: 'Copy',
-        onConfirm() {
-          copyText(r || '');
-        },
-      });
-    };
-    sections.unshift({
-      items: [
-        {
-          label: 'Export Public Key',
-          icon: 'MinusLargeOutline',
-          onPress: () => {
-            void exportAccountCredentialKey({
-              keyType: ECoreApiExportedSecretKeyType.publicKey,
-            });
-          },
-        },
-        {
-          label: 'Export xpub',
-          icon: 'MinusLargeOutline',
-          onPress: () => {
-            void exportAccountCredentialKey({
-              keyType: ECoreApiExportedSecretKeyType.xpub,
-            });
-          },
-        },
-        {
-          label: 'Export Private Key',
-          icon: 'MinusLargeOutline',
-          onPress: () => {
-            void exportAccountCredentialKey({
-              keyType: ECoreApiExportedSecretKeyType.privateKey,
-            });
-          },
-        },
-        {
-          label: 'Export xprvt',
-          icon: 'MinusLargeOutline',
-          onPress: () => {
-            void exportAccountCredentialKey({
-              keyType: ECoreApiExportedSecretKeyType.xprvt,
-            });
-          },
-        },
-      ],
-    });
-  }
+      return true;
+    }
+    return networksSupportApproval[network?.id ?? ''] ?? false;
+  }, [
+    network?.isAllNetworks,
+    network?.id,
+    account?.id,
+    account?.createAtNetwork,
+  ]);
 
-  return <RawActions.More sections={sections} />;
+  const renderItems = useCallback(
+    ({
+      handleActionListClose,
+      resolvedVaultSettings = vaultSettings,
+      resolvedIsBotWalletDeactivated = isBotWalletDeactivated,
+    }: IRenderMoreItemsParams) => {
+      const groups = getMoreActionGroups();
+      const elements: ReactNode[] = [];
+      const resolvedIsCoinsEnabled =
+        Boolean(account?.id) &&
+        Boolean(network?.id) &&
+        Boolean(activeAccount?.wallet?.id) &&
+        Boolean(resolvedVaultSettings?.coinControlEnabled);
+
+      const renderTradingGroup = () => {
+        const tradingGroup = groups.find((group) => group.type === 'trading');
+        if (!tradingGroup) return null;
+
+        const actions = tradingGroup.actions.filter((action) => {
+          if (action === 'buy') {
+            return show;
+          }
+          if (action === 'swap' && resolvedVaultSettings?.disabledSwapAction) {
+            return false;
+          }
+          return config.moreActions.includes(action);
+        });
+
+        if (actions.length === 0) return null;
+
+        return actions.map((action) => {
+          switch (action) {
+            case 'buy':
+              return (
+                <WalletActionBuy key="buy" onClose={handleActionListClose} />
+              );
+            case 'swap':
+              return (
+                <WalletActionSwap
+                  key="swap"
+                  onClose={handleActionListClose}
+                  inList
+                />
+              );
+            default:
+              return null;
+          }
+        });
+      };
+
+      const renderToolsGroup = () => {
+        const toolsGroup = groups.find((group) => group.type === 'tools');
+        if (!toolsGroup) return [];
+
+        const actions = toolsGroup.actions.filter((action) => {
+          switch (action) {
+            case 'explorer':
+              return !resolvedVaultSettings?.hideBlockExplorer;
+            case 'copy':
+              return !resolvedVaultSettings?.copyAddressDisabled;
+            case 'sign':
+              return resolvedVaultSettings?.enabledInternalSignAndVerify;
+            case 'reward':
+              return !!rewardCenterConfig;
+            case 'approvals':
+              return isApprovalEnabled;
+            case 'addressList':
+              return isAddressListEnabled;
+            case 'coins':
+              return resolvedIsCoinsEnabled;
+            default:
+              return config.moreActions.includes(action);
+          }
+        });
+
+        if (actions.length === 0) return [];
+
+        return actions.map((action) => {
+          switch (action) {
+            case 'explorer':
+              return (
+                <WalletActionViewInExplorer
+                  key="explorer"
+                  onClose={handleActionListClose}
+                />
+              );
+            case 'copy':
+              return (
+                <WalletActionCopy key="copy" onClose={handleActionListClose} />
+              );
+            case 'addressList':
+              return (
+                <WalletActionAddressList
+                  key="addressList"
+                  onClose={handleActionListClose}
+                />
+              );
+            case 'coins':
+              return (
+                <WalletActionCoins
+                  key="coins"
+                  onClose={handleActionListClose}
+                />
+              );
+            case 'bulkSend':
+              return (
+                <LazyWalletActionBulkSend
+                  key="bulkSend"
+                  onClose={handleActionListClose}
+                />
+              );
+            case 'sign':
+              return (
+                <WalletActionSignAndVerify
+                  key="sign"
+                  onClose={handleActionListClose}
+                />
+              );
+            case 'reward':
+              return rewardCenterConfig ? (
+                <WalletActionRewardCenter
+                  key="reward"
+                  onClose={handleActionListClose}
+                  rewardCenterConfig={rewardCenterConfig}
+                />
+              ) : null;
+            case 'approvals':
+              return (
+                <WalletActionApprovals
+                  key="approvals"
+                  onClose={handleActionListClose}
+                  showRiskDot={showRiskApprovalsDot}
+                  onRiskSeen={markRiskApprovalsSeen}
+                />
+              );
+            case 'vote':
+              return (
+                <WalletActionVote
+                  key="vote"
+                  onClose={handleActionListClose}
+                  customization={getActionCustomization('vote')}
+                />
+              );
+            default:
+              return null;
+          }
+        });
+      };
+
+      const renderDeveloperGroup = () => {
+        const developerGroup = groups.find(
+          (group) => group.type === 'developer',
+        );
+        if (!developerGroup) return [];
+
+        const actions = developerGroup.actions.filter((action) => {
+          switch (action) {
+            case 'export':
+              return (
+                devSettings?.settings?.showDevExportPrivateKey &&
+                !shouldHideBotWalletExport({
+                  isBotWallet,
+                  isBotWalletDeactivated: resolvedIsBotWalletDeactivated,
+                })
+              );
+            default:
+              return config.moreActions.includes(action);
+          }
+        });
+
+        if (actions.length === 0) return [];
+
+        return actions.map((action) => {
+          switch (action) {
+            case 'export':
+              return (
+                <WalletActionExport
+                  key="export"
+                  onClose={handleActionListClose}
+                />
+              );
+            default:
+              return null;
+          }
+        });
+      };
+
+      const tradingElements = renderTradingGroup();
+      if (tradingElements && tradingElements.length > 0) {
+        elements.push(...tradingElements);
+      }
+
+      const toolsElements = renderToolsGroup();
+      if (toolsElements.length > 0) {
+        if (elements.length > 0) {
+          elements.push(<Divider key="divider-1" mx="$2" my="$1" />);
+        }
+        elements.push(...toolsElements);
+      }
+
+      const devElements = renderDeveloperGroup();
+      if (devElements.length > 0) {
+        if (elements.length > 0) {
+          elements.push(<Divider key="divider-2" mx="$2" my="$1" />);
+        }
+        elements.push(...devElements);
+      }
+
+      elements.push(
+        <WalletActionPortfolioSync
+          key="portfolio-sync"
+          onClose={handleActionListClose}
+        />,
+      );
+
+      return (
+        <AccountSelectorProviderMirror
+          config={{
+            sceneName,
+            sceneUrl,
+          }}
+          enabledNum={[0]}
+        >
+          <HomeTokenListProviderMirrorWrapper accountId={account?.id ?? ''}>
+            {elements}
+          </HomeTokenListProviderMirrorWrapper>
+        </AccountSelectorProviderMirror>
+      );
+    },
+    [
+      getMoreActionGroups,
+      account?.id,
+      activeAccount?.wallet?.id,
+      network?.id,
+      config.moreActions,
+      show,
+      vaultSettings,
+      rewardCenterConfig,
+      isApprovalEnabled,
+      isAddressListEnabled,
+      getActionCustomization,
+      devSettings?.settings?.showDevExportPrivateKey,
+      isBotWallet,
+      isBotWalletDeactivated,
+      sceneName,
+      sceneUrl,
+      showRiskApprovalsDot,
+      markRiskApprovalsSeen,
+    ],
+  );
+
+  const renderItemsAsync = useCallback(
+    async ({
+      handleActionListClose,
+    }: Pick<IRenderMoreItemsParams, 'handleActionListClose'>) => {
+      const walletId = activeAccount?.wallet?.id;
+      const [resolvedVaultSettings, resolvedIsBotWalletDeactivated] =
+        await Promise.all([
+          network?.id
+            ? backgroundApiProxy.serviceNetwork.getVaultSettings({
+                networkId: network.id,
+              })
+            : Promise.resolve(vaultSettings),
+          isBotWallet && walletId
+            ? backgroundApiProxy.serviceAccount.isBotWalletDeactivated({
+                walletId,
+              })
+            : Promise.resolve(isBotWalletDeactivated),
+        ]);
+
+      return renderItems({
+        handleActionListClose,
+        resolvedVaultSettings,
+        resolvedIsBotWalletDeactivated,
+      });
+    },
+    [
+      activeAccount?.wallet?.id,
+      isBotWallet,
+      isBotWalletDeactivated,
+      network?.id,
+      renderItems,
+      vaultSettings,
+    ],
+  );
+
+  return (
+    <HomeTokenListProviderMirrorWrapper accountId={account?.id ?? ''}>
+      <WalletPortfolioSpotlight
+        enabled={activeTabId === EHomeWalletTab.Portfolio}
+        iconOnly={iconOnly}
+      >
+        <RawActions.More
+          renderItems={platformEnv.isNative ? renderItems : undefined}
+          renderItemsAsync={renderItemsAsync}
+          testID={HomeTestIDs.moreButton}
+          iconOnly={iconOnly}
+          showDot={showRiskApprovalsDot && isApprovalEnabled}
+        />
+      </WalletPortfolioSpotlight>
+    </HomeTokenListProviderMirrorWrapper>
+  );
 }

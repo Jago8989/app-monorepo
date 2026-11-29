@@ -1,16 +1,18 @@
 import qs from 'querystring';
 
-import { isArray, isNil, isObject, omitBy } from 'lodash';
+import { debounce, isArray, isNil, isObject, omitBy } from 'lodash';
 
 import {
   backgroundClass,
   backgroundMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
+import { isProtocolV2ProductType } from '@onekeyhq/shared/src/utils/hardwareDeviceTypes';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import { EServiceEndpointEnum } from '@onekeyhq/shared/types/endpoint';
-import { ETraitsDisplayType } from '@onekeyhq/shared/types/nft';
 import type {
   IAccountNFT,
   IFetchAccountNFTsParams,
@@ -18,8 +20,21 @@ import type {
   IFetchNFTDetailsParams,
   IFetchNFTDetailsResp,
 } from '@onekeyhq/shared/types/nft';
+import { ETraitsDisplayType } from '@onekeyhq/shared/types/nft';
+import { EReasonForNeedPassword } from '@onekeyhq/shared/types/setting';
 
 import ServiceBase from './ServiceBase';
+
+import type { IDBAccount } from '../dbs/local/types';
+import type { DeviceUploadResourceParams } from '@onekeyfe/hd-core';
+
+export type IPro2NftUploadParams = {
+  imageJpegBase64: string;
+  thumbnailJpegBase64: string;
+  title: string;
+  subtitle: string;
+  timestampMs?: number;
+};
 
 @backgroundClass()
 class ServiceNFT extends ServiceBase {
@@ -28,6 +43,48 @@ class ServiceNFT extends ServiceBase {
   }
 
   _fetchAccountNFTsControllers: AbortController[] = [];
+
+  _localAccountNFTsCache: Record<string, IAccountNFT[]> = {};
+
+  @backgroundMethod()
+  public async uploadNFTImageToDevice(params: {
+    accountId: string;
+    uploadResParams?: DeviceUploadResourceParams;
+    pro2UploadParams?: IPro2NftUploadParams;
+  }) {
+    const { accountId, uploadResParams, pro2UploadParams } = params;
+    const { deviceParams } =
+      await this.backgroundApi.servicePassword.promptPasswordVerifyByAccount({
+        accountId,
+        reason: EReasonForNeedPassword.Default,
+      });
+    return this.backgroundApi.serviceHardwareUI.withHardwareProcessing(
+      async () => {
+        const device = deviceParams?.dbDevice;
+        if (device && isProtocolV2ProductType(device.deviceType)) {
+          if (!pro2UploadParams) {
+            throw new OneKeyLocalError(
+              'Pro2 NFT upload parameters are required',
+            );
+          }
+          return this.backgroundApi.serviceHardware.uploadPro2Nft({
+            connectId: device.connectId ?? '',
+            ...pro2UploadParams,
+          });
+        }
+        if (!uploadResParams) {
+          throw new OneKeyLocalError(
+            'Legacy NFT upload parameters are required',
+          );
+        }
+        return this.backgroundApi.serviceHardware.uploadResource(
+          device?.connectId ?? '',
+          uploadResParams,
+        );
+      },
+      { deviceParams, debugMethodName: 'nft.uploadNFTImageToDevice' },
+    );
+  }
 
   @backgroundMethod()
   public async abortFetchAccountNFTs() {
@@ -40,6 +97,7 @@ class ServiceNFT extends ServiceBase {
   @backgroundMethod()
   public async fetchAccountNFTs(params: IFetchAccountNFTsParams) {
     const {
+      dbAccount,
       accountId,
       networkId,
       isAllNetworks,
@@ -50,14 +108,21 @@ class ServiceNFT extends ServiceBase {
       ...rest
     } = params;
 
-    if (
-      isAllNetworks &&
-      this._currentNetworkId !== getNetworkIdsMap().onekeyall
-    ) {
+    const isUrlAccount = accountUtils.isUrlAccountFn({ accountId });
+
+    const currentNetworkId = isUrlAccount
+      ? this._currentUrlNetworkId
+      : this._currentNetworkId;
+
+    const currentAccountId = isUrlAccount
+      ? this._currentUrlAccountId
+      : this._currentAccountId;
+
+    if (isAllNetworks && currentNetworkId !== getNetworkIdsMap().onekeyall) {
       return {
         data: [],
         next: '',
-        networkId: this._currentNetworkId,
+        networkId: currentNetworkId,
       };
     }
 
@@ -65,10 +130,12 @@ class ServiceNFT extends ServiceBase {
 
     const [xpub, accountAddress] = await Promise.all([
       this.backgroundApi.serviceAccount.getAccountXpub({
+        dbAccount,
         accountId,
         networkId,
       }),
       this.backgroundApi.serviceAccount.getAccountAddressForApi({
+        dbAccount,
         accountId,
         networkId,
       }),
@@ -108,17 +175,18 @@ class ServiceNFT extends ServiceBase {
       networkId,
     }));
 
-    resp.data.data.networkId = this._currentNetworkId;
+    resp.data.data.networkId = currentNetworkId;
 
     resp.data.data.isSameAllNetworksAccountData = !!(
       allNetworksAccountId &&
       allNetworksNetworkId &&
-      allNetworksAccountId === this._currentAccountId &&
-      allNetworksNetworkId === this._currentNetworkId
+      allNetworksAccountId === currentAccountId &&
+      allNetworksNetworkId === currentNetworkId
     );
 
     if (saveToLocal) {
       await this.updateAccountLocalNFTs({
+        dbAccount,
         accountId,
         networkId,
         nfts: resp.data.data.data,
@@ -205,48 +273,71 @@ class ServiceNFT extends ServiceBase {
       return {
         ...(await this._getNFTMemo(params)),
       };
-    } catch (error) {
+    } catch (_error) {
       return Promise.resolve(undefined);
     }
   }
 
   @backgroundMethod()
   public async updateAccountLocalNFTs(params: {
+    dbAccount?: IDBAccount;
     accountId: string;
     networkId: string;
     nfts: IAccountNFT[];
   }) {
-    const { accountId, networkId, nfts } = params;
+    const { dbAccount, accountId, networkId, nfts } = params;
     const [xpub, accountAddress] = await Promise.all([
       this.backgroundApi.serviceAccount.getAccountXpub({
+        dbAccount,
         accountId,
         networkId,
       }),
       this.backgroundApi.serviceAccount.getAccountAddressForApi({
+        dbAccount,
         accountId,
         networkId,
       }),
     ]);
-    await this.backgroundApi.simpleDb.localNFTs.updateAccountNFTs({
+
+    const key = accountUtils.buildAccountLocalAssetsKey({
       networkId,
       accountAddress,
       xpub,
-      nfts,
     });
+
+    this._localAccountNFTsCache[key] = nfts;
+    await this._updateAccountLocalNFTsDebounced();
   }
+
+  _updateAccountLocalNFTsDebounced = debounce(
+    async () => {
+      await this.backgroundApi.simpleDb.localNFTs.updateAccountNFTsByCache(
+        this._localAccountNFTsCache,
+      );
+      this._localAccountNFTsCache = {};
+    },
+    3000,
+    {
+      leading: false,
+      trailing: true,
+    },
+  );
 
   @backgroundMethod()
   public async getAccountLocalNFTs(params: {
+    dbAccount?: IDBAccount;
     accountId: string;
     networkId: string;
   }) {
-    const { accountId, networkId } = params;
+    const { dbAccount, accountId, networkId } = params;
     const [xpub, accountAddress] = await Promise.all([
       this.backgroundApi.serviceAccount.getAccountXpub({
+        dbAccount,
         accountId,
         networkId,
       }),
       this.backgroundApi.serviceAccount.getAccountAddressForApi({
+        dbAccount,
         accountId,
         networkId,
       }),
@@ -259,7 +350,11 @@ class ServiceNFT extends ServiceBase {
         xpub,
       });
 
-    return localNFTs;
+    return localNFTs.map((nft) => ({
+      ...nft,
+      accountId,
+      networkId,
+    }));
   }
 
   _getNFTMemo = memoizee(

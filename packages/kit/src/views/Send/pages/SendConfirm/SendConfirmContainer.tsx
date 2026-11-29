@@ -12,9 +12,8 @@ import {
   useSendConfirmActions,
   useSendFeeStatusAtom,
   useSendTxStatusAtom,
-  withSendConfirmProvider,
 } from '@onekeyhq/kit/src/states/jotai/contexts/sendConfirm';
-import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { useInscriptionProtectionStateAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import {
   EAppEventBusNames,
   appEventBus,
@@ -28,14 +27,20 @@ import { EDAppModalPageStatus } from '@onekeyhq/shared/types/dappConnection';
 import { ESendFeeStatus } from '@onekeyhq/shared/types/fee';
 import { ESendPreCheckTimingEnum } from '@onekeyhq/shared/types/send';
 
+import { SendConfirmProviderMirror } from '../../components/SendConfirmProvider/SendConfirmProviderMirror';
+import { SendTestIDs } from '../../testIDs';
+
 import SendConfirmActionsContainer from './SendConfirmActionsContainer';
 import TxActionsContainer from './TxActionsContainer';
-import { TxExtraInfoContainer } from './TxExtraInfoContainer';
+import { TxAdvancedSettingsContainer } from './TxAdvancedSettingsContainer';
 import { TxSourceInfoContainer } from './TxSourceInfoContainer';
 import { TxSpecialInfoContainer } from './TxSpecialInfoContainer';
 
 import type { RouteProp } from '@react-navigation/core';
 
+// TODO(6.7.0): Remove this legacy SendModal confirmation page.
+// Current send confirmations go through SignatureConfirmModal -> TxConfirm;
+// debug confirmation issues in the TxConfirm page instead.
 function SendConfirmContainer() {
   const intl = useIntl();
   const route =
@@ -46,7 +51,7 @@ function SendConfirmContainer() {
     updateSendFeeStatus,
     updatePreCheckTxStatus,
   } = useSendConfirmActions().current;
-  const [settings] = useSettingsPersistAtom();
+  const [inscriptionProtectionState] = useInscriptionProtectionStateAtom();
   const [sendFeeStatus] = useSendFeeStatusAtom();
   const [sendAlertStatus] = useSendTxStatusAtom();
   const [preCheckTxStatus] = usePreCheckTxStatusAtom();
@@ -62,6 +67,7 @@ function SendConfirmContainer() {
     useFeeInTx,
     transferPayload,
     feeInfoEditable,
+    popStack,
   } = route.params;
 
   const dappApprove = useDappApproveAction({
@@ -70,52 +76,61 @@ function SendConfirmContainer() {
   });
 
   useEffect(() => {
-    appEventBus.emit(EAppEventBusNames.SendConfirmContainerMounted, undefined);
+    appEventBus.emit(
+      EAppEventBusNames.SignatureConfirmContainerMounted,
+      undefined,
+    );
   }, []);
 
   const { network } =
-    usePromiseResult(async () => {
-      updateUnsignedTxs(unsignedTxs);
-      updateNativeTokenInfo({
-        isLoading: true,
-        balance: '0',
-        logoURI: '',
-      });
-      const [n, nativeTokenAddress] = await Promise.all([
-        backgroundApiProxy.serviceNetwork.getNetwork({ networkId }),
-        backgroundApiProxy.serviceToken.getNativeTokenAddress({ networkId }),
-      ]);
-      const checkInscriptionProtectionEnabled =
-        await backgroundApiProxy.serviceSetting.checkInscriptionProtectionEnabled(
-          {
-            networkId,
-            accountId,
-          },
-        );
-      const withCheckInscription =
-        checkInscriptionProtectionEnabled && settings.inscriptionProtection;
-      const r = await backgroundApiProxy.serviceToken.fetchTokensDetails({
-        networkId,
+    usePromiseResult(
+      async () => {
+        updateUnsignedTxs(unsignedTxs);
+        updateNativeTokenInfo({
+          isLoading: true,
+          balance: '0',
+          logoURI: '',
+          info: undefined,
+        });
+        const [n, nativeTokenAddress] = await Promise.all([
+          backgroundApiProxy.serviceNetwork.getNetwork({ networkId }),
+          backgroundApiProxy.serviceToken.getNativeTokenAddress({ networkId }),
+        ]);
+        const withCheckInscription =
+          await backgroundApiProxy.serviceSetting.getEffectiveInscriptionProtection(
+            {
+              networkId,
+              accountId,
+            },
+          );
+        const r = await backgroundApiProxy.serviceToken.fetchTokensDetails({
+          networkId,
+          accountId,
+          contractList: [nativeTokenAddress],
+          withFrozenBalance: true,
+          withCheckInscription,
+        });
+        const balance = r[0].balanceParsed;
+        updateNativeTokenInfo({
+          isLoading: false,
+          balance,
+          logoURI: r[0].info.logoURI ?? '',
+          info: r[0].info,
+        });
+        return { network: n };
+      },
+      // The policy state is an intentional invalidation signal; bg computes the final value.
+      // oxlint-disable-next-line react-hooks/exhaustive-deps
+      [
         accountId,
-        contractList: [nativeTokenAddress],
-        withFrozenBalance: true,
-        withCheckInscription,
-      });
-      const balance = r[0].balanceParsed;
-      updateNativeTokenInfo({
-        isLoading: false,
-        balance,
-        logoURI: r[0].info.logoURI ?? '',
-      });
-      return { network: n };
-    }, [
-      accountId,
-      networkId,
-      unsignedTxs,
-      updateNativeTokenInfo,
-      updateUnsignedTxs,
-      settings.inscriptionProtection,
-    ]).result ?? {};
+        networkId,
+        unsignedTxs,
+        updateNativeTokenInfo,
+        updateUnsignedTxs,
+        inscriptionProtectionState.localEnabled,
+        inscriptionProtectionState.serverEnabled,
+      ],
+    ).result ?? {};
 
   usePromiseResult(async () => {
     try {
@@ -139,7 +154,7 @@ function SendConfirmContainer() {
   const renderSendConfirmView = useCallback(
     () => (
       <>
-        <Page.Body testID="tx-confirmation-body">
+        <Page.Body testID={SendTestIDs.confirmPage}>
           <Stack>
             {sendFeeStatus.errMessage ? (
               <Alert
@@ -200,9 +215,13 @@ function SendConfirmContainer() {
             networkId={networkId}
             unsignedTxs={unsignedTxs}
           />
-          <TxExtraInfoContainer />
+          <TxAdvancedSettingsContainer
+            accountId={accountId}
+            networkId={networkId}
+          />
         </Page.Body>
         <SendConfirmActionsContainer
+          popStack={popStack}
           sourceInfo={sourceInfo}
           signOnly={signOnly}
           accountId={accountId}
@@ -228,6 +247,7 @@ function SendConfirmContainer() {
       networkId,
       transferPayload,
       unsignedTxs,
+      popStack,
       signOnly,
       onSuccess,
       onFail,
@@ -243,11 +263,15 @@ function SendConfirmContainer() {
     }
   };
 
+  const pageTitleTranslationId = transferPayload?.isPrivateSend
+    ? ETranslations.private_send_private_send
+    : ETranslations.transaction__transaction_confirm;
+
   return (
     <Page scrollEnabled onClose={handleOnClose} safeAreaEnabled>
       <Page.Header
         title={intl.formatMessage({
-          id: ETranslations.transaction__transaction_confirm,
+          id: pageTitleTranslationId,
         })}
       />
       {renderSendConfirmView()}
@@ -255,8 +279,12 @@ function SendConfirmContainer() {
   );
 }
 
-const SendConfirmContainerWithProvider = memo(
-  withSendConfirmProvider(SendConfirmContainer),
-);
+const SendConfirmContainerWithProvider = memo(() => (
+  <SendConfirmProviderMirror>
+    <SendConfirmContainer />
+  </SendConfirmProviderMirror>
+));
+SendConfirmContainerWithProvider.displayName =
+  'SendConfirmContainerWithProvider';
 
 export { SendConfirmContainer, SendConfirmContainerWithProvider };

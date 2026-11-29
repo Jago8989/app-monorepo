@@ -19,6 +19,7 @@ function SectionHeading({
       size="$headingLg"
       userSelect="none"
       py="$2.5"
+      $platform-native={{ py: '$2' }}
       {...(!selected && {
         opacity: 0.5,
       })}
@@ -31,7 +32,13 @@ function SectionHeading({
 
 function SectionButton({ children, ...rest }: IButtonProps) {
   return (
-    <Button size="medium" variant="tertiary" ml="auto" {...rest}>
+    <Button
+      size="medium"
+      variant="tertiary"
+      ml="auto"
+      {...rest}
+      testID="discovery-section-button-btn"
+    >
       {children}
     </Button>
   );
@@ -46,8 +53,6 @@ export function DashboardSectionHeader({ children, ...rest }: IXStackProps) {
       $gtMd={{
         pt: '$1',
         mt: '$1',
-        borderTopWidth: 1,
-        borderColor: '$borderSubdued',
       }}
       {...rest}
     >

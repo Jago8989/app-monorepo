@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 import { StyleSheet } from 'react-native';
 
+import type { IAlertProps } from '@onekeyhq/components';
 import {
   Divider,
   Page,
@@ -15,8 +16,8 @@ import { NetworkSelectorTriggerDappConnectionCmp } from '@onekeyhq/kit/src/compo
 import { AccountSelectorTriggerDappConnectionCmp } from '@onekeyhq/kit/src/components/AccountSelector/AccountSelectorTrigger/AccountSelectorTriggerDApp';
 import type { IDBIndexedAccount } from '@onekeyhq/kit-bg/src/dbs/local/types';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import {
-  isEthSignType,
   isPrimaryTypeOrderSign,
   isPrimaryTypePermitSign,
 } from '@onekeyhq/shared/src/signMessage';
@@ -35,6 +36,7 @@ import backgroundApiProxy from '../../../background/instance/backgroundApiProxy'
 import useDappApproveAction from '../../../hooks/useDappApproveAction';
 import useDappQuery from '../../../hooks/useDappQuery';
 import { usePromiseResult } from '../../../hooks/usePromiseResult';
+import { MessageConfirmExtraInfo } from '../../SignatureConfirm/components/SignatureConfirmExtraInfo';
 import { DAppAccountListStandAloneItem } from '../components/DAppAccountList';
 import { DAppSignMessageContent } from '../components/DAppRequestContent';
 import {
@@ -42,6 +44,7 @@ import {
   DAppRequestLayout,
 } from '../components/DAppRequestLayout';
 import { useRiskDetection } from '../hooks/useRiskDetection';
+import { DAppConnectionTestIDs } from '../testIDs';
 
 import DappOpenModalPage from './DappOpenModalPage';
 
@@ -140,30 +143,9 @@ function SignMessageModal() {
 
   const isPermitSignMethod = isPrimaryTypePermitSign({ unsignedMessage });
   const isOrderSignMethod = isPrimaryTypeOrderSign({ unsignedMessage });
-  const isRiskSignMethod =
-    isEthSignType({ unsignedMessage }) ||
-    isPermitSignMethod ||
-    isOrderSignMethod;
-
-  useEffect(() => {
-    if (
-      unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V3 ||
-      unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V4
-    ) {
-      void backgroundApiProxy.serviceDiscovery.postSignTypedDataMessage({
-        networkId,
-        accountId,
-        origin: $sourceInfo?.origin ?? '',
-        typedData: unsignedMessage.message,
-      });
-    }
-  }, [
-    unsignedMessage.type,
-    $sourceInfo?.origin,
-    accountId,
-    networkId,
-    unsignedMessage.message,
-  ]);
+  const isSignTypedDataV3orV4Method =
+    unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V3 ||
+    unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V4;
 
   const subtitle = useMemo(() => {
     if (!currentNetwork?.name) {
@@ -183,7 +165,13 @@ function SignMessageModal() {
     setContinueOperate,
     riskLevel,
     urlSecurityInfo,
-  } = useRiskDetection({ origin: $sourceInfo?.origin ?? '', isRiskSignMethod });
+    isRiskSignMethod,
+  } = useRiskDetection({
+    origin: $sourceInfo?.origin ?? '',
+    unsignedMessage,
+    walletConnectVerifyContext: $sourceInfo?.walletConnectVerifyContext,
+    isWalletConnectRequest: $sourceInfo?.isWalletConnectRequest,
+  });
 
   const handleSignMessage = useCallback(
     async (close?: (extra?: { flag?: string }) => void) => {
@@ -194,16 +182,19 @@ function SignMessageModal() {
           unsignedMessage.type === EMessageTypesEth.ETH_SIGN ||
           unsignedMessage.type === EMessageTypesEth.PERSONAL_SIGN
         ) {
-          validateSignMessageData(unsignedMessage, currentNetwork?.impl);
+          await validateSignMessageData(unsignedMessage, currentNetwork?.impl);
         }
         if (unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V1) {
-          validateTypedSignMessageDataV1(unsignedMessage, currentNetwork?.impl);
+          await validateTypedSignMessageDataV1(
+            unsignedMessage,
+            currentNetwork?.impl,
+          );
         }
         if (
           unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V3 ||
           unsignedMessage.type === EMessageTypesEth.TYPED_DATA_V4
         ) {
-          validateTypedSignMessageDataV3V4(
+          await validateTypedSignMessageDataV3V4(
             unsignedMessage,
             networkUtils.getNetworkChainId({ networkId }),
             currentNetwork?.impl,
@@ -250,32 +241,52 @@ function SignMessageModal() {
     ],
   );
 
+  const getSignMessageAlertProps = (): IAlertProps | undefined => {
+    if (!isSignTypedDataV3orV4Method) {
+      return undefined;
+    }
+
+    let type: IAlertProps['type'] = 'default';
+    let messageType = 'signTypedData';
+
+    if (isPermitSignMethod || isOrderSignMethod) {
+      type = 'warning';
+      messageType = isPermitSignMethod ? 'permit' : 'order';
+    }
+
+    return {
+      type,
+      icon: 'InfoSquareSolid',
+      title: intl.formatMessage(
+        {
+          id: ETranslations.dapp_connect_permit_sign_alert,
+        },
+        { type: messageType },
+      ),
+    };
+  };
+
   return (
-    <DappOpenModalPage dappApprove={dappApprove}>
+    <DappOpenModalPage
+      dappApprove={dappApprove}
+      testID={DAppConnectionTestIDs.SignMessageModal}
+    >
       <>
         <Page.Header headerShown={false} />
         <Page.Body>
           <DAppRequestLayout
+            sourceInfo={$sourceInfo}
             title={intl.formatMessage({
               id: ETranslations.dapp_connect_initiate_message_signature_request,
             })}
             subtitle={subtitle}
             origin={$sourceInfo?.origin ?? ''}
             urlSecurityInfo={urlSecurityInfo}
-            displaySignMessageAlert={isRiskSignMethod}
-            signMessageAlertProps={
-              isPermitSignMethod || isOrderSignMethod
-                ? {
-                    type: 'warning',
-                    icon: 'InfoSquareSolid',
-                    title: intl.formatMessage({
-                      id: isPermitSignMethod
-                        ? ETranslations.dapp_connect_permit_sign_alert
-                        : ETranslations.dapp_connect_order_alert,
-                    }),
-                  }
-                : undefined
+            displaySignMessageAlert={
+              isRiskSignMethod || isSignTypedDataV3orV4Method
             }
+            signMessageAlertProps={getSignMessageAlertProps()}
+            fullScreen={!platformEnv.isNativeIOS}
           >
             {walletInternalSign ? (
               <WalletAccountListItem
@@ -286,6 +297,11 @@ function SignMessageModal() {
               <DAppAccountListStandAloneItem readonly />
             )}
             <DAppSignMessageContent unsignedMessage={unsignedMessage} />
+            <MessageConfirmExtraInfo
+              accountId={accountId}
+              networkId={networkId}
+              unsignedMessage={unsignedMessage}
+            />
           </DAppRequestLayout>
         </Page.Body>
         <Page.Footer>
@@ -302,6 +318,10 @@ function SignMessageModal() {
             confirmButtonProps={{
               loading: isLoading,
               disabled: !continueOperate,
+              testID: DAppConnectionTestIDs.SignMessageConfirmButton,
+            }}
+            cancelButtonProps={{
+              testID: DAppConnectionTestIDs.SignMessageRejectButton,
             }}
             showContinueOperateCheckbox={showContinueOperate}
             riskLevel={isRiskSignMethod ? EHostSecurityLevel.High : riskLevel}

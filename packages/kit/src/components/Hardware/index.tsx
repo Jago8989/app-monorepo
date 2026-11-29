@@ -1,3 +1,5 @@
+import { EDeviceType } from '@onekeyfe/hd-shared';
+
 import { Dialog, Toast } from '@onekeyhq/components';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
@@ -53,18 +55,21 @@ export const confirmOnDeviceToastSample = async () => {
   const event = mockListenDeviceResult();
 
   const toast = Toast.show({
-    children: <ConfirmOnDeviceToastContent deviceType="pro" />,
+    children: <ConfirmOnDeviceToastContent deviceType={EDeviceType.Pro} />,
     dismissOnOverlayPress: false,
     disableSwipeGesture: false,
-    onClose: async (params) => {
+    onClose: async () => {
       console.log('close ConfirmOnDeviceToastContent');
     },
   });
 
-  setTimeout(async () => {
-    event.confirm();
-    await toast.close();
-  }, timerUtils.getTimeDurationMs({ seconds: 35 }));
+  setTimeout(
+    async () => {
+      event.confirm();
+      await toast.close();
+    },
+    timerUtils.getTimeDurationMs({ seconds: 35 }),
+  );
   await event.run();
 };
 
@@ -74,7 +79,7 @@ export const confirmPinOnDevice = async () => {
     title: 'Enter PIN on Device',
     showFooter: false,
     dismissOnOverlayPress: false,
-    renderContent: <EnterPinOnDevice deviceType="pro" />,
+    renderContent: <EnterPinOnDevice deviceType={EDeviceType.Pro} />,
     onClose: () => {
       console.log('close confirmPinOnDevice');
       event.cancel();
@@ -96,6 +101,7 @@ export const confirmByPin = async () => {
     dismissOnOverlayPress: false,
     renderContent: (
       <EnterPin
+        title="Enter PIN"
         onConfirm={async () => {
           event.confirm();
           await dialog.close();
@@ -120,7 +126,7 @@ export const confirmPhraseOnDevice = async () => {
     title: 'Enter Passphrase on Device',
     showFooter: false,
     dismissOnOverlayPress: false,
-    renderContent: <EnterPassphraseOnDevice deviceType="pro" />,
+    renderContent: <EnterPassphraseOnDevice deviceType={EDeviceType.Pro} />,
     onClose: () => {
       console.log('close EnterPassphraseOnDevice');
       event.cancel();
@@ -145,6 +151,7 @@ export const confirmPhrase = async () => {
           await dialog.close();
           await confirmPhraseOnDevice();
         }}
+        switchOnDeviceAttachPin={async () => {}}
       />
     ),
     onClose: () => {

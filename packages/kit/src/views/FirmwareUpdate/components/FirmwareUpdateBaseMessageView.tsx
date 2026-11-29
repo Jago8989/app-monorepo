@@ -10,7 +10,7 @@ import {
 } from '@onekeyhq/components';
 import type { IRichSizeableTextProps } from '@onekeyhq/components';
 import type { IKeyOfIcons } from '@onekeyhq/components/src/primitives';
-import { FIRMWARE_CONTACT_US_URL } from '@onekeyhq/shared/src/config/appConfig';
+import { showIntercom } from '@onekeyhq/kit/src/views/Intercom/client';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
@@ -83,7 +83,12 @@ function UpdateErrorTroubleshooting() {
               size="$bodyMd"
               color="$textSubdued"
               linkList={{
-                url: { url: FIRMWARE_CONTACT_US_URL },
+                url: {
+                  url: undefined,
+                  onPress: () => {
+                    void showIntercom();
+                  },
+                },
               }}
             >
               {text}

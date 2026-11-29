@@ -4,8 +4,16 @@ export enum EScanQrCodeModalPages {
 
 export type IScanQrCodeModalParamList = {
   [EScanQrCodeModalPages.ScanQrCodeStack]: {
-    callback: (value: string) => Promise<{ progress?: number }>;
+    onCancel: () => void;
+    callback: (params: {
+      value: string;
+      popNavigation: boolean;
+      routeKey: string;
+      isCaptureCurrent?: () => boolean;
+      onResultDismiss?: () => boolean;
+    }) => Promise<{ progress?: number; retry?: boolean }>;
     qrWalletScene?: boolean;
     showProTutorial?: boolean;
+    scanRequestId?: string;
   };
 };

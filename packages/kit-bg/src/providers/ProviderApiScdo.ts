@@ -1,5 +1,6 @@
 import { web3Errors } from '@onekeyfe/cross-inpage-provider-errors';
 import { IInjectedProviderNames } from '@onekeyfe/cross-inpage-provider-types';
+import BigNumber from 'bignumber.js';
 import * as ethUtils from 'ethereumjs-util';
 import { keccak256 } from 'viem';
 
@@ -9,8 +10,8 @@ import {
   providerApiMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
 import {
-  NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
@@ -38,9 +39,7 @@ class ProviderApiScdo extends ProviderApiBase {
       });
       const result = {
         method: 'wallet_events_accountsChanged',
-        params: {
-          accounts,
-        },
+        params: accounts?.[0] ?? '',
       };
       return result;
     };
@@ -51,9 +50,8 @@ class ProviderApiScdo extends ProviderApiBase {
     // ignore
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   public async rpcCall(request: IJsBridgeMessagePayload): Promise<any> {
-    return Promise.resolve();
+    return this._rpcCall(request);
   }
 
   // Provider API
@@ -64,7 +62,7 @@ class ProviderApiScdo extends ProviderApiBase {
       await timerUtils.wait(100);
       const accountsInfo = await this.getAccountsInfo(request);
       return accountsInfo.map((i) => i.account?.address);
-    } catch (e) {
+    } catch (_e) {
       return [];
     }
   }
@@ -130,17 +128,24 @@ class ProviderApiScdo extends ProviderApiBase {
   ) {
     const accounts = await this.getAccountsInfo(request);
     if (!accounts || accounts.length === 0) {
-      throw new Error('No accounts');
+      throw new OneKeyLocalError('No accounts');
     }
 
     const {
       params: [encodedTx],
     } = request.data as { method: string; params: [IEncodedTxScdo] };
     const { account, accountInfo } = accounts[0];
+    this.assertAccountAddress(account, encodedTx.From);
     if (accountInfo?.address !== encodedTx.From) {
       throw web3Errors.rpc.invalidParams(
         '"from" address is invalid for this account',
       );
+    }
+    if (typeof encodedTx.Amount === 'string') {
+      const amount = new BigNumber(encodedTx.Amount);
+      if (amount.isInteger()) {
+        encodedTx.Amount = amount.toNumber();
+      }
     }
     const result =
       await this.backgroundApi.serviceDApp.openSignAndSendTransactionModal({
@@ -175,15 +180,16 @@ class ProviderApiScdo extends ProviderApiBase {
   }
 
   @providerApiMethod()
-  public scdo_sendTransaction(request: IJsBridgeMessagePayload) {
-    return this._signAndSendTransaction(request, true);
+  public async scdo_sendTransaction(request: IJsBridgeMessagePayload) {
+    const tx = await this._signAndSendTransaction(request, true);
+    return tx.Hash;
   }
 
   @providerApiMethod()
   public async scdo_signMessage(request: IJsBridgeMessagePayload) {
     const accounts = await this.getAccountsInfo(request);
     if (!accounts || accounts.length === 0) {
-      throw new Error('No accounts');
+      throw new OneKeyLocalError('No accounts');
     }
 
     const {

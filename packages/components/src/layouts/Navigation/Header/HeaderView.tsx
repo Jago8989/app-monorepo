@@ -3,12 +3,16 @@ import { memo, useCallback, useMemo } from 'react';
 import * as React from 'react';
 
 import { Header } from '@react-navigation/elements';
-import { get } from 'lodash';
-import { useMedia, useTheme } from 'tamagui';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useMedia } from '@onekeyhq/components/src/hooks/useStyle';
+import { useTheme } from '@onekeyhq/components/src/shared/tamagui';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
+import { useIsModalPage } from '../../../hocs';
+import { useIsDesktopModeUIInTabPages } from '../../../hooks';
 import { Stack, XStack } from '../../../primitives';
+import { WINDOWS_OVERLAY_BUTTONS_WIDTH } from '../../../utils/sidebar';
 import { DesktopDragZoneBox } from '../../DesktopDragZoneBox';
 
 import HeaderBackButton from './HeaderBackButton';
@@ -16,11 +20,28 @@ import HeaderSearchBar from './HeaderSearchBar';
 
 import type { IOnekeyStackHeaderProps } from './HeaderScreenOptions';
 import type { IStackHeaderProps } from '../ScreenProps';
-import type { Layout } from '@react-navigation/elements';
 import type {
   HeaderBackButtonProps,
   HeaderOptions,
-} from '@react-navigation/elements/src/types';
+  Layout,
+} from '@react-navigation/elements';
+
+const HEADER_TRANSPARENT_STYLE = {
+  position: 'absolute',
+  right: 0,
+  left: 0,
+} as const;
+const EMPTY_HEADER_STYLE = {} as const;
+const GT_MD_FLEX_1 = { flex: 1 } as const;
+const FLEX_GROW_0_STYLE = { flexGrow: 0 } as const;
+const HEADER_TITLE_BASE_STYLE = {
+  lineHeight: 28,
+  fontWeight: '600',
+} as const;
+const EMPTY_HEADER_RIGHT_CONTAINER_STYLE = {} as const;
+const EMPTY_HEADER_TITLE_CONTAINER_STYLE = {} as const;
+const EMPTY_OPTIONS = {} as const;
+const GT_MD_FLEX_DIRECTION_ROW = { flexDirection: 'row' } as const;
 
 function getHeaderTitle(
   options: { title?: string; headerTitle?: HeaderOptions['headerTitle'] },
@@ -30,9 +51,25 @@ function getHeaderTitle(
   return typeof options?.headerTitle === 'string'
     ? options?.headerTitle
     : options?.title !== undefined
-    ? options?.title
-    : fallback;
+      ? options?.title
+      : fallback;
 }
+
+// Keep the drag region attached to the rendered header at all times. The
+// previous version toggled it via useFocusEffect/useIsOverlayPage, which left
+// a one-frame gap during route/modal transitions where the title bar was no
+// longer draggable — that was the source of the "header sometimes can't be
+// dragged" reports on macOS and Windows. Stacked overlays sit above this
+// header, so their clicks never reach the drag region anyway; the
+// `isModelScreen` prop already disables drag for genuine modal screens.
+const DesktopDragZoneBoxView = DesktopDragZoneBox;
+
+const useHeaderHeight = platformEnv.isNativeIOS
+  ? () => 52
+  : () => {
+      const { top } = useSafeAreaInsets();
+      return useMemo(() => 52 + top, [top]);
+    };
 
 function HeaderView({
   back: headerBack,
@@ -41,6 +78,8 @@ function HeaderView({
   navigation,
   isModelScreen = false,
   isRootScreen = false,
+  isOnboardingScreen = false,
+  isWebViewScreen = false,
 }: IStackHeaderProps & IOnekeyStackHeaderProps) {
   const {
     headerLeft,
@@ -51,16 +90,18 @@ function HeaderView({
     headerStyle,
     headerBackground,
     headerShown = true,
+    headerRightContainerStyle = EMPTY_HEADER_RIGHT_CONTAINER_STYLE,
+    headerTitleContainerStyle = EMPTY_HEADER_TITLE_CONTAINER_STYLE,
     // native HeaderSearchBar in packages/components/src/layouts/Page/PageHeader.tsx
     headerSearchBarOptions,
     headerTitleStyle,
-  } = options || {};
-
+    headerContainerBackgroundColor,
+    modalContentMaxWidth,
+  } = options || EMPTY_OPTIONS;
   const theme = useTheme();
   const state = navigation?.getState();
   const canGoBack = headerBack !== undefined;
   const topStack = (state?.index ?? 0) === 0;
-  const disableClose = get(options, 'disableClose', false);
 
   const onBackCallback = useCallback(() => {
     if (canGoBack) {
@@ -71,104 +112,217 @@ function HeaderView({
   }, [canGoBack, navigation]);
 
   const headerLeftView = useCallback(
-    (props: HeaderBackButtonProps): ReactNode => (
-      <XStack className="app-region-no-drag">
+    ({
+      canGoBack: canGoBackNative,
+      onPress,
+      ...props
+    }: HeaderBackButtonProps & { canGoBack: boolean }): ReactNode => {
+      const headerBackButton = (
         <HeaderBackButton
           canGoBack={!topStack}
           onPress={onBackCallback}
           isRootScreen={isRootScreen}
           isModelScreen={isModelScreen}
-          disableClose={disableClose}
+          isOnboardingScreen={isOnboardingScreen}
+          isWebViewScreen={isWebViewScreen}
           renderLeft={headerLeft}
           {...props}
         />
-      </XStack>
-    ),
+      );
+
+      return headerBackButton ? (
+        <XStack className="app-region-no-drag">{headerBackButton}</XStack>
+      ) : null;
+    },
     [
       topStack,
       onBackCallback,
       isRootScreen,
       isModelScreen,
-      disableClose,
+      isOnboardingScreen,
+      isWebViewScreen,
       headerLeft,
     ],
   );
-
+  const headerHeight = useHeaderHeight();
   const { gtMd } = useMedia();
 
+  const isGtMd = gtMd && !platformEnv.isNativeAndroid;
   const layout = useMemo(() => {
     if (platformEnv.isNative) {
       return undefined;
     }
     if (isModelScreen) {
-      return gtMd
-        ? ({ width: 640 } as Layout)
+      return isGtMd
+        ? ({ width: modalContentMaxWidth ?? 640 } as Layout)
         : ({ width: window.innerWidth } as Layout);
     }
     return undefined;
-  }, [gtMd, isModelScreen]);
+  }, [isGtMd, isModelScreen, modalContentMaxWidth]);
+
+  const isDesktopModeUI = useIsDesktopModeUIInTabPages();
+  const isModalPage = useIsModalPage();
+  const headerBackgroundColor = useMemo(() => {
+    if (headerTransparent) {
+      return 'transparent';
+    }
+    if (!platformEnv.isNativeIOS && headerContainerBackgroundColor) {
+      return headerContainerBackgroundColor;
+    }
+    // The WebView overlay's header sits flush against the sidebar at the top
+    // of the window — share `$bgSidebar` so the band reads as a single
+    // continuous color across sidebar + header.
+    if (isWebViewScreen) {
+      return '$bgSidebar';
+    }
+    if (platformEnv.isWebDappMode) {
+      return '$bgApp';
+    }
+    return isDesktopModeUI ? '$bgSubdued' : '$bgApp';
+  }, [
+    headerContainerBackgroundColor,
+    headerTransparent,
+    isDesktopModeUI,
+    isWebViewScreen,
+  ]);
+
+  const routeName = route.name;
+  const title = useMemo(
+    () => getHeaderTitle(options, routeName),
+    [routeName, options],
+  );
+  const headerViewKey = useMemo(
+    () => `${title}-${routeName}`,
+    [title, routeName],
+  );
+  const stackStyle = useMemo(
+    () =>
+      headerTransparent && !platformEnv.isNativeAndroid
+        ? HEADER_TRANSPARENT_STYLE
+        : EMPTY_HEADER_STYLE,
+    [headerTransparent],
+  );
+
+  const innerGtMd = useMemo(
+    () =>
+      !platformEnv.isNativeAndroid && (platformEnv.isNative || !isModelScreen)
+        ? GT_MD_FLEX_1
+        : undefined,
+    [isModelScreen],
+  );
+
+  const headerRightContainerStyleMemo = useMemo(
+    () =>
+      isOnboardingScreen || isWebViewScreen
+        ? FLEX_GROW_0_STYLE
+        : headerRightContainerStyle,
+    [isOnboardingScreen, isWebViewScreen, headerRightContainerStyle],
+  );
+
+  const headerRightView = useCallback(
+    ({ tintColor }: { tintColor?: string }) => {
+      const node =
+        typeof headerRight === 'function'
+          ? headerRight({ tintColor, canGoBack })
+          : (headerRight as React.ReactNode);
+      if (!node) {
+        return node ?? null;
+      }
+      return <XStack className="app-region-no-drag">{node}</XStack>;
+    },
+    [headerRight, canGoBack],
+  );
+
+  const headerTitleView = useCallback(
+    ({ children, tintColor }: { children: string; tintColor?: string }) => {
+      if (typeof headerTitle === 'function') {
+        return headerTitle({ children, tintColor });
+      }
+      return null;
+    },
+    [headerTitle],
+  );
+
+  const headerTitleStyleMemo = useMemo(
+    () =>
+      headerTitleStyle
+        ? {
+            ...HEADER_TITLE_BASE_STYLE,
+            ...(headerTitleStyle as Record<string, unknown>),
+          }
+        : HEADER_TITLE_BASE_STYLE,
+    [headerTitleStyle],
+  );
+
+  const headerTitleContainerStyleMemo = useMemo(
+    () => ({
+      marginHorizontal: 0,
+      ...(headerTitleContainerStyle as Record<string, unknown>),
+      ...(isOnboardingScreen || isWebViewScreen
+        ? { flex: 1, alignItems: 'center' as const }
+        : undefined),
+    }),
+    [headerTitleContainerStyle, isOnboardingScreen, isWebViewScreen],
+  );
+
+  const headerStyleMemo = useMemo(
+    () => [{ height: headerHeight }, headerStyle],
+    [headerHeight, headerStyle],
+  );
+
   if (!headerShown) {
     return null;
   }
+
   return (
-    <DesktopDragZoneBox disabled={isModelScreen}>
+    <DesktopDragZoneBoxView disabled={isModelScreen}>
       <Stack
         alignItems="center"
-        bg={headerTransparent ? 'transparent' : '$bgApp'}
-        style={
-          headerTransparent && !platformEnv.isNativeAndroid
-            ? { position: 'absolute', right: 0, left: 0 }
-            : {}
-        }
-        // borderBottomWidth={StyleSheet.hairlineWidth}
-        // borderBottomColor="$borderSubdued"
+        bg={headerBackgroundColor}
+        pt={isOnboardingScreen ? '$10' : undefined}
+        style={stackStyle}
         pointerEvents="box-none"
-        {...(!isModelScreen && {
-          $gtMd: {
-            flexDirection: 'row',
-          },
-        })}
+        $gtMd={
+          !isModelScreen && !platformEnv.isNativeAndroid
+            ? GT_MD_FLEX_DIRECTION_ROW
+            : undefined
+        }
       >
         <Stack
           alignSelf="stretch"
-          px="$5"
-          $gtMd={{
-            flex: 1,
-          }}
+          px={isOnboardingScreen ? '$16' : '$5'}
+          pr={
+            (platformEnv.isDesktopWin || platformEnv.isDesktopLinux) &&
+            !isOnboardingScreen &&
+            !isModelScreen &&
+            !isModalPage
+              ? WINDOWS_OVERLAY_BUTTONS_WIDTH
+              : undefined
+          }
+          $gtMd={innerGtMd}
         >
           <Header
             layout={layout}
-            title={getHeaderTitle(options, route.name)}
+            title={title}
+            key={headerViewKey}
             headerTintColor={theme.text.val}
-            headerLeft={headerLeftView}
+            headerLeft={headerLeftView as any}
+            headerRightContainerStyle={headerRightContainerStyleMemo}
+            headerTitleAllowFontScaling={false}
             headerRight={
               typeof headerRight === 'function'
-                ? ({ tintColor }) => headerRight({ tintColor, canGoBack })
+                ? headerRightView
                 : (headerRight as any)
             }
             headerTitle={
-              typeof headerTitle === 'function'
-                ? ({ children, tintColor }) =>
-                    headerTitle({ children, tintColor })
-                : headerTitle
+              typeof headerTitle === 'function' ? headerTitleView : headerTitle
             }
             headerTitleAlign={headerTitleAlign}
-            headerTitleStyle={{
-              lineHeight: 28,
-              fontWeight: '600',
-              ...(headerTitleStyle as any),
-            }}
-            headerTitleContainerStyle={{
-              marginHorizontal: 0,
-            }}
+            headerTitleStyle={headerTitleStyleMemo}
+            headerTitleContainerStyle={headerTitleContainerStyleMemo}
             headerTransparent
             headerBackground={headerBackground}
-            headerStyle={[
-              {
-                height: 52,
-              },
-              headerStyle,
-            ]}
+            headerStyle={headerStyleMemo}
           />
         </Stack>
         {headerSearchBarOptions ? (
@@ -181,10 +335,12 @@ function HeaderView({
             onFocus={headerSearchBarOptions?.onFocus}
             onSearchButtonPress={headerSearchBarOptions?.onSearchButtonPress}
             isModalScreen={isModelScreen}
+            addOns={headerSearchBarOptions?.addOns}
+            searchBarInputValue={headerSearchBarOptions?.searchBarInputValue}
           />
         ) : null}
       </Stack>
-    </DesktopDragZoneBox>
+    </DesktopDragZoneBoxView>
   );
 }
 

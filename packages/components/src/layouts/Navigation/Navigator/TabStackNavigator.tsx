@@ -1,69 +1,119 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useIntl } from 'react-intl';
-import { useMedia } from 'tamagui';
 
+import { useMedia } from '@onekeyhq/components/src/hooks/useStyle';
+import {
+  EAppEventBusNames,
+  appEventBus,
+} from '@onekeyhq/shared/src/eventBus/appEventBus';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
-import { useThemeValue } from '../../../hooks';
+import { useTheme } from '../../../hooks';
 import { makeTabScreenOptions } from '../GlobalScreenOptions';
 import { createStackNavigator } from '../StackNavigator';
 import NavigationBar from '../Tab/TabBar';
 
-import type { ITabNavigatorProps, ITabSubNavigatorConfig } from './types';
-import type { BottomTabBarProps } from '@react-navigation/bottom-tabs/src/types';
+import type { ITabNavigatorProps, ITabSubStackNavigatorProps } from './types';
+import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 
 const Stack = createStackNavigator();
 
-function TabSubStackNavigator({
-  config,
-}: {
-  config: ITabSubNavigatorConfig<string, any>[];
-}) {
-  const [bgColor, titleColor] = useThemeValue(['bgApp', 'text']);
+// `pushedScreenPresentation` only changes native headers; web panes already
+// share one header style.
+function BasicTabSubStackNavigator({ config }: ITabSubStackNavigatorProps) {
+  const theme = useTheme();
   const intl = useIntl();
+
+  if (!config || config.length === 0) {
+    return null;
+  }
+
   return (
     <Stack.Navigator>
       {config
         .filter(({ disable }) => !disable)
-        .map(({ name, component, translationId, headerShown = true }) => (
-          <Stack.Screen
-            key={name}
-            name={name}
-            component={component}
-            options={({ navigation }: { navigation: any }) => ({
-              freezeOnBlur: true,
-              headerShown,
-              title: translationId
-                ? intl.formatMessage({
-                    id: translationId,
-                  })
-                : '',
-              ...makeTabScreenOptions({ navigation, bgColor, titleColor }),
-            })}
-          />
-        ))}
+        .map(({ name, component, translationId, headerShown = true }) => {
+          // eslint-disable-next-line react-perf/jsx-no-new-function-as-prop
+          const screenOptions = ({ navigation }: { navigation: any }) => ({
+            freezeOnBlur: true,
+            title: translationId
+              ? intl.formatMessage({
+                  id: translationId,
+                })
+              : '',
+            ...makeTabScreenOptions({
+              navigation,
+              bgColor: theme.bgApp.val,
+              titleColor: theme.text.val,
+            }),
+            headerShown,
+          });
+          return (
+            <Stack.Screen
+              key={name}
+              name={name}
+              component={component}
+              options={screenOptions}
+            />
+          );
+        })}
     </Stack.Navigator>
   );
 }
 
-const TabSubStackNavigatorMemo = memo(TabSubStackNavigator);
+const TabSubStackNavigatorMemo = memo(BasicTabSubStackNavigator);
+
+export const TabSubStackNavigator = TabSubStackNavigatorMemo;
 
 const Tab = createBottomTabNavigator();
+
+const emptyTabBar = () => null;
+
+const tabScreenOptions = {
+  headerShown: false,
+  freezeOnBlur: true,
+  lazy: true,
+};
+
+const useTabBarPosition = platformEnv.isNative
+  ? () => 'bottom' as const
+  : () => {
+      const media = useMedia();
+      return media.md ? 'bottom' : 'left';
+    };
 
 export function TabStackNavigator<RouteName extends string>({
   config,
   extraConfig,
+  showTabBar = true,
+  bottomMenu,
+  webPageTabBar,
 }: ITabNavigatorProps<RouteName>) {
   const intl = useIntl();
-  const media = useMedia();
+  const [tabBarHidden, setTabBarHidden] = useState(false);
+
+  useEffect(() => {
+    const handler = (hidden: boolean) => {
+      setTabBarHidden((prev) => (prev === hidden ? prev : hidden));
+    };
+    appEventBus.on(EAppEventBusNames.HideTabBar, handler);
+    return () => {
+      appEventBus.off(EAppEventBusNames.HideTabBar, handler);
+    };
+  }, []);
 
   const tabBarCallback = useCallback(
     (props: BottomTabBarProps) => (
-      <NavigationBar {...props} extraConfig={extraConfig} />
+      <NavigationBar
+        {...props}
+        extraConfig={extraConfig}
+        bottomMenu={bottomMenu}
+        webPageTabBar={webPageTabBar}
+      />
     ),
-    [extraConfig],
+    [webPageTabBar, bottomMenu, extraConfig],
   );
 
   const tabComponents = useMemo(
@@ -73,54 +123,59 @@ export function TabStackNavigator<RouteName extends string>({
         .map(({ children, ...options }) => ({
           ...options,
           // eslint-disable-next-line react/no-unstable-nested-components
-          children: () => <TabSubStackNavigatorMemo config={children} />,
+          children: () => <TabSubStackNavigator config={children} />,
         })),
     [config],
   );
 
-  const tabScreens = tabComponents.map(({ name, children, ...options }) => (
-    <Tab.Screen
-      key={name}
-      name={name}
-      options={{
+  const tabBarPosition = useTabBarPosition();
+
+  const tabScreens = useMemo(() => {
+    const screens = tabComponents.map(({ name, children, ...options }) => {
+      // eslint-disable-next-line react-perf/jsx-no-new-object-as-prop
+      const screenOptions = {
         ...options,
         tabBarLabel: intl.formatMessage({ id: options.translationId }),
-        // @ts-expect-error BottomTabBar V7
-        tabBarPosition: media.md ? 'bottom' : 'left',
-      }}
-    >
-      {children}
-    </Tab.Screen>
-  ));
+        tabBarPosition,
+        collapseTabBarLabel: options.collapseSideBarTranslationId
+          ? intl.formatMessage({ id: options.collapseSideBarTranslationId })
+          : undefined,
+        hideOnTabBar: options.hideOnTabBar,
+        tabbarOnPress: options.tabbarOnPress,
+      } as any;
+      return (
+        <Tab.Screen key={name} name={name} options={screenOptions}>
+          {children}
+        </Tab.Screen>
+      );
+    });
 
-  if (extraConfig) {
-    const children = () => (
-      <TabSubStackNavigatorMemo config={extraConfig.children} />
-    );
-    tabScreens.push(
-      <Tab.Screen
-        key={extraConfig.name}
-        name={extraConfig.name}
-        options={{
-          freezeOnBlur: true,
-          // @ts-expect-error BottomTabBar V7
-          tabBarPosition: 'left',
-        }}
-      >
-        {children}
-      </Tab.Screen>,
-    );
-  }
+    if (extraConfig) {
+      const children = () => (
+        <TabSubStackNavigator config={extraConfig.children} />
+      );
+      // eslint-disable-next-line react-perf/jsx-no-new-object-as-prop
+      const extraScreenOptions = {
+        freezeOnBlur: true,
+        tabBarPosition,
+      } as any;
+      screens.push(
+        <Tab.Screen
+          key={extraConfig.name}
+          name={extraConfig.name}
+          options={extraScreenOptions}
+        >
+          {children}
+        </Tab.Screen>,
+      );
+    }
+    return screens;
+  }, [extraConfig, intl, tabBarPosition, tabComponents]);
+
   return (
     <Tab.Navigator
-      tabBar={tabBarCallback}
-      screenOptions={{
-        headerShown: false,
-        freezeOnBlur: true,
-        // Native Load all tabs at once
-        // Web Lazy load
-        lazy: !platformEnv.isNative,
-      }}
+      tabBar={showTabBar && !tabBarHidden ? tabBarCallback : emptyTabBar}
+      screenOptions={tabScreenOptions}
     >
       {tabScreens}
     </Tab.Navigator>

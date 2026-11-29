@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import { defaultAbiCoder } from '@ethersproject/abi';
 import BigNumber from 'bignumber.js';
-import { isEmpty, isNil } from 'lodash';
+import { isEmpty, isNil, noop } from 'lodash';
 import TronWeb from 'tronweb';
 
 import type {
@@ -10,12 +10,28 @@ import type {
 } from '@onekeyhq/core/src/chains/tron/types';
 import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
 import type { ISignedTxPro, IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import { getBulkSendContractAddress } from '@onekeyhq/shared/src/consts/bulkSendContractAddress';
+import {
+  TRON_SOURCE_FLAG_MAINNET,
+  TRON_SOURCE_FLAG_TESTNET,
+  TRON_TX_EXPIRATION_TIME,
+  tronTokenAddressMainnet,
+  tronTokenAddressTestnet,
+} from '@onekeyhq/shared/src/consts/chainConsts';
 import {
   InsufficientBalance,
-  InvalidAddress,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import chainResourceUtils from '@onekeyhq/shared/src/utils/chainResourceUtils';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
+import contractUtils from '@onekeyhq/shared/src/utils/contractUtils';
+import { calculateFeeForSend } from '@onekeyhq/shared/src/utils/feeUtils';
 import { toBigIntHex } from '@onekeyhq/shared/src/utils/numberUtils';
+import stringUtils from '@onekeyhq/shared/src/utils/stringUtils';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import type {
   IAddressValidation,
   IGeneralInputValidation,
@@ -24,7 +40,18 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
-import type { IOnChainHistoryTx } from '@onekeyhq/shared/types/history';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
+import {
+  ETronResourceRentalPayType,
+  type IFeeInfoUnit,
+  type ITronResourceRentalInfo,
+} from '@onekeyhq/shared/types/fee';
+import { type IOnChainHistoryTx } from '@onekeyhq/shared/types/history';
+import { EReasonForNeedPassword } from '@onekeyhq/shared/types/setting';
+import { ESwapTabSwitchType } from '@onekeyhq/shared/types/swap/types';
 import {
   EDecodedTxActionType,
   EDecodedTxStatus,
@@ -36,41 +63,75 @@ import type {
 } from '@onekeyhq/shared/types/tx';
 
 import { VaultBase } from '../../base/VaultBase';
+import { EEarlierBroadcastAttempt } from '../../types';
 import { EErc20MethodSelectors } from '../evm/decoder/abi';
 
 import { KeyringExternal } from './KeyringExternal';
 import { KeyringHardware } from './KeyringHardware';
+import { KeyringHardwareKeystone } from './KeyringHardwareKeystone';
+import { KeyringHardwareLedger } from './KeyringHardwareLedger';
+import { KeyringHardwareTrezor } from './KeyringHardwareTrezor';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { KeyringQr } from './KeytringQr';
 
-import type { IDBWalletType } from '../../../dbs/local/types';
-import type { KeyringBase } from '../../base/KeyringBase';
+import type { IKeyringMap } from '../../base/VaultBase';
 import type {
-  IBroadcastTransactionParams,
+  ESignedTxBroadcastStatus,
+  IApproveInfo,
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
+  IBuildLMSwapEncodedTxParams,
+  IBuildOkxSwapEncodedTxParams,
   IBuildUnsignedTxParams,
   IGetPrivateKeyFromImportedParams,
   IGetPrivateKeyFromImportedResult,
   INativeAmountInfo,
+  IPreActionsBeforeSendingParams,
   ITokenApproveInfo,
   ITransferInfo,
   IUpdateUnsignedTxParams,
   IValidateGeneralInputParams,
 } from '../../types';
+import type { Types } from 'tronweb';
 
 const INFINITE_AMOUNT_HEX =
   '0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
 
+// What a TRON tx does, apart from when it was built: a rebuild keeps the
+// contract and only moves the ref block, the expiration and the timestamp.
+function getTronTxContract(
+  tx: Pick<IEncodedTxTron, 'raw_data'> | null | undefined,
+): string | undefined {
+  const contract = tx?.raw_data?.contract;
+  return contract?.length ? stringUtils.stableStringify(contract) : undefined;
+}
+
+// The contract of the payload that went on the wire, read from the payload
+// itself: a TRON rawTx is the signed tx as JSON.
+function getSignedTronTxContract(signedTx: ISignedTxPro): string | undefined {
+  try {
+    return getTronTxContract(
+      JSON.parse(signedTx.rawTx) as Pick<IEncodedTxTron, 'raw_data'> | null,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export default class Vault extends VaultBase {
   override coreApi = coreChainApi.tron.hd;
 
-  override keyringMap: Record<IDBWalletType, typeof KeyringBase | undefined> = {
+  override keyringMap: IKeyringMap = {
     hd: KeyringHd,
-    qr: undefined,
+    qr: KeyringQr,
     hw: KeyringHardware,
+    hwLedger: KeyringHardwareLedger,
+    hwTrezor: KeyringHardwareTrezor,
+    hwKeystone: KeyringHardwareKeystone,
     imported: KeyringImported,
     watching: KeyringWatching,
     external: KeyringExternal,
@@ -99,13 +160,107 @@ export default class Vault extends VaultBase {
   override buildEncodedTx(
     params: IBuildEncodedTxParams,
   ): Promise<IEncodedTxTron> {
-    const { transfersInfo } = params;
+    const { transfersInfo, approveInfo } = params;
 
     if (transfersInfo && !isEmpty(transfersInfo)) {
       return this._buildEncodedTxFromTransfer(params);
     }
 
+    if (approveInfo) {
+      return this._buildEncodedTxFromApprove(params);
+    }
+
     throw new OneKeyInternalError();
+  }
+
+  async _extendTxExpiration({
+    transaction,
+    expiration,
+  }: {
+    transaction: Types.Transaction;
+    expiration: number;
+  }) {
+    try {
+      const [extendedTransaction] =
+        await this.backgroundApi.serviceAccountProfile.sendProxyRequest<Types.Transaction>(
+          {
+            networkId: this.networkId,
+            body: [
+              {
+                route: 'tronweb',
+                params: {
+                  method: 'transactionBuilder.extendExpiration',
+                  params: [transaction, expiration],
+                },
+              },
+            ],
+          },
+        );
+      return extendedTransaction;
+    } catch (e) {
+      console.error('extendTxExpiration ERROR:', e);
+      return transaction;
+    }
+  }
+
+  async _buildEncodedTxFromApprove(params: IBuildEncodedTxParams) {
+    const { approveInfo } = params;
+    const { owner, spender, amount, tokenInfo, isMax } =
+      approveInfo as IApproveInfo;
+
+    if (!tokenInfo) {
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: approveInfo.tokenInfo is missing',
+      );
+    }
+
+    const amountHex = toBigIntHex(
+      isMax
+        ? new BigNumber(2).pow(256).minus(1)
+        : new BigNumber(amount).shiftedBy(tokenInfo.decimals),
+    );
+
+    const [
+      {
+        result: { result },
+        transaction,
+      },
+    ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+      result: { result: boolean };
+      transaction: Types.Transaction;
+    }>({
+      networkId: this.networkId,
+      body: [
+        {
+          route: 'tronweb',
+          params: {
+            method: 'transactionBuilder.triggerSmartContract',
+            params: [
+              tokenInfo.address,
+              'approve(address,uint256)',
+              {},
+              [
+                { type: 'address', value: spender },
+                {
+                  type: 'uint256',
+                  value: amountHex,
+                },
+              ],
+              owner,
+            ],
+          },
+        },
+      ],
+    });
+    if (!result) {
+      throw new OneKeyInternalError(
+        'Unable to build token approve transaction',
+      );
+    }
+    return this._extendTxExpiration({
+      transaction,
+      expiration: TRON_TX_EXPIRATION_TIME,
+    });
   }
 
   async _buildEncodedTxFromTransfer(
@@ -117,11 +272,13 @@ export default class Vault extends VaultBase {
       const { from, to, amount, tokenInfo } = transferInfo;
 
       if (!transferInfo.to) {
-        throw new Error('buildEncodedTx ERROR: transferInfo.to is missing');
+        throw new OneKeyLocalError(
+          'buildEncodedTx ERROR: transferInfo.to is missing',
+        );
       }
 
       if (!tokenInfo) {
-        throw new Error(
+        throw new OneKeyLocalError(
           'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
         );
       }
@@ -134,7 +291,7 @@ export default class Vault extends VaultBase {
           },
         ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
           result: { result: boolean };
-          transaction: IUnsignedTransaction;
+          transaction: Types.Transaction;
         }>({
           networkId: this.networkId,
           body: [
@@ -166,12 +323,15 @@ export default class Vault extends VaultBase {
             'Unable to build token transfer transaction',
           );
         }
-        return transaction;
+        return this._extendTxExpiration({
+          transaction,
+          expiration: TRON_TX_EXPIRATION_TIME,
+        });
       }
 
       try {
         const [transaction] =
-          await this.backgroundApi.serviceAccountProfile.sendProxyRequest<IUnsignedTransaction>(
+          await this.backgroundApi.serviceAccountProfile.sendProxyRequest<Types.Transaction>(
             {
               networkId: this.networkId,
               body: [
@@ -181,12 +341,10 @@ export default class Vault extends VaultBase {
                     method: 'transactionBuilder.sendTrx',
                     params: [
                       to,
-                      parseInt(
-                        new BigNumber(amount)
-                          .shiftedBy(tokenInfo.decimals)
-                          .toFixed(),
-                        10,
-                      ),
+                      chainValueUtils.convertAmountToChainValue({
+                        network: await this.getNetwork(),
+                        value: amount,
+                      }),
                       from,
                     ],
                   },
@@ -194,7 +352,10 @@ export default class Vault extends VaultBase {
               ],
             },
           );
-        return transaction;
+        return await this._extendTxExpiration({
+          transaction,
+          expiration: TRON_TX_EXPIRATION_TIME,
+        });
       } catch (e) {
         if (typeof e === 'string' && e.endsWith('balance is not sufficient.')) {
           throw new InsufficientBalance({
@@ -203,7 +364,7 @@ export default class Vault extends VaultBase {
             },
           });
         } else if (typeof e === 'string') {
-          throw new Error(e);
+          throw new OneKeyLocalError(e);
         } else {
           throw e;
         }
@@ -212,20 +373,348 @@ export default class Vault extends VaultBase {
     return this._buildEncodedTxFromBatchTransfer(transfersInfo);
   }
 
-  async _buildEncodedTxFromBatchTransfer(transfersInfo: ITransferInfo[]) {
-    return {} as IUnsignedTransaction;
+  async _buildEncodedTxFromBatchTransfer(
+    transfersInfo: ITransferInfo[],
+  ): Promise<IEncodedTxTron> {
+    if (transfersInfo.length === 0) {
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transfersInfo is empty',
+      );
+    }
+
+    const bulkSendContractAddresses = getBulkSendContractAddress();
+    const contractAddress = bulkSendContractAddresses[this.networkId];
+
+    if (!contractAddress) {
+      throw new OneKeyLocalError(
+        `BulkSend contract not deployed on network: ${this.networkId}`,
+      );
+    }
+
+    const network = await this.getNetwork();
+    const firstTransfer = transfersInfo[0];
+    const { from, tokenInfo } = firstTransfer;
+
+    if (!tokenInfo) {
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.tokenInfo is missing',
+      );
+    }
+
+    // Check if all amounts are the same
+    const firstAmount = firstTransfer.amount;
+    const isSameAmount = transfersInfo.every((t) => t.amount === firstAmount);
+
+    if (tokenInfo.isNative) {
+      return this._buildNativeBatchTransfer({
+        transfersInfo,
+        from,
+        contractAddress,
+        isSameAmount,
+      });
+    }
+
+    return this._buildTokenBatchTransfer({
+      transfersInfo,
+      from,
+      contractAddress,
+      tokenInfo,
+      isSameAmount,
+    });
+  }
+
+  private async _buildNativeBatchTransfer(params: {
+    transfersInfo: ITransferInfo[];
+    from: string;
+    contractAddress: string;
+    isSameAmount: boolean;
+  }): Promise<IEncodedTxTron> {
+    const { transfersInfo, from, contractAddress, isSameAmount } = params;
+
+    const network = await this.getNetwork();
+
+    const recipients = transfersInfo.map((t) => t.to);
+
+    if (isSameAmount) {
+      // Use sendTRXSameAmount for better energy efficiency
+      const amountOnChain = chainValueUtils.convertAmountToChainValue({
+        network,
+        value: transfersInfo[0].amount,
+      });
+      const totalValue = new BigNumber(amountOnChain)
+        .times(transfersInfo.length)
+        .toFixed();
+
+      const [
+        {
+          result: { result },
+          transaction,
+        },
+      ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+        result: { result: boolean };
+        transaction: Types.Transaction;
+      }>({
+        networkId: this.networkId,
+        body: [
+          {
+            route: 'tronweb',
+            params: {
+              method: 'transactionBuilder.triggerSmartContract',
+              params: [
+                contractAddress,
+                'sendTRXSameAmount(address[],uint256)',
+                { callValue: totalValue },
+                [
+                  { type: 'address[]', value: recipients },
+                  { type: 'uint256', value: amountOnChain },
+                ],
+                from,
+              ],
+            },
+          },
+        ],
+      });
+
+      if (!result) {
+        throw new OneKeyInternalError(
+          'Unable to build native batch transfer transaction',
+        );
+      }
+
+      return this._extendTxExpiration({
+        transaction,
+        expiration: TRON_TX_EXPIRATION_TIME,
+      });
+    }
+
+    // Use sendTRX for different amounts
+    const transfers = transfersInfo.map((t) => ({
+      recipient: t.to,
+      amount: chainValueUtils.convertAmountToChainValue({
+        network,
+        value: t.amount,
+      }),
+    }));
+
+    const totalValue = transfers
+      .reduce((sum, t) => sum.plus(t.amount), new BigNumber(0))
+      .toFixed();
+
+    // Build tuple array for (address recipient, uint256 amount)[]
+    // Addresses inside tuples must be hex (0x-prefixed) because TronWeb
+    // only auto-converts standalone address / address[] params, not nested ones.
+    const transferTuples = transfers.map((t) => [
+      TronWeb.utils.address.toHex(t.recipient).replace(/^41/, '0x'),
+      t.amount,
+    ]);
+
+    const [
+      {
+        result: { result },
+        transaction,
+      },
+    ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+      result: { result: boolean };
+      transaction: Types.Transaction;
+    }>({
+      networkId: this.networkId,
+      body: [
+        {
+          route: 'tronweb',
+          params: {
+            method: 'transactionBuilder.triggerSmartContract',
+            params: [
+              contractAddress,
+              'sendTRX((address,uint256)[])',
+              { callValue: totalValue },
+              [{ type: '(address,uint256)[]', value: transferTuples }],
+              from,
+            ],
+          },
+        },
+      ],
+    });
+
+    if (!result) {
+      throw new OneKeyInternalError(
+        'Unable to build native batch transfer transaction',
+      );
+    }
+
+    return this._extendTxExpiration({
+      transaction,
+      expiration: TRON_TX_EXPIRATION_TIME,
+    });
+  }
+
+  private async _buildTokenBatchTransfer(params: {
+    transfersInfo: ITransferInfo[];
+    from: string;
+    contractAddress: string;
+    tokenInfo: NonNullable<ITransferInfo['tokenInfo']>;
+    isSameAmount: boolean;
+  }): Promise<IEncodedTxTron> {
+    const { transfersInfo, from, contractAddress, tokenInfo, isSameAmount } =
+      params;
+
+    if (!tokenInfo.address) {
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.tokenInfo.address is missing',
+      );
+    }
+
+    if (isNil(tokenInfo.decimals)) {
+      throw new OneKeyLocalError(
+        'buildEncodedTx ERROR: transferInfo.tokenInfo.decimals is missing',
+      );
+    }
+
+    const USDTAddress = (await this.getNetwork()).isTestnet
+      ? tronTokenAddressTestnet.USDT
+      : tronTokenAddressMainnet.USDT;
+
+    const isUSDT = tokenInfo.address === USDTAddress;
+
+    const recipients = transfersInfo.map((t) => t.to);
+
+    // Use ViaContract by default (fewer notifications for sender).
+    // Fall back to direct transferFrom for fee-on-transfer tokens.
+    const isFeeOnTransfer = transfersInfo[0].isFeeOnTransferToken ?? false;
+
+    if (isSameAmount) {
+      const amountOnChain = chainValueUtils.convertTokenAmountToChainValue({
+        token: tokenInfo,
+        value: transfersInfo[0].amount,
+      });
+
+      const methodSignature =
+        isFeeOnTransfer || isUSDT
+          ? 'sendTRC20SameAmount(address,address[],uint256)'
+          : 'sendTRC20SameAmountViaContract(address,address[],uint256)';
+
+      const [
+        {
+          result: { result },
+          transaction,
+        },
+      ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+        result: { result: boolean };
+        transaction: Types.Transaction;
+      }>({
+        networkId: this.networkId,
+        body: [
+          {
+            route: 'tronweb',
+            params: {
+              method: 'transactionBuilder.triggerSmartContract',
+              params: [
+                contractAddress,
+                methodSignature,
+                {},
+                [
+                  { type: 'address', value: tokenInfo.address },
+                  { type: 'address[]', value: recipients },
+                  { type: 'uint256', value: amountOnChain },
+                ],
+                from,
+              ],
+            },
+          },
+        ],
+      });
+
+      if (!result) {
+        throw new OneKeyInternalError(
+          'Unable to build token batch transfer transaction',
+        );
+      }
+
+      return this._extendTxExpiration({
+        transaction,
+        expiration: TRON_TX_EXPIRATION_TIME,
+      });
+    }
+
+    const transfers = transfersInfo.map((t) => ({
+      recipient: t.to,
+      amount: chainValueUtils.convertTokenAmountToChainValue({
+        token: tokenInfo,
+        value: t.amount,
+      }),
+    }));
+
+    // Build tuple array for (address recipient, uint256 amount)[]
+    // Addresses inside tuples must be hex (0x-prefixed) because TronWeb
+    // only auto-converts standalone address / address[] params, not nested ones.
+    const transferTuples = transfers.map((t) => [
+      TronWeb.utils.address.toHex(t.recipient).replace(/^41/, '0x'),
+      t.amount,
+    ]);
+
+    const methodSignature =
+      isFeeOnTransfer || isUSDT
+        ? 'sendTRC20(address,(address,uint256)[])'
+        : 'sendTRC20ViaContract(address,(address,uint256)[])';
+
+    const [
+      {
+        result: { result },
+        transaction,
+      },
+    ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+      result: { result: boolean };
+      transaction: Types.Transaction;
+    }>({
+      networkId: this.networkId,
+      body: [
+        {
+          route: 'tronweb',
+          params: {
+            method: 'transactionBuilder.triggerSmartContract',
+            params: [
+              contractAddress,
+              methodSignature,
+              {},
+              [
+                { type: 'address', value: tokenInfo.address },
+                { type: '(address,uint256)[]', value: transferTuples },
+              ],
+              from,
+            ],
+          },
+        },
+      ],
+    });
+
+    if (!result) {
+      throw new OneKeyInternalError(
+        'Unable to build token batch transfer transaction',
+      );
+    }
+
+    return this._extendTxExpiration({
+      transaction,
+      expiration: TRON_TX_EXPIRATION_TIME,
+    });
   }
 
   override async buildDecodedTx(
     params: IBuildDecodedTxParams,
   ): Promise<IDecodedTx> {
     const { unsignedTx } = params;
+    const accountAddress = await this.getAccountAddress();
 
     const encodedTx = unsignedTx.encodedTx as IEncodedTxTron;
 
     const { swapInfo } = unsignedTx;
 
-    let action: IDecodedTxAction = { type: EDecodedTxActionType.UNKNOWN };
+    let action: IDecodedTxAction = {
+      type: EDecodedTxActionType.UNKNOWN,
+      unknownAction: {
+        from: accountAddress,
+        to: '',
+      },
+    };
     let toAddress = '';
 
     if (encodedTx.raw_data.contract[0].type === 'TransferContract') {
@@ -280,7 +769,8 @@ export default class Vault extends VaultBase {
       amount,
       owner_address: fromAddressHex,
       to_address: toAddressHex,
-    } = (encodedTx.raw_data.contract[0] as ISendTrxCall).parameter.value;
+    } = encodedTx.raw_data.contract[0].parameter
+      .value as Types.TransferContract;
 
     const accountAddress = await this.getAccountAddress();
     const nativeToken = await this.backgroundApi.serviceToken.getToken({
@@ -291,8 +781,9 @@ export default class Vault extends VaultBase {
 
     if (!nativeToken) return;
 
-    const from = TronWeb.address.fromHex(fromAddressHex) ?? accountAddress;
-    const to = TronWeb.address.fromHex(toAddressHex);
+    const from =
+      TronWeb.utils.address.fromHex(fromAddressHex) ?? accountAddress;
+    const to = TronWeb.utils.address.fromHex(toAddressHex);
     const transfer: IDecodedTxTransferInfo = {
       from,
       to,
@@ -324,16 +815,16 @@ export default class Vault extends VaultBase {
   }) {
     const {
       contract_address: contractAddressHex,
-      data,
+      data = '',
       owner_address: fromAddressHex,
-    } = (encodedTx.raw_data.contract[0] as ITriggerSmartContractCall).parameter
-      .value;
+    } = encodedTx.raw_data.contract[0].parameter
+      .value as Types.TriggerSmartContract;
 
     let action;
 
     try {
-      const fromAddress = TronWeb.address.fromHex(fromAddressHex);
-      const tokenAddress = TronWeb.address.fromHex(contractAddressHex);
+      const fromAddress = TronWeb.utils.address.fromHex(fromAddressHex);
+      const tokenAddress = TronWeb.utils.address.fromHex(contractAddressHex);
 
       const token = await this.backgroundApi.serviceToken.getToken({
         accountId: this.accountId,
@@ -357,7 +848,7 @@ export default class Vault extends VaultBase {
 
         const transfer: IDecodedTxTransferInfo = {
           from: fromAddress,
-          to: TronWeb.address.fromHex(toAddressHex),
+          to: TronWeb.utils.address.fromHex(toAddressHex),
           tokenIdOnNetwork: token.address,
           icon: token.logoURI ?? '',
           name: token.name,
@@ -368,7 +859,7 @@ export default class Vault extends VaultBase {
 
         action = await this.buildTxTransferAssetAction({
           from: fromAddress,
-          to: TronWeb.address.fromHex(toAddressHex),
+          to: TronWeb.utils.address.fromHex(toAddressHex),
           transfers: [transfer],
         });
       }
@@ -385,7 +876,7 @@ export default class Vault extends VaultBase {
           tokenApprove: {
             from: fromAddress,
             to: tokenAddress,
-            spender: TronWeb.address.fromHex(spenderAddressHex),
+            spender: TronWeb.utils.address.fromHex(spenderAddressHex),
             amount: amountBN.shiftedBy(-token.decimals).toFixed(),
             icon: token.logoURI ?? '',
             name: token.name,
@@ -412,26 +903,41 @@ export default class Vault extends VaultBase {
   ): Promise<IUnsignedTxPro> {
     const encodedTx = params.encodedTx ?? (await this.buildEncodedTx(params));
     if (encodedTx) {
-      return this._buildUnsignedTxFromEncodedTx(encodedTx as IEncodedTxTron);
+      return this._buildUnsignedTxFromEncodedTx({
+        encodedTx: encodedTx as IEncodedTxTron,
+        transfersInfo: params.transfersInfo ?? [],
+      });
     }
     throw new OneKeyInternalError();
   }
 
-  async _buildUnsignedTxFromEncodedTx(encodedTx: IEncodedTxTron) {
-    return Promise.resolve({ encodedTx });
+  async _buildUnsignedTxFromEncodedTx({
+    encodedTx,
+    transfersInfo,
+  }: {
+    encodedTx: IEncodedTxTron;
+    transfersInfo: ITransferInfo[];
+  }) {
+    return Promise.resolve({ encodedTx, transfersInfo });
   }
 
   override async updateUnsignedTx(
     params: IUpdateUnsignedTxParams,
   ): Promise<IUnsignedTxPro> {
-    const { unsignedTx, nativeAmountInfo, tokenApproveInfo } = params;
+    const {
+      unsignedTx,
+      nativeAmountInfo,
+      tokenApproveInfo,
+      tronResourceRentalInfo,
+    } = params;
     let encodedTxNew = unsignedTx.encodedTx as IEncodedTxTron;
-
+    let updated = false;
     if (tokenApproveInfo) {
       encodedTxNew = await this._updateTokenApproveInfo({
         encodedTx: encodedTxNew,
         tokenApproveInfo,
       });
+      updated = true;
     }
 
     if (nativeAmountInfo) {
@@ -439,8 +945,22 @@ export default class Vault extends VaultBase {
         encodedTx: encodedTxNew,
         nativeAmountInfo,
       });
+      updated = true;
     }
 
+    if (
+      unsignedTx.transfersInfo &&
+      unsignedTx.transfersInfo.length > 0 &&
+      tronResourceRentalInfo &&
+      !updated
+    ) {
+      encodedTxNew = await this._updateTxAfterResourceRental({
+        encodedTx: encodedTxNew,
+        tronResourceRentalInfo,
+        transfersInfo: unsignedTx.transfersInfo,
+      });
+      updated = true;
+    }
     unsignedTx.encodedTx = encodedTxNew;
     return unsignedTx;
   }
@@ -478,7 +998,7 @@ export default class Vault extends VaultBase {
           },
         ] = await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
           result: { result: boolean };
-          transaction: IUnsignedTransaction;
+          transaction: Types.Transaction;
         }>({
           networkId: this.networkId,
           body: [
@@ -508,7 +1028,10 @@ export default class Vault extends VaultBase {
             'Unable to build token approve transaction',
           );
         }
-        return transaction;
+        return await this._extendTxExpiration({
+          transaction,
+          expiration: TRON_TX_EXPIRATION_TIME,
+        });
       } catch (e) {
         console.error('updateTokenApproveInfo ERROR:', e);
         return encodedTx;
@@ -529,10 +1052,11 @@ export default class Vault extends VaultBase {
       !isNil(nativeAmountInfo.maxSendAmount)
     ) {
       const { owner_address: fromAddressHex, to_address: toAddressHex } =
-        encodedTx.raw_data.contract[0].parameter.value;
+        encodedTx.raw_data.contract[0].parameter
+          .value as Types.TransferContract;
 
       const [transaction] =
-        await this.backgroundApi.serviceAccountProfile.sendProxyRequest<IUnsignedTransaction>(
+        await this.backgroundApi.serviceAccountProfile.sendProxyRequest<Types.Transaction>(
           {
             networkId: this.networkId,
             body: [
@@ -541,26 +1065,49 @@ export default class Vault extends VaultBase {
                 params: {
                   method: 'transactionBuilder.sendTrx',
                   params: [
-                    TronWeb.address.fromHex(toAddressHex),
-                    new BigNumber(nativeAmountInfo.maxSendAmount)
-                      .shiftedBy(network.decimals)
-                      .toNumber(),
-                    TronWeb.address.fromHex(fromAddressHex),
+                    TronWeb.utils.address.fromHex(toAddressHex),
+                    chainValueUtils.convertAmountToChainValue({
+                      network,
+                      value: nativeAmountInfo.maxSendAmount,
+                    }),
+                    TronWeb.utils.address.fromHex(fromAddressHex),
                   ],
                 },
               },
             ],
           },
         );
-      return transaction;
+      return this._extendTxExpiration({
+        transaction,
+        expiration: TRON_TX_EXPIRATION_TIME,
+      });
     }
 
     return Promise.resolve(encodedTx);
   }
 
+  async _updateTxAfterResourceRental(params: {
+    encodedTx: IEncodedTxTron;
+    tronResourceRentalInfo: ITronResourceRentalInfo;
+    transfersInfo: ITransferInfo[];
+  }) {
+    const { encodedTx, tronResourceRentalInfo, transfersInfo } = params;
+
+    if (
+      !tronResourceRentalInfo.isResourceRentalEnabled ||
+      !tronResourceRentalInfo.isResourceRentalNeeded
+    ) {
+      return encodedTx;
+    }
+
+    return this._buildEncodedTxFromTransfer({
+      transfersInfo,
+    });
+  }
+
   override validateAddress(address: string): Promise<IAddressValidation> {
-    if (TronWeb.isAddress(address)) {
-      const resolvedAddress = TronWeb.address.fromHex(address);
+    if (TronWeb.utils.address.isAddress(address)) {
+      const resolvedAddress = TronWeb.utils.address.fromHex(address);
       return Promise.resolve({
         isValid: true,
         normalizedAddress: resolvedAddress,
@@ -618,5 +1165,625 @@ export default class Vault extends VaultBase {
       energyUsageTotal: receipt?.energyUsageTotal,
       netUsage: receipt?.netUsage,
     });
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const tronWeb = new TronWeb.TronWeb({ fullHost: params.rpcUrl });
+    const start = performance.now();
+    const {
+      result: { number: blockNumber },
+    } = await tronWeb.fullNode.request<{
+      result: { number: string };
+    }>(
+      'jsonrpc',
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'eth_getBlockByNumber',
+        params: ['latest', false],
+      },
+      'post',
+    );
+    const bestBlockNumber = parseInt(blockNumber, 10);
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber,
+    };
+  }
+
+  // A TRON tx has no nonce and spends no inputs: the chain refuses a second
+  // tx only when it is the same one, i.e. has the same txID. A tx built
+  // again for the retry (energy rental and a max TRX send both build a new
+  // one, on a later ref block and expiration) would execute next to the
+  // first, so it is not signed: the stored payload is sent again instead,
+  // and the chain takes that one at most once (OK-67168).
+  // That stands only while the stored payload still does what the page
+  // shows. A tx edited since (an approve with another allowance) can be
+  // neither: signing it lets the earlier payload land next to it, and the
+  // stored payload would carry out what the user changed away from. The
+  // retry stops, and the record stays until the earlier attempt is settled.
+  override async isUnsignedTxConflictingWithSignedTx({
+    unsignedTx,
+    signedTx,
+  }: {
+    unsignedTx: IUnsignedTxPro;
+    signedTx: ISignedTxPro;
+  }): Promise<boolean> {
+    const encodedTx = unsignedTx.encodedTx as IEncodedTxTron | null;
+    const txid = encodedTx?.txID;
+    if (Boolean(txid) && txid?.toLowerCase() === signedTx.txid?.toLowerCase()) {
+      return true;
+    }
+    const contract = getTronTxContract(encodedTx);
+    if (!contract || contract !== getSignedTronTxContract(signedTx)) {
+      throw new OneKeyLocalError(
+        'An earlier attempt of this transaction may still go through, and it differs from what is shown now. Check your transaction history before sending again.',
+      );
+    }
+    return false;
+  }
+
+  // Only the positive verdict is taken here. A lookup that cannot find the
+  // tx answers with a pending placeholder, so nothing tells a payload that
+  // never arrived from one still in flight; it stays on record and is the
+  // one a retry sends again (`isUnsignedTxConflictingWithSignedTx`). Once
+  // it is past its expiration (TRON_TX_EXPIRATION_TIME) the node refuses it
+  // and the send has to be started over.
+  override async checkSignedTxBroadcastStatus({
+    signedTx,
+    isAcceptedByNode,
+  }: {
+    signedTx: ISignedTxPro;
+    attemptedAt: number;
+    isAcceptedByNode?: boolean;
+  }): Promise<ESignedTxBroadcastStatus> {
+    return this.checkSignedTxBroadcastStatusByTxDetails({
+      signedTx,
+      isAcceptedByNode,
+    });
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const tronWeb = new TronWeb.TronWeb({ fullHost: rpcUrl });
+    const ret = await tronWeb.trx.sendRawTransaction(
+      JSON.parse(signedTx.rawTx),
+    );
+
+    if (typeof ret.code !== 'undefined') {
+      throw new OneKeyInternalError(
+        `${ret.code} ${Buffer.from(ret.message || '', 'hex').toString()}`,
+      );
+    }
+    console.log('broadcastTransaction END:', {
+      txid: signedTx.txid,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: signedTx.txid,
+    };
+  }
+
+  override async buildOkxSwapEncodedTx(
+    params: IBuildOkxSwapEncodedTxParams,
+  ): Promise<IEncodedTxTron> {
+    const { okxTx, fromTokenInfo, type } = params;
+    const { from, to, value, data, signatureData: _signatureData } = okxTx;
+    const signatureData: { functionSelector: string } = JSON.parse(
+      (_signatureData as string[])[0] ?? '{}',
+    );
+
+    const isSwapBridge = type === ESwapTabSwitchType.BRIDGE;
+
+    let signatureDataHex = '';
+
+    if (signatureData) {
+      signatureDataHex = signatureData.functionSelector ?? '';
+    }
+
+    let buildTxParams = [];
+    const functionParams =
+      contractUtils.parseSignatureParameters(signatureDataHex);
+    const functionParamValues = contractUtils.flattenBigNumbers(
+      defaultAbiCoder.decode(functionParams, `0x${data.slice(10)}`),
+    ) as unknown[];
+    buildTxParams = functionParams.map((param, index) => ({
+      type: param,
+      value: functionParamValues[index],
+    }));
+
+    const [{ result, transaction }] =
+      await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+        result: { result: boolean };
+        transaction: Types.Transaction;
+      }>({
+        networkId: this.networkId,
+        body: [
+          {
+            route: 'tronweb',
+            params: {
+              method: 'transactionBuilder.triggerSmartContract',
+              params: [
+                to,
+                signatureDataHex,
+                {
+                  feeLimit: 300_000_000,
+                  callValue: new BigNumber(value).toFixed(),
+                },
+                buildTxParams,
+                from,
+              ],
+            },
+          },
+        ],
+      });
+
+    if (!result) {
+      throw new OneKeyInternalError(
+        'Unable to build token transfer transaction',
+      );
+    }
+
+    if (!isSwapBridge) {
+      (
+        transaction.raw_data.contract[0].parameter
+          .value as Types.TriggerSmartContract
+      ).data = data.slice(2);
+
+      const txPb = TronWeb.utils.transaction.txJsonToPb(transaction);
+
+      const txRawDataHex = TronWeb.utils.transaction.txPbToRawDataHex(txPb);
+      const txID = TronWeb.utils.transaction.txPbToTxID(txPb);
+
+      transaction.raw_data_hex = txRawDataHex;
+      transaction.txID = txID.slice(2);
+    }
+
+    return this._extendTxExpiration({
+      transaction,
+      expiration: TRON_TX_EXPIRATION_TIME,
+    });
+  }
+
+  override async buildLiquidMeshSwapEncodedTx(
+    params: IBuildLMSwapEncodedTxParams,
+  ): Promise<IEncodedTxTron> {
+    const { lmTx } = params;
+    const { from, to, value, data } = lmTx;
+
+    const convertEvmToTronAddress = (address: string): string => {
+      if (address.toLowerCase().startsWith('0x')) {
+        return TronWeb.utils.address.fromHex(`41${address.slice(2)}`);
+      }
+      return address;
+    };
+
+    const ownerAddress = convertEvmToTronAddress(from);
+    const contractAddress = convertEvmToTronAddress(to);
+
+    // value is hex string from LiquidMesh API, ensure proper hex parsing
+    const callValue = new BigNumber(
+      value.startsWith('0x') ? value : `0x${value}`,
+    ).toFixed();
+
+    const functionSelector = data.slice(2, 10);
+
+    const signatureDataHex = functionSelector;
+
+    const [{ result, transaction }] =
+      await this.backgroundApi.serviceAccountProfile.sendProxyRequest<{
+        result: { result: boolean };
+        transaction: Types.Transaction;
+      }>({
+        networkId: this.networkId,
+        body: [
+          {
+            route: 'tronweb',
+            params: {
+              method: 'transactionBuilder.triggerSmartContract',
+              params: [
+                contractAddress,
+                signatureDataHex,
+                {
+                  feeLimit: 300_000_000,
+                  callValue,
+                },
+                [],
+                ownerAddress,
+              ],
+            },
+          },
+        ],
+      });
+
+    if (!result) {
+      throw new OneKeyInternalError(
+        'Unable to build LiquidMesh swap transaction',
+      );
+    }
+
+    (
+      transaction.raw_data.contract[0].parameter
+        .value as Types.TriggerSmartContract
+    ).data = data.slice(2);
+
+    const txPb = TronWeb.utils.transaction.txJsonToPb(transaction);
+    const txRawDataHex = TronWeb.utils.transaction.txPbToRawDataHex(txPb);
+    const txID = TronWeb.utils.transaction.txPbToTxID(txPb);
+
+    transaction.raw_data_hex = txRawDataHex;
+    transaction.txID = txID.slice(2);
+
+    return this._extendTxExpiration({
+      transaction,
+      expiration: TRON_TX_EXPIRATION_TIME,
+    });
+  }
+
+  async _createResourceRentalOrder(params: {
+    tronResourceRentalInfo: ITronResourceRentalInfo;
+  }) {
+    const { tronResourceRentalInfo } = params;
+
+    const createOrderParams = tronResourceRentalInfo.createOrderParams;
+
+    if (
+      createOrderParams &&
+      tronResourceRentalInfo.payType === ETronResourceRentalPayType.Token &&
+      !tronResourceRentalInfo.isSwapTrxEnabled
+    ) {
+      createOrderParams.extraTrxNum = 0;
+    }
+
+    const resp =
+      await this.backgroundApi.serviceAccountProfile.sendProxyRequestWithTrxRes<{
+        transaction: Types.Transaction;
+        orderId: string;
+        success: boolean;
+        error?: string;
+      }>({
+        networkId: this.networkId,
+        body: {
+          method: 'post',
+          url: '/api/v1/order/create',
+          data: {
+            ...createOrderParams,
+            sourceFlag: (await this.getNetwork()).isTestnet
+              ? TRON_SOURCE_FLAG_TESTNET
+              : TRON_SOURCE_FLAG_MAINNET,
+          },
+          params: {},
+        },
+      });
+    return resp;
+  }
+
+  async _uploadResourceRentalOrder(params: {
+    orderId: string;
+    signedTx: ISignedTxPro;
+  }) {
+    const { orderId, signedTx } = params;
+    const resp =
+      await this.backgroundApi.serviceAccountProfile.sendProxyRequestWithTrxRes<{
+        tx_ids: string[];
+        success: boolean;
+        error?: string;
+      }>({
+        networkId: this.networkId,
+        body: {
+          method: 'post',
+          url: '/api/tronRent/uploadHash',
+          data: {
+            orderId,
+            fromHash: signedTx.txid,
+            signedData: JSON.parse(signedTx.rawTx),
+            sourceFlag: (await this.getNetwork()).isTestnet
+              ? TRON_SOURCE_FLAG_TESTNET
+              : TRON_SOURCE_FLAG_MAINNET,
+          },
+          params: {},
+        },
+      });
+    return resp;
+  }
+
+  async _signRentalTx(params: {
+    unsignedTx: IUnsignedTxPro;
+    reviewQuoteValidUntil?: number;
+  }) {
+    const { unsignedTx, reviewQuoteValidUntil } = params;
+    const { password, deviceParams } =
+      await this.backgroundApi.servicePassword.promptPasswordVerifyByAccount({
+        accountId: this.accountId,
+        reason: EReasonForNeedPassword.CreateTransaction,
+      });
+    if (
+      reviewQuoteValidUntil !== undefined &&
+      (!Number.isFinite(reviewQuoteValidUntil) ||
+        Date.now() >= reviewQuoteValidUntil)
+    ) {
+      return undefined;
+    }
+    const tx =
+      await this.backgroundApi.serviceHardwareUI.withHardwareProcessing(
+        async () => {
+          if (
+            reviewQuoteValidUntil !== undefined &&
+            (!Number.isFinite(reviewQuoteValidUntil) ||
+              Date.now() >= reviewQuoteValidUntil)
+          ) {
+            return undefined;
+          }
+          const signedTx = await this.signTransaction({
+            unsignedTx,
+            password,
+            deviceParams,
+            signOnly: true,
+          });
+          if (process.env.NODE_ENV !== 'production') {
+            console.log('signTx@vault.signTransaction', signedTx);
+          }
+          return signedTx;
+        },
+        { deviceParams, debugMethodName: 'tron.signRentalTx' },
+      );
+    return tx;
+  }
+
+  // Whether no tx of the send that follows waits for energy from a new
+  // order (OK-67168). A tx signed as new does. One a node already took is
+  // only replayed, so a rental ordered now would pay for a tx that is never
+  // sent. One that left the device with no verdict is sent again as it was
+  // signed (`isUnsignedTxConflictingWithSignedTx`) and still needs energy:
+  // an earlier attempt's order covers it, and without one (the rental was
+  // switched on since) it is ordered now.
+  async _isRentalSettledByEarlierAttempts({
+    unsignedTxs,
+    signOnly,
+    beforeBroadcastAction,
+    wcPayPreBroadcastRecord,
+  }: IPreActionsBeforeSendingParams): Promise<boolean> {
+    if (!unsignedTxs.length) {
+      return false;
+    }
+    const { serviceSend, simpleDb } = this.backgroundApi;
+    for (const unsignedTx of unsignedTxs) {
+      const hasRentalOrder = unsignedTx.uuid
+        ? await simpleDb.chainResource.hasTronRentalOrder({
+            uuid: unsignedTx.uuid,
+          })
+        : false;
+      const attempt = await serviceSend.getEarlierBroadcastAttempt({
+        accountId: this.accountId,
+        networkId: this.networkId,
+        unsignedTx,
+        signOnly,
+        beforeBroadcastAction,
+        wcPayPreBroadcastRecord,
+        // With an order on record the answer is the same whether or not the
+        // payload landed, and a TRON lookup never rules a payload out
+        // (`checkSignedTxBroadcastStatus`), so the record on the device is
+        // enough and the send's own lookup stays the only request. Without
+        // one the chain decides whether an order is still worth paying for.
+        askChain: !hasRentalOrder,
+      });
+      const isSettled =
+        attempt === EEarlierBroadcastAttempt.OnNetwork ||
+        (attempt === EEarlierBroadcastAttempt.NoVerdict && hasRentalOrder);
+      if (!isSettled) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  override async preActionsBeforeSending(
+    params: IPreActionsBeforeSendingParams & { feeInfo?: IFeeInfoUnit },
+  ) {
+    const { unsignedTxs, tronResourceRentalInfo, reviewQuoteValidUntil } =
+      params;
+
+    const isReviewQuoteExpired = () =>
+      reviewQuoteValidUntil !== undefined &&
+      (!Number.isFinite(reviewQuoteValidUntil) ||
+        Date.now() >= reviewQuoteValidUntil);
+
+    if (!tronResourceRentalInfo) {
+      return;
+    }
+
+    const { isResourceRentalNeeded, isResourceRentalEnabled } =
+      tronResourceRentalInfo;
+
+    if (!isResourceRentalNeeded || !isResourceRentalEnabled) {
+      return;
+    }
+
+    if (await this._isRentalSettledByEarlierAttempts(params)) {
+      return;
+    }
+
+    if (isReviewQuoteExpired()) {
+      return { reviewQuoteExpiredBeforeSubmit: true };
+    }
+
+    const rentalOrder = await this._createResourceRentalOrder({
+      tronResourceRentalInfo,
+    });
+
+    if (isReviewQuoteExpired()) {
+      return { reviewQuoteExpiredBeforeSubmit: true };
+    }
+
+    const signedRentalTx = await this._signRentalTx({
+      unsignedTx: {
+        encodedTx: rentalOrder.transaction,
+      },
+      reviewQuoteValidUntil,
+    });
+
+    if (!signedRentalTx || isReviewQuoteExpired()) {
+      return { reviewQuoteExpiredBeforeSubmit: true };
+    }
+
+    const uploadResult = await this._uploadResourceRentalOrder({
+      orderId: rentalOrder.orderId,
+      signedTx: signedRentalTx,
+    });
+
+    // The order is paid for from here on. A failure to note it must not
+    // stop the send it was paid for; a retry would then order once more.
+    try {
+      await this.backgroundApi.simpleDb.chainResource.addTronRentalOrders({
+        uuids: unsignedTxs.flatMap(({ uuid }) => (uuid ? [uuid] : [])),
+      });
+    } catch (error) {
+      console.error('addTronRentalOrders ERROR:', error);
+    }
+
+    return {
+      preSendTx: {
+        txid: uploadResult?.tx_ids?.[0] || signedRentalTx.txid,
+        orderId: rentalOrder.orderId,
+      },
+    };
+  }
+
+  override async preActionsBeforeConfirm({
+    unsignedTxs,
+  }: {
+    unsignedTxs: IUnsignedTxPro[];
+  }) {
+    // disable auto claim energy for watching account
+    if (accountUtils.isWatchingAccount({ accountId: this.accountId })) {
+      return;
+    }
+
+    const unsignedTx = unsignedTxs[0];
+    const encodedTx = unsignedTx.encodedTx as IEncodedTxTron;
+
+    const accountAddress = await this.getAccountAddress();
+
+    // 1. Check if the transaction requires consuming additional energy
+    if (encodedTx.raw_data.contract[0].type === 'TransferContract') {
+      return;
+    }
+
+    const feeResp = await this.backgroundApi.serviceGas.estimateFee({
+      networkId: this.networkId,
+      accountId: this.accountId,
+      accountAddress,
+      encodedTx,
+    });
+
+    const feeInfo: IFeeInfoUnit = {
+      common: feeResp.common,
+      feeTron: feeResp.feeTron?.[1] ?? feeResp.feeTron?.[0],
+    };
+
+    if (!feeInfo.feeTron) {
+      return;
+    }
+
+    const availableEnergy = new BigNumber(
+      feeInfo.feeTron.accountInfo?.energyTotal ?? 0,
+    ).minus(feeInfo.feeTron.accountInfo?.energyUsed ?? 0);
+
+    if (availableEnergy.gt(feeInfo.feeTron.requiredEnergy)) {
+      return;
+    }
+
+    const feeResult = calculateFeeForSend({
+      feeInfo,
+      nativeTokenPrice: feeResp.common.nativeTokenPrice ?? 0,
+    });
+
+    // 2. Check if the address has attempted to claim the subsidy within the last 24 hours
+    const tronClaimResourceInfo =
+      await this.backgroundApi.simpleDb.chainResource.getTronClaimResourceInfo({
+        accountAddress,
+      });
+
+    if (
+      tronClaimResourceInfo &&
+      tronClaimResourceInfo.lastClaimTime &&
+      Date.now() - tronClaimResourceInfo.lastClaimTime <
+        timerUtils.getTimeDurationMs({ hour: 24 })
+    ) {
+      return;
+    }
+
+    // 3. If more than 24 hours have passed since the last attempt, try to claim the subsidy again
+    const { timestamp, signed, claimSource } =
+      chainResourceUtils.buildTronClaimResourceParams({
+        accountAddress,
+        isTestnet: (await this.getNetwork()).isTestnet,
+      });
+
+    try {
+      const resp =
+        await this.backgroundApi.serviceAccountProfile.sendProxyRequestWithTrxRes<{
+          code: number;
+          message: string;
+          success: boolean;
+          error?: string;
+        }>({
+          networkId: this.networkId,
+          body: {
+            method: 'post',
+            url: '/api/tronRent/addFreeTronRentRecord',
+            data: {
+              fromAddress: accountAddress,
+              sourceFlag: claimSource,
+              timestamp,
+              signed,
+            },
+            params: {},
+          },
+          returnRawData: true,
+        });
+
+      // 4. Update the local tron claim resource state
+      await this.backgroundApi.simpleDb.chainResource.updateTronClaimResourceInfo(
+        {
+          accountAddress,
+          lastClaimTime: timestamp,
+        },
+      );
+
+      defaultLogger.reward.tronReward.claimResource({
+        networkId: this.networkId,
+        address: accountAddress,
+        sourceFlag: claimSource ?? '',
+        isSuccess: true,
+        resourceType: 'energy',
+        isAutoClaimed: true,
+      });
+
+      if (resp.code === 0) {
+        await timerUtils.wait(1000);
+      }
+
+      // 5. Return the claim flag, which will be used for special status display at the transaction confirm page
+      return {
+        isTronResourceAutoClaimed: resp.code === 0,
+        txOriginalFee: {
+          totalNative: feeResult.totalNative,
+          totalFiat: feeResult.totalFiat,
+        },
+      };
+    } catch (error) {
+      console.log(JSON.stringify(error));
+      noop();
+    }
   }
 }

@@ -1,11 +1,29 @@
 const path = require('path');
+
 const babelTools = require('../../development/babelTools');
+
+const { isMobileLockdownEnabled } = require('./plugins/mobileLockdown');
+
+console.log('process.env.TAMAGUI_TARGET: ', process.env.TAMAGUI_TARGET);
+if (process.env.TAMAGUI_TARGET !== 'native') {
+  process.env.TAMAGUI_TARGET = 'native';
+  console.log(
+    'fixed: process.env.TAMAGUI_TARGET: ',
+    process.env.TAMAGUI_TARGET,
+  );
+}
 
 module.exports = function (api) {
   api.cache(true);
   return babelTools.normalizeConfig({
     platform: babelTools.developmentConsts.platforms.app,
     config: {
+      // Security preludes execute before Metro require and must not gain Babel helpers.
+      ignore: [
+        /[\\/]ses[\\/]dist[\\/]ses(?:-hermes)?\.cjs$/,
+        /[\\/]react-native-lockdown[\\/]src[\\/]repair\.js$/,
+        path.resolve(__dirname, 'src/security/repair.js'),
+      ],
       presets: [
         [
           'babel-preset-expo',
@@ -13,16 +31,34 @@ module.exports = function (api) {
             native: {
               unstable_transformProfile: 'hermes-stable',
             },
+            unstable_transformImportMeta: true,
           },
         ],
       ],
+      overrides: [
+        {
+          test: /@ledgerhq[\\/]device-signer-kit-ethereum[\\/]lib[\\/]cjs[\\/]internal[\\/]app-binder[\\/]task[\\/]ProvideEIP712ContextTask\.js$/,
+          plugins: ['@babel/plugin-transform-classes'],
+        },
+      ],
       plugins: [
-        // eslint-disable-next-line spellcheck/spell-checker
+        [
+          'transform-define',
+          {
+            'process.env.ONEKEY_MOBILE_LOCKDOWN': String(
+              isMobileLockdownEnabled(),
+            ),
+          },
+          'mobile-lockdown-mode',
+        ],
+        // Strip jest.mock() calls when bundling for react-native-harness
+        process.env.RN_HARNESS === 'true' &&
+          require.resolve('./babel-plugin-jest-compat.js'),
         // fix Reanimated error: [Reanimated] Tried to synchronously call a non-worklet function on the UI thread.
         //  in react-native-gesture-handler
         require('@babel/plugin-transform-shorthand-properties'),
         [
-          require('@tamagui/babel-plugin/dist/cjs/index.native'),
+          require('@tamagui/babel-plugin').default,
           {
             components: ['tamagui'],
             config: path.join(
@@ -36,7 +72,7 @@ module.exports = function (api) {
           },
         ],
         [
-          'react-native-reanimated/plugin',
+          'react-native-worklets/plugin',
           {
             globals: ['__scanCodes'],
           },

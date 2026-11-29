@@ -1,7 +1,7 @@
 import { useOnRouterChange } from '@onekeyhq/components';
-import { analytics } from '@onekeyhq/shared/src/analytics';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import { ETabHomeRoutes } from '@onekeyhq/shared/src/routes';
+import { ETabRoutes } from '@onekeyhq/shared/src/routes/tab';
 
 import type { NavigationState, PartialState } from '@react-navigation/routers';
 
@@ -28,7 +28,8 @@ export default function PageTrackerContainer() {
         defaultLogger.app.page.pageView(ETabHomeRoutes.TabHome);
       } else {
         const page = getActiveRoute(state as IState);
-        if (page) {
+        // Perp has its own page view event with source tracking.
+        if (page && page.name !== ETabRoutes.Perp) {
           defaultLogger.app.page.pageView(page.name);
         }
       }

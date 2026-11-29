@@ -1,4 +1,6 @@
+/* cspell:ignore Infini */
 import type { IAdaAmount } from '@onekeyhq/core/src/chains/ada/types';
+import type { IXrpMemoField } from '@onekeyhq/core/src/chains/xrp/types';
 import type {
   EAddressEncodings,
   ECoreApiExportedSecretKeyType,
@@ -14,17 +16,26 @@ import type {
 } from '@onekeyhq/core/src/types';
 import type { ICoinSelectAlgorithm } from '@onekeyhq/core/src/utils/coinSelectUtils';
 import type { IAirGapAccount } from '@onekeyhq/qr-wallet-sdk';
+import type { IPbkdf2KdfParams } from '@onekeyhq/shared/src/appCrypto/modules/pbkdf2';
+import type { IOneKeyHardwareErrorPayload } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import type {
   ETranslations,
   ETranslationsMock,
 } from '@onekeyhq/shared/src/locale';
+import type { IPrivacyChainBlockTime } from '@onekeyhq/shared/src/utils/privacyChainSyncPolicy';
+import type { IWcPayPreBroadcastRecord } from '@onekeyhq/shared/src/walletConnect/payTypes';
 import type { IDappSourceInfo } from '@onekeyhq/shared/types';
 import type { IDBCustomRpc } from '@onekeyhq/shared/types/customRpc';
-import type { IDeviceSharedCallParams } from '@onekeyhq/shared/types/device';
+import type {
+  EHardwareVendor,
+  IDeviceSharedCallParams,
+} from '@onekeyhq/shared/types/device';
 import type { IStakingConfig } from '@onekeyhq/shared/types/earn';
 import type {
   IFeeInfoUnit,
+  IGasAccountUiState,
   ISendSelectedFeeInfo,
+  ITronResourceRentalInfo,
 } from '@onekeyhq/shared/types/fee';
 import type {
   IAccountHistoryTx,
@@ -35,10 +46,22 @@ import type {
 } from '@onekeyhq/shared/types/history';
 import type { ILNURLPaymentInfo } from '@onekeyhq/shared/types/lightning';
 import type { ENFTType } from '@onekeyhq/shared/types/nft';
+import type { IPrimeFreeTrialBroadcastUsage } from '@onekeyhq/shared/types/prime/primeFreeTrialTypes';
+import type { IPrimeInfiniBeforeBroadcastAction } from '@onekeyhq/shared/types/prime/primeTypes';
+import type { EUtxoSelectionStrategy } from '@onekeyhq/shared/types/send';
 import type { IStakingInfo } from '@onekeyhq/shared/types/staking';
-import type { ISwapTxInfo } from '@onekeyhq/shared/types/swap/types';
+import type { IStrk20TransferKind } from '@onekeyhq/shared/types/starknetPrivacy';
+import type {
+  ESwapTabSwitchType,
+  EWrappedType,
+  IFetchBuildTxResult,
+  ILMTronObject,
+  IOKXTransactionObject,
+  ISwapTokenBase,
+  ISwapTxInfo,
+} from '@onekeyhq/shared/types/swap/types';
 import type { IToken } from '@onekeyhq/shared/types/token';
-import type { IReplaceTxInfo } from '@onekeyhq/shared/types/tx';
+import type { EApproveType, IReplaceTxInfo } from '@onekeyhq/shared/types/tx';
 
 import type {
   IAccountDeriveInfoMapBtc,
@@ -49,12 +72,54 @@ import type {
   IAccountDeriveInfoMapEvm,
   IAccountDeriveTypesEvm,
 } from './impls/evm/settings';
+import type {
+  IAccountDeriveInfoMapKaspa,
+  IAccountDeriveTypesKaspa,
+} from './impls/kaspa/settings';
+import type {
+  IAccountDeriveInfoMapStarknet,
+  IAccountDeriveTypesStarknet,
+} from './impls/starknet/settings';
+import type {
+  IAccountDeriveInfoMapXmr,
+  IAccountDeriveTypesXmr,
+} from './impls/xmr/settings';
+import type { ILocalWalletPoolDescriptor } from './localWallet/types';
 import type { IBackgroundApi } from '../apis/IBackgroundApi';
 import type { EDBAccountType } from '../dbs/local/consts';
 import type { IDBAccount, IDBWalletId } from '../dbs/local/types';
-import type { IDeviceType } from '@onekeyfe/hd-core';
+import type { HardwareAllNetworkGetAddressResponse } from '../services/ServiceHardware/HardwareAllNetworkGetAddressResponse';
+import type { AllNetworkAddressParams, IDeviceType } from '@onekeyfe/hd-core';
+import type { HDNodeType } from '@onekeyfe/hd-transport';
+import type { ChainForFingerprint } from '@onekeyfe/hwk-adapter-core';
 import type { SignClientTypes } from '@walletconnect/types';
 import type { MessageDescriptor } from 'react-intl';
+
+// Whether a signed payload that left this runtime can still execute on chain
+// (OK-65147).
+export enum ESignedTxBroadcastStatus {
+  // The chain has seen the signature: it executed or is about to.
+  Broadcast = 'broadcast',
+  // The chain will never execute this payload: it was never seen and its
+  // validity expired, or it executed with an error.
+  NotBroadcast = 'notBroadcast',
+  // The vault cannot tell.
+  Unknown = 'unknown',
+}
+
+// What a send does with a tx, given an earlier attempt under its uuid. For
+// a step that runs before the send and pays for the tx signed next (TRON
+// rents energy for it, OK-67168).
+export enum EEarlierBroadcastAttempt {
+  // A new tx is signed: nothing is on record, the request is sign-only, or
+  // the flow keeps signing again on a retry.
+  None = 'none',
+  // A node took the tx: its signed result is replayed and nothing is sent.
+  OnNetwork = 'onNetwork',
+  // The payload left the device with no verdict: it is sent again, or the
+  // very tx that was signed is signed again.
+  NoVerdict = 'noVerdict',
+}
 
 export enum EVaultKeyringTypes {
   hd = 'hd',
@@ -65,9 +130,12 @@ export enum EVaultKeyringTypes {
   external = 'external',
 }
 
+export { EUtxoSelectionStrategy } from '@onekeyhq/shared/types/send';
+export type { IDeviceSharedCallParams } from '@onekeyhq/shared/types/device';
+
 // AccountNameInfo
 export type IAccountDeriveInfoItems = {
-  value: string; // IAccountDeriveTypes
+  value: string; // should as IAccountDeriveTypes
   label: string;
   item: IAccountDeriveInfo;
   description: string | undefined;
@@ -88,6 +156,7 @@ export interface IAccountDeriveInfo {
   coinType: string;
   coinName?: string;
   addressEncoding?: EAddressEncodings;
+  useAddressEncodingDerive?: boolean;
 
   labelKey?: MessageDescriptor['id'];
   label?: string;
@@ -112,17 +181,36 @@ export type IAccountDeriveInfoMapBase = {
 export type IAccountDeriveInfoMap =
   | IAccountDeriveInfoMapEvm
   | IAccountDeriveInfoMapBtc
-  | IAccountDeriveInfoMapCosmos;
+  | IAccountDeriveInfoMapCosmos
+  | IAccountDeriveInfoMapKaspa
+  | IAccountDeriveInfoMapXmr
+  | IAccountDeriveInfoMapStarknet;
 export type IAccountDeriveTypes =
   | 'default'
   | IAccountDeriveTypesEvm
-  | IAccountDeriveTypesBtc;
+  | IAccountDeriveTypesBtc
+  | IAccountDeriveTypesKaspa
+  | IAccountDeriveTypesXmr
+  | IAccountDeriveTypesStarknet;
+
+export type INetworkDeriveInfo = {
+  deriveType: IAccountDeriveTypes;
+  mergeDeriveAssetsEnabled: boolean;
+  suffixToDeriveType?: Record<string, string>;
+};
 
 export type IVaultSettingsNetworkInfo = {
   addressPrefix: string;
   curve: ICurveName;
   nativeTokenAddress?: string;
+  genesisHash?: string;
 };
+
+export type IVaultSettingsPrivacyPool = {
+  /** Blocks a private tx must wait behind any tx its proof will read. */
+  sequencingCooldownBlocks: number;
+};
+
 export type IVaultSettings = {
   impl: string;
   coinTypeDefault: string;
@@ -142,6 +230,17 @@ export type IVaultSettings = {
 
   supportedDeviceTypes?: IDeviceType[];
 
+  /**
+   * Third-party hardware vendors (e.g. Ledger) this network supports.
+   * Consumed by `ServiceNetwork.getNetworkIdsCompatibleWithWalletId` to
+   * hide networks from the chain selector when the current hw wallet
+   * is a third-party vendor whose SDK doesn't sign this chain.
+   *
+   * Omit / leave undefined to mean "no third-party vendor supports this
+   * network" — OneKey's own hardware wallets ignore this field.
+   */
+  supportedThirdPartyVendors?: EHardwareVendor[];
+
   addressBookDisabled?: boolean;
   copyAddressDisabled?: boolean;
 
@@ -157,6 +256,9 @@ export type IVaultSettings = {
   defaultFeePresetIndex: number;
   checkFeeDetailEnabled?: boolean;
   replaceTxEnabled: boolean;
+  cancelTxEnabled?: boolean;
+  speedUpCancelEnabled?: boolean;
+  coinControlEnabled?: boolean;
   // Get the interval time for polling the fee API, in seconds
   estimatedFeePollingInterval: number;
 
@@ -165,6 +267,8 @@ export type IVaultSettings = {
   utxoDustAmount?: string;
 
   accountType: EDBAccountType;
+  /** Account options select a wallet contract and may share a derivation path. */
+  accountDeriveMode?: 'walletContract';
   accountDeriveInfo: IAccountDeriveInfoMap;
   networkInfo: {
     default: IVaultSettingsNetworkInfo;
@@ -175,6 +279,65 @@ export type IVaultSettings = {
   allowZeroFee?: boolean;
 
   onChainHistoryDisabled?: boolean;
+  localWallet?: {
+    // 'account-opt-in': scanning is costly, so each account enables it.
+    activation: 'always' | 'account-opt-in';
+    balanceShape: 'single' | 'pooled';
+    // In this chain's blocks at `blockTimeSeconds`; `blockTimeChange` scales it to keep its time.
+    tipLagWarningBlocks: number;
+    // Fewer blocks left than this is Synced everywhere: the status, the light closing, a send
+    // gated on sync. Scaled like `tipLagWarningBlocks`.
+    syncedBelowBlocks: number;
+    // Display order is tab order. At most one backend pool.
+    pools: ILocalWalletPoolDescriptor[];
+    // Pools history may name but that have no tab, balance or address.
+    historyOnlyPools?: { id: number; label: string }[];
+    accountSetup: {
+      // Enabling asks the user for a recovery month or height.
+      requiresBirthday: boolean;
+      // The first supported date and height, also used for a full scan.
+      earliestBirthday: { height: number; timestamp: number };
+      // Enabling a hardware account asks its device for the view key (Monero);
+      // otherwise the device gave it when the account was created.
+      deviceExportsViewKey?: boolean;
+    };
+    // No `publicLabel` (Monero): the receive page shows no public/private switch.
+    addressForms: {
+      publicLabel?: ETranslations;
+      privateLabel: ETranslations;
+    };
+    // RegExp sources, since settings cross the background bridge as JSON.
+    // Addresses that may appear in a public flow; absent: every address.
+    publicAddressPattern?: string;
+    // Formats of wallet-known private recipients; never a public-chain claim.
+    privateAddressPattern?: string;
+    // Names a history endpoint the chain keeps private when its pool is not
+    // known (an unknown counterparty). Absent: a generic "Shielded".
+    hiddenEndpointLabelId?: ETranslations | ETranslationsMock;
+    // Superset of valid addresses, to skip the runtime-backed validator for
+    // input that cannot match. Absent: always validate.
+    addressShapePattern?: string;
+    // Receive is the only place showing an address, as in Monero wallets.
+    hideAddressOnTokenDetails?: boolean;
+    // Turns a block lag into elapsed time for the sync status line.
+    blockTimeSeconds: number;
+    // From this height the target block interval is `blockTimeSeconds` here instead (Zcash NU7:
+    // 75s to 25s). Block counts that stand for time keep their time, as ZIP 218 does.
+    blockTimeChange?: IPrivacyChainBlockTime['blockTimeChange'];
+    // Height ranges worth naming while the scanner is inside them.
+    scanRegionHints?: {
+      fromHeight: number;
+      toHeight: number;
+      labelId: ETranslations;
+    }[];
+    // Address-scoped backend endpoints never receive this chain's addresses.
+    withholdAddressFromBackend?: boolean;
+  };
+  /**
+   * Descriptor for a shielded-pool feature. UI reads these fields and never
+   * branches on a chain name. Absent means the chain has no privacy pool.
+   */
+  privacyPool?: IVaultSettingsPrivacyPool;
   saveConfirmedTxsEnabled?: boolean;
 
   cannotSendToSelf?: boolean;
@@ -186,8 +349,13 @@ export type IVaultSettings = {
    * https://support.ledger.com/hc/en-us/articles/4409603715217-What-is-a-Memo-Tag-?support=true
    */
   withMemo?: boolean;
-  memoMaxLength?: number;
+  memoMaxLength?: number; // Fallback: character-based limit (legacy)
   numericOnlyMemo?: boolean;
+  /**
+   * If true, Vault has implemented validateMemo() for precise validation
+   * Form validation will call vault.validateMemo() instead of using memoMaxLength
+   */
+  supportMemoValidation?: boolean;
 
   // dnx
   withPaymentId?: boolean;
@@ -201,6 +369,7 @@ export type IVaultSettings = {
   hasFrozenBalance?: boolean;
 
   hasResource?: boolean;
+  hasRewardCenter?: boolean;
   resourceKey?: MessageDescriptor['id'];
 
   withL1BaseFee?: boolean;
@@ -229,13 +398,52 @@ export type IVaultSettings = {
 
   activateTokenRequired?: boolean;
   customRpcEnabled?: boolean;
+  // Shipped nodes for client-scanned chains, best first. [0] is the default
+  // unless an enabled custom RPC overrides it; the rest are failover.
+  builtInRpcUrls?: string[];
   mergeDeriveAssetsEnabled?: boolean;
   sendZeroWithZeroTokenBalanceDisabled?: boolean;
 
   stakingConfig?: IStakingConfig;
+  stakingResultPollingInterval?: number;
+
   editApproveAmountEnabled?: boolean;
   useRemoteTxId?: boolean;
   isNativeTokenContractAddressEmpty?: boolean;
+
+  canEditNonce?: boolean;
+  canEditData?: boolean;
+
+  withTxMessage?: boolean;
+
+  fixConfirmedTxEnabled?: boolean;
+
+  prepareSendConfirmation?: boolean;
+
+  // true uses the server batch endpoint; 'local' uses the chain vault's estimator.
+  supportBatchEstimateFee?: Record<string, boolean | 'local'>;
+
+  afterSendTxActionEnabled?: boolean;
+
+  createAllDeriveTypeAccountsByDefault?: boolean;
+
+  shouldFixMaxSendAmount?: boolean;
+
+  skipFixFeeInfoDecimal?: boolean;
+
+  payWithTokenEnabled?: boolean;
+
+  maxRetryBroadcastTxCount?: number;
+  minRetryBroadcastTxInterval?: number;
+
+  enabledInternalSignAndVerify?: boolean;
+
+  nativeBatchTransferEnabled?: boolean;
+
+  // Max recipients per OneToMany bulk send tx (contract call or native batch).
+  // Larger lists are split into multiple txs to stay under per-tx limits.
+  // Leave unset when the vault splits by other means (e.g. SOL tx size).
+  bulkSendMaxTransfersPerTx?: number;
 };
 
 export type IVaultFactoryOptions = {
@@ -244,6 +452,7 @@ export type IVaultFactoryOptions = {
   walletId?: IDBWalletId;
   isChainOnly?: boolean;
   isWalletOnly?: boolean;
+  hardwareVendor?: EHardwareVendor;
 };
 export type IVaultOptions = IVaultFactoryOptions & {
   backgroundApi: IBackgroundApi;
@@ -257,8 +466,11 @@ export type IGetDefaultPrivateKeyResult = {
 export type IGetPrivateKeysParams = {
   password: string;
   relPaths?: string[] | undefined;
+  // chains whose derive types share a template resolve the key per encoding
+  addressEncoding?: EAddressEncodings;
 };
 export type IGetPrivateKeysResult = ICoreApiPrivateKeysMap;
+
 export type IPrepareExternalAccountsParams = {
   name: string;
   networks?: string[];
@@ -286,6 +498,12 @@ export type IPrepareImportedAccountsParams = {
   name: string;
   template?: string; // TODO use deriveInfo
   deriveInfo?: IAccountDeriveInfo;
+  debugCryptoProbeId?: string;
+} & IPbkdf2KdfParams;
+export type IPrepareHDOrHWAccountChainExtraParams = {
+  localWalletAddressForm?: 'public' | 'private';
+  receiveAddressPath?: string;
+  expectedAddress?: string;
 };
 export type IPrepareHdAccountsParamsBase = {
   indexes: Array<number>;
@@ -296,6 +514,7 @@ export type IPrepareHdAccountsParamsBase = {
 };
 export type IPrepareHdAccountsParams = IPrepareHdAccountsParamsBase & {
   password: string;
+  hdCredentialCacheScopeId?: string;
 };
 export type IPrepareQrAccountsParams = IPrepareHdAccountsParamsBase & {
   // isVerifyAddress?: boolean;
@@ -312,6 +531,10 @@ export type IPrepareHdAccountsOptions = {
 };
 export type IPrepareHardwareAccountsParams = IPrepareHdAccountsParamsBase & {
   deviceParams: IDeviceSharedCallParams;
+  hwAllNetworkPrepareAccountsResponse?: IHwAllNetworkPrepareAccountsResponse;
+  chainExtraParams?: IPrepareHDOrHWAccountChainExtraParams;
+  // Auto multi-network fill scene flag; HW auto-install is derived from it.
+  isAutoCreateMultiNetwork?: boolean;
 };
 export type IPrepareAccountsParams =
   | IPrepareWatchingAccountsParams
@@ -334,6 +557,106 @@ export type IExportAccountSecretKeysParams = {
   keyType: ECoreApiExportedSecretKeyType;
   relPaths?: string[]; // used for get privateKey of other utxo address
 };
+
+export type IBuildHwAllNetworkPrepareAccountsParams = {
+  path: string; // full path
+  template: string;
+  index: number;
+  addressEncoding?: EAddressEncodings;
+};
+
+export type IBuildPrepareAccountsPrefixedPathParams = {
+  template: string;
+  index: number;
+};
+
+export type INormalizeGetMultiAccountsPathParams = {
+  path: string;
+};
+
+export type IHwSdkNetwork = AllNetworkAddressParams['network'];
+
+type IHwAllNetworkPrepareAccountsItemErrorPayload = Pick<
+  IOneKeyHardwareErrorPayload,
+  'appName' | 'recovery'
+> & {
+  error: string;
+  code: number;
+  errorCode: string | number; // TODO use code instead
+  connectId: string;
+  deviceId: string;
+  params?: any;
+};
+
+type IHwAllNetworkPrepareAccountsItemCommon = {
+  path: string;
+  network: IHwSdkNetwork;
+  chainName?: string;
+  prefix?: string;
+};
+export type IHwAllNetworkPrepareAccountsItem =
+  IHwAllNetworkPrepareAccountsItemCommon & {
+    success: boolean;
+
+    payload?: IHwAllNetworkPrepareAccountsItemErrorPayload & {
+      address?: string;
+      /** Keystone account selected from an explicit device-export scan. */
+      accountExport?: boolean;
+      path?: string;
+      rootFingerprint?: number;
+      /** Keystone: the unsigned account-level key the address was derived from. */
+      accountKey?: {
+        path: string;
+        publicKey: string;
+        chainCode?: string;
+        xpub?: string;
+      };
+      deviceIdentity?:
+        | {
+            vendor: 'ledger';
+            type: 'chainFingerprint';
+            chain: ChainForFingerprint;
+            value: string;
+          }
+        | {
+            vendor: 'trezor';
+            type: 'deviceId';
+            value: string;
+          }
+        | {
+            vendor: 'keystone';
+            type: 'walletId';
+            value: string;
+          };
+      chainFingerprint?: string;
+      chainFingerprintChain?: ChainForFingerprint;
+
+      pub?: string;
+      publicKey?: string; // cosmos, sui, aptos 缺
+      publickey?: string; // nostr
+
+      npub?: string; // nostr
+
+      xpub?: string;
+      xpubSegwit?: string;
+
+      node?: HDNodeType; // btc
+
+      serializedPath?: string; // ada
+      stakeAddress?: string; // ada
+
+      derivedPath?: string; // alph
+
+      ufvk?: string; // zcash
+      seedFingerprint?: string; // zcash
+    };
+
+    useTweak?: boolean; // kaspa
+  };
+
+export type IHwAllNetworkPrepareAccountsResponse =
+  HardwareAllNetworkGetAddressResponse;
+// IHwAllNetworkPrepareAccountsItem[];
 
 export type IExportAccountSecretKeysResult = string;
 // GetAddress ----------------------------------------------
@@ -358,6 +681,12 @@ export type IBuildAccountAddressDetailParams = {
 };
 
 // Internal txInfo ----------------------------------------------
+// Scan start for a local-wallet rescan.
+export type IRescanLocalWalletFrom =
+  | { type: 'height'; height: number }
+  | { type: 'timestamp'; timestamp: number }
+  | { type: 'daysAgo'; daysAgo: number };
+
 export type ITransferInfo = {
   from: string;
   to: string;
@@ -374,16 +703,38 @@ export type ITransferInfo = {
   useCustomAddressesBalance?: boolean;
   opReturn?: string;
   coinSelectAlgorithm?: ICoinSelectAlgorithm;
+  starknetPrivacyKind?: IStrk20TransferKind;
+  zcashMemoHex?: string; // Canonical ZIP 302 field; never EVM call data.
   memo?: string; // Ripple chain destination tag, Cosmos chain memo
   keepAlive?: boolean; // Polkadot chain keep alive
 
   // Lightning network
   lnurlPaymentInfo?: ILNURLPaymentInfo;
   lightningAddress?: string;
+  lnurl?: string;
 
   paymentId?: string; // Dynex chain paymentId
 
+  // Local-wallet chains; pool keys come from settings.localWallet.pools.
+  // Sweep the public balance into the account's own private pool.
+  localWalletShield?: boolean;
+  // Withdraw: restrict input selection to this private pool key.
+  localWalletSpendSource?: string;
+  // Pool key chosen on the pool screen or the send-pool picker.
+  localWalletSourcePool?: string;
+
   note?: string; // Algo chain note
+
+  hexData?: string; // evm tx hex data
+
+  xrpMemoFields?: IXrpMemoField[]; // https://xrpl.org/docs/references/protocol/transactions/common-fields#memos-field
+
+  // BTC Coin Control
+  selectedUtxoKeys?: string[]; // Format: "txid:vout" for manually selected UTXOs
+  utxoSelectionStrategy?: EUtxoSelectionStrategy; // Strategy for UTXO selection
+
+  // Bulk send: fee-on-transfer tokens require direct transferFrom per recipient
+  isFeeOnTransferToken?: boolean;
 };
 
 export type IApproveInfo = {
@@ -392,19 +743,46 @@ export type IApproveInfo = {
   amount: string;
   isMax?: boolean;
   tokenInfo?: IToken;
+  swapApproveRes?: IFetchBuildTxResult;
+  permit2Info?: {
+    permit2Address: string;
+    expirationSeconds: string;
+  };
 };
 
 export type ITransferPayload = {
   amountToSend: string;
   isMaxSend: boolean;
   isNFT: boolean;
+  // utxo coin-control: total amount (in token units) of the user-selected
+  // UTXOs backing this tx. When present the tx can only spend these UTXOs,
+  // so confirm-page balance checks must use it as the spendable balance
+  // instead of the account-level balance — find-address claimed UTXOs are
+  // excluded from balance aggregation and would otherwise read as 0.
+  selectedUtxoTotalAmount?: string;
+  isPrivateSend?: boolean;
+  privateSend?: {
+    orderId?: string;
+    rocketXOrderId?: string;
+    payinAddress?: string;
+    provider?: string;
+    providerName?: string;
+    providerLogo?: string;
+    supportUrl?: string;
+  };
   originalRecipient: string;
+  isToContract?: boolean;
+  memo?: string;
+  paymentId?: string;
+  note?: string;
+  tokenInfo?: IToken;
+  isCustomHexData?: boolean;
+  isTronResourceAutoClaimed?: boolean;
+  txOriginalFee?: {
+    totalNative: string;
+    totalFiat: string;
+  };
 };
-
-export enum EWrappedType {
-  DEPOSIT = 'deposit',
-  WITHDRAW = 'withdraw',
-}
 
 export type IWrappedInfo = {
   from: string;
@@ -421,6 +799,10 @@ export type IUtxoInfo = {
   confirmations: number;
   address: string;
   path: string;
+  blockTime?: number;
+  // btc find-address feature: UTXO of a user-claimed off-gap address,
+  // only used for coin-control display and gating, never balance aggregation
+  isCustomClaimed?: boolean;
   // Use for Cardano UTXO info
   txIndex?: number;
   amount?: IAdaAmount[];
@@ -444,6 +826,7 @@ export type INativeAmountInfo = {
 // Send ------------
 export interface IBuildEncodedTxParams {
   transfersInfo?: ITransferInfo[];
+  transferPayload?: ITransferPayload;
   approveInfo?: IApproveInfo;
   wrappedInfo?: IWrappedInfo;
   specifiedFeeRate?: string;
@@ -452,7 +835,19 @@ export interface IBuildDecodedTxParams {
   unsignedTx: IUnsignedTxPro;
   feeInfo?: ISendSelectedFeeInfo;
   transferPayload?: ITransferPayload;
+  saveToLocalHistory?: boolean;
+  isToContract?: boolean;
+  sourceInfo?: IDappSourceInfo;
 }
+export type ISendConfirmationPreparation = {
+  unsignedTxs: IUnsignedTxPro[];
+  prerequisite?: {
+    transfersInfo: ITransferInfo[];
+    unsignedTx?: IUnsignedTxPro;
+    pendingTxid?: string;
+  };
+};
+
 export interface IBuildUnsignedTxParams {
   unsignedTx?: IUnsignedTxPro;
   encodedTx?: IEncodedTx;
@@ -463,16 +858,38 @@ export interface IBuildUnsignedTxParams {
   stakingInfo?: IStakingInfo;
   specifiedFeeRate?: string;
   prevNonce?: number;
+  prefetchedOnChainNonce?: {
+    nonce: number;
+    fetchedAt: number;
+    accountId: string;
+    networkId: string;
+    accountAddress: string;
+  };
   feeInfo?: IFeeInfoUnit;
+  transferPayload?: ITransferPayload;
+  isInternalSwap?: boolean;
+  isInternalTransfer?: boolean;
+  disableMev?: boolean;
+  withoutNonce?: boolean;
+  withUuid?: boolean;
 }
 
-export type ITokenApproveInfo = { allowance: string; isUnlimited: boolean };
+export type ITokenApproveInfo = {
+  allowance: string;
+  isUnlimited: boolean;
+  // Preserved across re-encode so increaseAllowance/increaseApproval are not
+  // silently rewritten as approve(); undefined defaults to absolute approve.
+  approveType?: EApproveType;
+};
 export interface IUpdateUnsignedTxParams {
   unsignedTx: IUnsignedTxPro;
   feeInfo?: IFeeInfoUnit;
+  feeInfoEditable?: boolean;
   nonceInfo?: { nonce: number };
   tokenApproveInfo?: ITokenApproveInfo;
   nativeAmountInfo?: INativeAmountInfo;
+  dataInfo?: { data: string };
+  tronResourceRentalInfo?: ITronResourceRentalInfo;
 }
 export interface IBroadcastTransactionParams {
   accountId: string;
@@ -480,10 +897,15 @@ export interface IBroadcastTransactionParams {
   accountAddress: string;
   signedTx: ISignedTxPro;
   signature?: string;
+  rawTxType?: 'json' | 'hex';
+  tronResourceRentalInfo?: ITronResourceRentalInfo;
+  gasAccountUiState?: IGasAccountUiState;
+  isPrivateSend?: boolean;
+  useDefaultRpc?: boolean;
+  reviewQuoteValidUntil?: number;
 }
 
-export interface IBroadcastTransactionByCustomRpcParams
-  extends IBroadcastTransactionParams {
+export interface IBroadcastTransactionByCustomRpcParams extends IBroadcastTransactionParams {
   customRpcInfo: IDBCustomRpc;
 }
 
@@ -499,12 +921,26 @@ export interface ISignTransactionParamsBase {
   unsignedTx: IUnsignedTxPro;
   // TODO rename externalSignOnly
   signOnly: boolean; // external account use this field to indicate sign only or sign and send
+  rawTxType?: 'json' | 'hex';
+  useDefaultRpc?: boolean;
 }
+
+// Credentials collected once by a caller that signs several transactions in a
+// row (batch psbt signing): passing them into signTransaction skips its
+// per-call password prompt, so the no-re-prompt window stays bounded by that
+// caller's own loop instead of a global password security session that
+// unrelated transactions could piggyback on.
+export type ISignTransactionPrefetchedCredentials = {
+  password: string;
+  deviceParams: IDeviceSharedCallParams | undefined;
+};
 
 export type ISignAndSendTransactionParams = ISignTransactionParams;
 export type ISignTransactionParams = ISignTransactionParamsBase & {
   password: string;
   deviceParams: IDeviceSharedCallParams | undefined;
+  // addressEncoding other derive address
+  addressEncoding?: EAddressEncodings;
 };
 
 export interface IBatchSignTransactionParamsBase {
@@ -515,13 +951,55 @@ export interface IBatchSignTransactionParamsBase {
   sourceInfo?: IDappSourceInfo;
   replaceTxInfo?: IReplaceTxInfo;
   transferPayload: ITransferPayload | undefined;
-  successfullySentTxs?: string[];
+  // UI-generated id, stable across retries of one confirm screen. The
+  // background records broadcast tx uuids under it so a retry never broadcasts
+  // them again. It is an id rather than a mutable array because params are
+  // serialized on split runtimes (extension, native background thread), where
+  // background-side mutations never reach the UI.
+  sentTxsTrackingId?: string;
+  tronResourceRentalInfo?: ITronResourceRentalInfo;
+  gasAccountUiState?: IGasAccountUiState;
+  // UI-generated token that identifies a single submit attempt. The background
+  // retry loop registers an AbortController against this id so the UI can
+  // cancel an in-flight 90212 retry via ServiceSend.abortGasAccountSubmit.
+  gasAccountSubmitId?: string;
+  broadcastDeadline?: number;
+  reviewQuoteValidUntil?: number;
+  beforeBroadcastAction?: IPrimeInfiniBeforeBroadcastAction;
+  // WalletConnect Pay only: identity of the durable progress slot the
+  // background writes the txid into between signing and broadcast
+  // (duplicate-payment boundary, see ServiceSend.signAndSendTransaction)
+  wcPayPreBroadcastRecord?: IWcPayPreBroadcastRecord;
+  useDefaultRpc?: boolean;
+  // Free-trial usage of a bulk tool; ServiceSend marks it consumed right
+  // after a broadcast succeeds. Omitted for Prime users and other callers.
+  freeTrialUsage?: IPrimeFreeTrialBroadcastUsage;
+  // When set, emits BatchSignTxProgress before signing each tx so the UI can
+  // show which tx of the batch is being signed.
+  progressEventId?: string;
 }
 
-export interface ISignMessageParams {
+// What a vault's pre-send step gets. `signOnly` and the two pre-broadcast
+// bindings are handed over as the send that follows will receive them: they
+// decide whether that send signs a new tx or settles an earlier attempt.
+export type IPreActionsBeforeSendingParams = Pick<
+  IBatchSignTransactionParamsBase,
+  | 'unsignedTxs'
+  | 'tronResourceRentalInfo'
+  | 'signOnly'
+  | 'beforeBroadcastAction'
+  | 'wcPayPreBroadcastRecord'
+  | 'reviewQuoteValidUntil'
+>;
+
+export interface ISignMessageParams extends IPbkdf2KdfParams {
   messages: IUnsignedMessage[];
   password: string;
   deviceParams: IDeviceSharedCallParams | undefined;
+  chainExtraParams?: IPrepareHDOrHWAccountChainExtraParams;
+
+  // addressEncoding other derive address
+  addressEncoding?: EAddressEncodings;
 }
 
 export interface IBuildHistoryTxParams {
@@ -535,6 +1013,9 @@ export interface IBuildHistoryTxParams {
   localHistoryPendingTxs?: IAccountHistoryTx[];
   index?: number;
   allNetworkHistoryExtraItems?: IAllNetworkHistoryExtraItem[];
+  dbAccountCache?: {
+    [accountId: string]: IDBAccount;
+  };
 }
 
 export type IGetPrivateKeyFromImportedParams = {
@@ -567,4 +1048,14 @@ export type IQrWalletGetVerifyAddressChainParamsQuery = {
 export type IQrWalletGetVerifyAddressChainParamsResult = {
   scriptType?: string; // BTC only
   chainId?: string; // EVM only
+};
+
+export type IBuildOkxSwapEncodedTxParams = {
+  okxTx: IOKXTransactionObject;
+  fromTokenInfo: ISwapTokenBase;
+  type: ESwapTabSwitchType;
+};
+
+export type IBuildLMSwapEncodedTxParams = {
+  lmTx: ILMTronObject;
 };

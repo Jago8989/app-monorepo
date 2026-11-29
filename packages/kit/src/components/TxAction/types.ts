@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 
 import type { IKeyOfIcons } from '@onekeyhq/components';
 import type { ETxActionComponentType } from '@onekeyhq/shared/types';
+import type { EKytRiskLevel } from '@onekeyhq/shared/types/kyt';
 import type { ISwapTxInfo } from '@onekeyhq/shared/types/swap/types';
 import type {
   EDecodedTxStatus,
@@ -21,8 +22,10 @@ export type ITxActionProps = {
   nativeTokenTransferAmountToUpdate?: string;
   showIcon?: boolean;
   replaceType?: EReplaceTxType;
+  displayStatus?: EDecodedTxStatus;
   swapInfo?: ISwapTxInfo;
   hideValue?: boolean;
+  compact?: boolean;
 };
 
 export type ITxActionComponents = {
@@ -49,6 +52,7 @@ export type ITxActionCommonListViewProps = {
     prefix?: string;
     icon?: IKeyOfIcons;
     children?: string;
+    originalAddress?: string;
   };
   change?: React.ReactNode;
   changeDescription?: React.ReactNode;
@@ -59,6 +63,9 @@ export type ITxActionCommonListViewProps = {
   replaceType?: EReplaceTxType;
   networkId: string;
   networkLogoURI?: string;
+  riskyLevel?: number;
+  kytRiskLevel?: EKytRiskLevel;
+  compact?: boolean;
 };
 
 export type ITxActionCommonDetailViewProps = {

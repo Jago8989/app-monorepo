@@ -1,6 +1,11 @@
+import { useRoute } from '@react-navigation/core';
 import { useIntl } from 'react-intl';
 
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import type {
+  EModalSendRoutes,
+  IModalSendParamList,
+} from '@onekeyhq/shared/src/routes';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 
 import { useFeeInfoInDecodedTx } from '../../hooks/useTxFeeInfo';
@@ -12,6 +17,7 @@ import {
 } from './TxActionCommon';
 
 import type { ITxActionCommonListViewProps, ITxActionProps } from './types';
+import type { RouteProp } from '@react-navigation/core';
 
 function getTxActionUnknownInfo(props: ITxActionProps) {
   const { action } = props;
@@ -31,8 +37,15 @@ function getTxActionUnknownInfo(props: ITxActionProps) {
 
 function TxActionUnknownListView(props: ITxActionProps) {
   const intl = useIntl();
-  const { tableLayout, decodedTx, componentProps, showIcon, replaceType } =
-    props;
+  const {
+    tableLayout,
+    decodedTx,
+    componentProps,
+    showIcon,
+    replaceType,
+    displayStatus,
+    compact,
+  } = props;
   const { unknownTo, unknownIcon, unknownLabel } =
     getTxActionUnknownInfo(props);
   const { txFee, txFeeFiatValue, txFeeSymbol, hideFeeInfo } =
@@ -51,6 +64,7 @@ function TxActionUnknownListView(props: ITxActionProps) {
   };
   const description = {
     children: accountUtils.shortenAddress({ address: unknownTo }),
+    originalAddress: unknownTo,
   };
 
   return (
@@ -66,9 +80,11 @@ function TxActionUnknownListView(props: ITxActionProps) {
       showIcon={showIcon}
       hideFeeInfo={hideFeeInfo}
       replaceType={replaceType}
-      status={decodedTx.status}
+      status={displayStatus ?? decodedTx.status}
       networkId={decodedTx.networkId}
       networkLogoURI={decodedTx.networkLogoURI}
+      riskyLevel={decodedTx.riskyLevel}
+      compact={compact}
       {...componentProps}
     />
   );
@@ -79,12 +95,25 @@ function TxActionUnknownDetailView(props: ITxActionProps) {
   const { decodedTx } = props;
   const { unknownFrom, unknownTo, unknownIcon } = getTxActionUnknownInfo(props);
 
+  // TODO(6.7.0): Stop reading the legacy SendConfirm route after the
+  // SendModal confirmation page is removed. Active confirmation lives in
+  // SignatureConfirmModal -> TxConfirm.
+  const route =
+    useRoute<RouteProp<IModalSendParamList, EModalSendRoutes.SendConfirm>>();
+  const sourceInfo = route.params?.sourceInfo;
+
   return (
     <TxActionCommonDetailView
       networkId={decodedTx.networkId}
       overview={{
+        title: intl.formatMessage({
+          id: ETranslations.global_estimated_results,
+        }),
         content: intl.formatMessage({
-          id: ETranslations.transaction__contract_interaction,
+          id:
+            sourceInfo && sourceInfo.origin
+              ? ETranslations.global_dapp_interaction
+              : ETranslations.transaction__contract_interaction,
         }),
         avatar: {
           src: unknownIcon,

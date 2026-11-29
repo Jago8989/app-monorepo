@@ -1,13 +1,19 @@
-import type { ReactElement } from 'react';
+import type { ComponentProps } from 'react';
 import { createContext, memo, useContext, useEffect, useMemo } from 'react';
 
+import type { IHyperlinkTextProps } from '@onekeyhq/kit/src/components/HyperlinkText';
+
 import { IconButton } from '../../actions/IconButton';
+import { GlassButtonCapsule } from '../../content/GlassButtonCapsule';
 import { RichSizeableText } from '../../content/RichSizeableText';
+import { useSettingConfig } from '../../hocs/Provider/hooks/useProviderValue';
 import { Heading, Icon, SizableText, Stack } from '../../primitives';
 
 import type { IDialogHeaderContextType, IDialogHeaderProps } from './type';
 import type { IRichSizeableTextProps } from '../../content/RichSizeableText';
 import type { ColorTokens, ISizableTextProps } from '../../primitives';
+
+const closeButtonIconProps = { color: '$iconSubdued' } as const;
 
 export const DialogHeaderContext = createContext<IDialogHeaderContextType>(
   {} as IDialogHeaderContextType,
@@ -17,11 +23,12 @@ export function DialogIcon({
   icon,
   tone,
   renderIcon,
+  ...stackProps
 }: {
   icon: IDialogHeaderProps['icon'];
   tone?: IDialogHeaderProps['tone'];
   renderIcon?: IDialogHeaderProps['renderIcon'];
-}) {
+} & ComponentProps<typeof Stack>) {
   const colors: {
     iconWrapperBg: ColorTokens;
     iconColor: ColorTokens;
@@ -45,6 +52,12 @@ export function DialogIcon({
           iconColor: '$iconSuccess',
         };
       }
+      case 'info': {
+        return {
+          iconWrapperBg: '$bgInfoSubdued',
+          iconColor: '$iconInfo',
+        };
+      }
       default: {
         return {
           iconWrapperBg: '$bgStrong',
@@ -55,7 +68,7 @@ export function DialogIcon({
   }, [tone]);
   if (renderIcon) {
     return (
-      <Stack alignSelf="flex-start" mb="$5">
+      <Stack alignSelf="flex-start" mb="$5" {...stackProps}>
         {renderIcon}
       </Stack>
     );
@@ -67,6 +80,7 @@ export function DialogIcon({
       mb="$5"
       borderRadius="$full"
       bg={colors.iconWrapperBg}
+      {...stackProps}
     >
       <Icon name={icon} size="$8" color={colors.iconColor} />
     </Stack>
@@ -85,11 +99,61 @@ export function DialogDescription(props: ISizableTextProps) {
   return <SizableText size="$bodyLg" mt="$1.5" {...props} />;
 }
 
+/**
+ * @deprecated Use DialogHyperlinkTextDescription instead
+ */
 export function DialogRichDescription(props: IRichSizeableTextProps) {
   return <RichSizeableText size="$bodyLg" mt="$1.5" {...props} />;
 }
 
-function BasicDialogHeader({ onClose }: { onClose: () => void }) {
+export function DialogHyperlinkTextDescription(props: IHyperlinkTextProps) {
+  const { HyperlinkText } = useSettingConfig();
+  return HyperlinkText ? (
+    <HyperlinkText size="$bodyLg" mt="$1.5" {...props} />
+  ) : null;
+}
+
+export function DialogHeaderCloseButton({
+  onClose,
+  trackID,
+  testID,
+}: {
+  onClose: () => void;
+  trackID?: string;
+  testID?: string;
+}) {
+  const { headerProps } = useContext(DialogHeaderContext);
+  const showExitButton = headerProps.showExitButton ?? true;
+  if (!showExitButton) {
+    return null;
+  }
+  return (
+    <Stack position="absolute" zIndex={1} right="$5" top="$5">
+      <GlassButtonCapsule circular>
+        {/* Internal dialog control; QA can also target the dialog body. */}
+        <IconButton
+          testID={testID ?? 'dialog-header-close'}
+          trackID={trackID}
+          icon="CrossedSmallOutline"
+          iconProps={closeButtonIconProps}
+          size="small"
+          hotKey
+          onPress={onClose}
+        />
+      </GlassButtonCapsule>
+    </Stack>
+  );
+}
+
+function BasicDialogHeader({
+  onClose,
+  trackID,
+  hideCloseButton = false,
+}: {
+  onClose: () => void;
+  trackID?: string;
+  hideCloseButton?: boolean;
+}) {
   const { headerProps } = useContext(DialogHeaderContext);
   const {
     icon,
@@ -118,20 +182,8 @@ function BasicDialogHeader({ onClose }: { onClose: () => void }) {
         </>
       )}
 
-      {/* close button */}
-      {showExitButton ? (
-        <IconButton
-          position="absolute"
-          zIndex={1}
-          right="$5"
-          top="$5"
-          icon="CrossedSmallOutline"
-          iconProps={{
-            color: '$iconSubdued',
-          }}
-          size="small"
-          onPress={onClose}
-        />
+      {showExitButton && !hideCloseButton ? (
+        <DialogHeaderCloseButton onClose={onClose} trackID={trackID} />
       ) : null}
     </Stack>
   );

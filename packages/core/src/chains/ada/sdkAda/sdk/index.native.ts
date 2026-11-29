@@ -1,7 +1,9 @@
+import { ensureWebembedApiProxyAvailable } from '@onekeyhq/shared/src/utils/assertUtils';
+
 import type { IAdaSdk, IEnsureSDKReady } from './types';
 
 const getCardanoApi = async () =>
-  Promise.resolve(global.$webembedApiProxy.chainAdaLegacy);
+  Promise.resolve(ensureWebembedApiProxyAvailable().chainAdaLegacy);
 
 const ensureSDKReady: IEnsureSDKReady = async () => Promise.resolve(true);
 

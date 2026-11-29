@@ -1,202 +1,2787 @@
-import { useCallback } from 'react';
-
-import type { IPageNavigationProp } from '@onekeyhq/components';
-import { EPageType, ScrollView, YStack } from '@onekeyhq/components';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+
+import { useNavigation } from '@react-navigation/core';
+import BigNumber from 'bignumber.js';
+import { isEqual } from 'lodash';
+import { useIntl } from 'react-intl';
+import { useReducedMotion } from 'react-native-reanimated';
+
+import type {
+  IDialogInstance,
+  IPageNavigationProp,
+} from '@onekeyhq/components';
+import {
+  Dialog,
+  EPageType,
+  Page,
+  Toast,
+  YStack,
+  rootNavigationRef,
+  useInModalDialog,
+  useInTabDialog,
+  useMedia,
+  useSafeAreaInsets,
+} from '@onekeyhq/components';
+import { ANIMATE_ONLY_OPACITY } from '@onekeyhq/components/src/utils/animationConstants';
+import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
+import { LazyPageContainer } from '@onekeyhq/kit/src/components/LazyPageContainer';
+import {
+  HEADER_EMPTY_INSET_SPACER_HEIGHT,
+  getFoldableIPhoneHeaderTop,
+} from '@onekeyhq/kit/src/components/TabPageHeader/headerLayout';
+import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { useCustomRpcAvailability } from '@onekeyhq/kit/src/hooks/useCustomRpcAvailability';
+import { useLocaleVariant } from '@onekeyhq/kit/src/hooks/useLocaleVariant';
+import {
+  getRootRoutersLength,
+  useRouteIsFocused,
+} from '@onekeyhq/kit/src/hooks/useRouteIsFocused';
+import { useTokenDetailActions } from '@onekeyhq/kit/src/states/jotai/contexts/marketV2';
+import type { ISwapInputAmountDraft } from '@onekeyhq/kit/src/states/jotai/contexts/swap';
+import {
+  useRateDifferenceAtom,
   useSwapActions,
   useSwapAlertsAtom,
+  useSwapBuildTxFetchingAtom,
   useSwapFromTokenAmountAtom,
+  useSwapNativeTokenReserveGasAtom,
+  useSwapNetworksAtom,
+  useSwapProDirectionAtom,
+  useSwapProInputAmountAtom,
+  useSwapProSelectTokenAtom,
+  useSwapProTradeTypeAtom,
+  useSwapQuoteActionLockAtom,
   useSwapQuoteCurrentSelectAtom,
+  useSwapSelectFromTokenAtom,
+  useSwapSelectToTokenAtom,
+  useSwapSelectedFromTokenBalanceAtom,
+  useSwapSelectedTokenMultiplierStatusAtom,
+  useSwapShouldRefreshQuoteAtom,
+  useSwapStepsAtom,
+  useSwapToTokenAmountAtom,
+  useSwapTypeSwitchAtom,
 } from '@onekeyhq/kit/src/states/jotai/contexts/swap';
+import { validateAmountInput } from '@onekeyhq/kit/src/utils/validateAmountInput';
+import { MarketWatchListProviderMirrorV2 } from '@onekeyhq/kit/src/views/Market/MarketWatchListProviderMirrorV2';
+import {
+  type ISwapLimitRawAmounts,
+  buildSwapMaxAmountSnapshot,
+  getSwapDisplayDecimals,
+  getSwapDisplayRate,
+  getSwapLimitRateFromRawAmounts,
+  getSwapRawInputAmount,
+  hasScaledSwapLimitPair,
+  isSwapReviewMultiplierCurrent,
+} from '@onekeyhq/kit/src/views/Swap/utils/swapAmountUtils';
+import { calcSwapPercentageStageAmount } from '@onekeyhq/kit/src/views/Swap/utils/swapProAmountSliderUtils';
 import {
   EJotaiContextStoreNames,
+  useCurrencyPersistAtom,
   useInAppNotificationAtom,
+  useSettingsPersistAtom,
 } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
-import { EModalRoutes } from '@onekeyhq/shared/src/routes';
+import { useAppIsLockedAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms/passwordLock';
+import { useSwapProJumpTokenAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms/swap';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import { dismissKeyboard } from '@onekeyhq/shared/src/keyboard';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import { EEnterWay } from '@onekeyhq/shared/src/logger/scopes/dex';
+import { isFoldableIPhone } from '@onekeyhq/shared/src/modules/DualScreenInfo/isFoldableIPhone';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import {
+  EAccountManagerStacksRoutes,
+  EModalRoutes,
+} from '@onekeyhq/shared/src/routes';
 import {
   EModalSwapRoutes,
   type IModalSwapParamList,
 } from '@onekeyhq/shared/src/routes/swap';
-import { swapApproveResetValue } from '@onekeyhq/shared/types/swap/SwapProvider.constants';
+import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
+import { retireSwapTabPrefill } from '@onekeyhq/shared/src/utils/notificationsUtils';
+import type { INumberFormatProps } from '@onekeyhq/shared/src/utils/numberUtils';
+import { numberFormat } from '@onekeyhq/shared/src/utils/numberUtils';
+import { equalsIgnoreCase } from '@onekeyhq/shared/src/utils/stringUtils';
+import { shouldReserveSwapGas } from '@onekeyhq/shared/src/utils/swapEntryUtils';
+import { isXmrSwapNetwork } from '@onekeyhq/shared/src/utils/swapXmrUtils';
+import {
+  checkWrappedTokenPair,
+  equalTokenNoCaseSensitive,
+} from '@onekeyhq/shared/src/utils/tokenUtils';
+import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
+import type { ISwapReviewCloseReason } from '@onekeyhq/shared/types/swap/reviewAnalytics';
+import { swapSlippageAutoValue } from '@onekeyhq/shared/types/swap/SwapProvider.constants';
 import type {
+  IFetchLimitOrderRes,
+  IFetchQuoteResult,
+  IMarketPresetTokenContext,
   ISwapInitParams,
+  ISwapPreSwapData,
+  ISwapReviewQuoteValidity,
+  ISwapStep,
+  ISwapStockSpeedConfig,
+  ISwapStockTradeConfig,
   ISwapToken,
 } from '@onekeyhq/shared/types/swap/types';
-import { ESwapDirectionType } from '@onekeyhq/shared/types/swap/types';
+import {
+  EProtocolOfExchange,
+  ESwapDirectionType,
+  ESwapProTradeType,
+  ESwapQuoteKind,
+  ESwapQuoteSource,
+  ESwapSelectTokenSource,
+  ESwapSlippageSegmentKey,
+  ESwapSource,
+  ESwapTabSwitchType,
+  SwapBuildShouldFallBackNetworkIds,
+  SwapBuildUseMultiplePopoversNetworkIds,
+} from '@onekeyhq/shared/types/swap/types';
 
-import SwapRecentTokenPairsGroup from '../../components/SwapRecentTokenPairsGroup';
-// import { useSwapAddressInfo } from '../../hooks/useSwapAccount';
-import { useSwapAddressInfo } from '../../hooks/useSwapAccount';
+import {
+  EMarketPresetTradeSide,
+  shouldShowMarketPresetReviewCustomNetworkFeeOption,
+} from '../../../Market/MarketDetailV2/components/SwapPanel/hooks/marketPresetSettings';
+import { useMarketPresetSettings } from '../../../Market/MarketDetailV2/components/SwapPanel/hooks/useMarketPresetSettings';
+import { ESwapDirection } from '../../../Market/MarketDetailV2/components/SwapPanel/hooks/useTradeType';
+import { resolveMarketStockId } from '../../../Market/MarketDetailV2/utils/resolveIsStockToken';
+import TransactionLossNetworkFeeExceedDialog from '../../components/TransactionLossNetworkFeeExceedDialog';
+import { registerMarketSwapApprovalFlow } from '../../hooks/swapNavigationUtils';
+import { useMarketPresetSwapOverridesEffect } from '../../hooks/useMarketPresetSwapOverridesEffect';
+import {
+  SwapTabPrefillPendingContext,
+  useSwapAddressInfo,
+} from '../../hooks/useSwapAccount';
 import { useSwapBuildTx } from '../../hooks/useSwapBuiltTx';
+import { useSwapInit } from '../../hooks/useSwapGlobal';
+import { useSwapLimitOrdersVisibilityRefresh } from '../../hooks/useSwapLimitOrdersVisibilityRefresh';
+import { useSwapMarketDetailToken } from '../../hooks/useSwapMarketDetailToken';
+import { useSwapModalAutoCloseOnBroadcast } from '../../hooks/useSwapModalAutoCloseOnBroadcast';
+import {
+  useSwapPositionsSupportTokenListAction,
+  useSwapProAccount,
+  useSwapProErrorAlert,
+  useSwapProInit,
+  useSwapProInputToken,
+  useSwapProToToken,
+  useSwapProTokenInit,
+} from '../../hooks/useSwapPro';
+import { useSwapQuote } from '../../hooks/useSwapQuote';
 import {
   useSwapQuoteEventFetching,
   useSwapQuoteLoading,
+  useSwapSlippagePercentageModeInfo,
 } from '../../hooks/useSwapState';
-import { useSwapInit } from '../../hooks/useSwapTokens';
+import { useSwapTokenSelectorPreload } from '../../hooks/useSwapTokenSelectorPreload';
+import { SwapTestIDs } from '../../testIDs';
+import {
+  type ISwapReviewTokens,
+  buildSwapReviewState,
+  resolveSwapReviewTokenAmounts,
+} from '../../utils/buildSwapReviewState';
+import { fetchSwapReviewQuote } from '../../utils/fetchSwapReviewQuote';
+import { getSwapSafeInputBalanceAmount } from '../../utils/swapBalanceUtils';
+import { getHomeSelectedAccountInfoFromContextStore } from '../../utils/swapHomeSelectedAccountUtils';
+import {
+  buildSwapPositionPrefetchScopes,
+  createSwapPositionPrefetchScheduler,
+} from '../../utils/swapPositionPrefetchUtils';
+import { compareSwapProPositionNetworkIds } from '../../utils/swapProPositionsKeyUtils';
+import { buildSwapRateDifference } from '../../utils/swapRateDifferenceUtils';
+import {
+  type ISwapReviewAnalytics,
+  createSwapReviewAnalytics,
+} from '../../utils/swapReviewAnalytics';
+import {
+  canRefreshSwapReviewSteps,
+  hasInFlightSwapReviewWork,
+  hasSubmittedSwapReviewOrder,
+  shouldCloseSwapReviewOnFocusLoss,
+} from '../../utils/swapReviewState';
+import { getSwapAnalyticsTokenListType } from '../../utils/swapStockAnalytics';
+import { getSwapExecutionTypeFromQuoteResult } from '../../utils/swapTypeUtils';
 import { SwapProviderMirror } from '../SwapProviderMirror';
 
-import SwapActionsState from './SwapActionsState';
-import SwapAlertContainer from './SwapAlertContainer';
+import PreSwapDialogContent from './PreSwapDialogContent';
 import SwapHeaderContainer from './SwapHeaderContainer';
-import SwapQuoteInput from './SwapQuoteInput';
-import SwapQuoteResult from './SwapQuoteResult';
+import {
+  SwapHistoryChannelIntentContext,
+  SwapHistoryScrollRefContext,
+  SwapHistoryTradeAgainContext,
+  SwapInitialSelectionTimeoutContext,
+  canHandleTradeAgainInSource,
+  getSwapHistorySourceIntentKey,
+  isTradeAgainAllowedInMarketModal,
+  refreshMarketStockTradeAgainEligibility,
+  useSwapHistoryChannelIntent,
+  useSwapHistoryTradeAgainHandler,
+} from './SwapHistoryTradeAgainContext';
+import SwapOldSwapBridgeLimitContainer from './SwapOldSwapBridgeLimitContainer';
+import SwapProContainer from './SwapProContainer';
+import { SwapRevealSnapshotProvider } from './SwapSmoothReveal';
+import {
+  SWAP_STOCK_TWO_PANE_MIN_ROW_WIDTH,
+  SwapStockDesktopContainer,
+  SwapStockMobileContainer,
+} from './SwapStockDesktopContainer';
+import SwapSwapMbContainer from './SwapSwapMbContainer';
+import SwapTipsContainer from './SwapTipsContainer';
+import { StockReceiveSnapshotProvider } from './useStockReceiveDisplaySnapshot';
+
+import type { ISwapHistoryScrollHandle } from './SwapHistoryTradeAgainContext';
+import type { LayoutChangeEvent, ScrollViewInstance } from 'react-native';
 
 interface ISwapMainLoadProps {
   children?: React.ReactNode;
+  storeName?: EJotaiContextStoreNames;
   swapInitParams?: ISwapInitParams;
   pageType?: EPageType.modal;
+  clearInputAmounts?: boolean;
+  marketStockTrade?: boolean;
+  marketNonStockTrade?: boolean;
+  singleSwapBridgeHeader?: boolean;
+  /** Render the shared stock ticket without Swap's page-level market/K-line shell. */
+  embeddedStockTrade?: boolean;
+  /** Optional Market-provided config; regular Swap loads its own config. */
+  stockSpeedConfig?: ISwapStockSpeedConfig;
+  stockTradeConfig?: ISwapStockTradeConfig;
+  stockTradeHeader?: React.ReactNode;
+  stockTradeIdentityLoading?: boolean;
+  reviewContextKey?: string;
+  stockTradeToken?: ISwapToken;
+  initialInputAmountDraft?: ISwapInputAmountDraft;
+  onInputDraftChange?: (draft: ISwapInputAmountDraft) => void;
 }
 
-const SwapMainLoad = ({ swapInitParams, pageType }: ISwapMainLoadProps) => {
-  const { buildTx, approveTx, wrappedTx } = useSwapBuildTx();
-  const { fetchLoading } = useSwapInit(swapInitParams);
+type ISwapMainLoadContentProps = Omit<ISwapMainLoadProps, 'storeName'> & {
+  pendingSwapDraft?: React.RefObject<ISwapInputAmountDraft | undefined>;
+  storeName: EJotaiContextStoreNames;
+};
+
+const SWAP_CONTENT_ENTER_STYLE = { opacity: 0 } as const;
+const SWAP_HEADER_ROW_HEIGHT = 56;
+// The $5 page padding beside the form, in points.
+const SWAP_FOLDABLE_PAGE_PADDING = 20;
+// Widest a tab without a second pane grows on a foldable iPhone screen that
+// has room for two panes, page padding included; the same cap the limit form
+// has on phones.
+const SWAP_FOLDABLE_SINGLE_PANE_MAX_WIDTH = 520;
+// Narrowest page that has room for two panes: the Stocks row and the page
+// padding beside it. Swap and Bridge split at the same width.
+const SWAP_FOLDABLE_TWO_PANE_MIN_PAGE_WIDTH =
+  SWAP_STOCK_TWO_PANE_MIN_ROW_WIDTH + SWAP_FOLDABLE_PAGE_PADDING * 2;
+
+function supportsSwapReviewPreBuild({
+  quote,
+  fromToken,
+  toToken,
+}: {
+  quote?: IFetchQuoteResult;
+  fromToken?: ISwapToken;
+  toToken?: ISwapToken;
+}) {
+  if (
+    !quote ||
+    quote.isWrapped ||
+    checkWrappedTokenPair({ fromToken, toToken })
+  ) {
+    return false;
+  }
+  return (
+    !quote.allowanceResult ||
+    (!quote.providerDisableBatchTransfer &&
+      !SwapBuildUseMultiplePopoversNetworkIds.includes(
+        fromToken?.networkId ?? '',
+      ))
+  );
+}
+
+const SwapMainLoad = ({
+  pendingSwapDraft,
+  storeName,
+  swapInitParams,
+  pageType,
+  marketStockTrade,
+  marketNonStockTrade,
+  singleSwapBridgeHeader,
+  embeddedStockTrade,
+  stockSpeedConfig,
+  stockTradeConfig,
+  stockTradeHeader,
+  stockTradeIdentityLoading,
+  reviewContextKey,
+  stockTradeToken,
+  onInputDraftChange,
+}: ISwapMainLoadContentProps) => {
+  const dialogRef = useRef<IDialogInstance>(null);
+  const reviewDialogTimerRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
+  // Retained Market routes must invalidate delayed review and close callbacks.
+  const reviewGenerationRef = useRef(0);
+  const reviewQuoteAbortRef = useRef<AbortController | undefined>(undefined);
+  const reviewSlippageEditedRef = useRef(false);
+  const intl = useIntl();
+  const { gtLg } = useMedia();
+  const { fetchLoading } = useSwapInit(swapInitParams, pendingSwapDraft);
+  const onTradeAgainFromSource = useSwapHistoryTradeAgainHandler();
+  const historyChannelIntent = useSwapHistoryChannelIntent();
+  const analyticsSwapSource = swapInitParams?.swapSource;
+  const isMarketEmbeddedSwap =
+    Boolean(singleSwapBridgeHeader) &&
+    analyticsSwapSource === ESwapSource.MARKET;
+  // On a phone a focused input raises the keyboard, which covers half the
+  // page the user just opened, so only pointer platforms focus the pay input
+  // on entry. Embedded in a Market page, the swap panel is not what the user
+  // came for, so it must not take the focus. A page opened to resume an
+  // approved trade gets its amount shortly after it opens, and the focus must
+  // not land on that trade.
+  const autoFocusFromInput =
+    !platformEnv.isNative &&
+    !platformEnv.isWebMobile &&
+    !isMarketEmbeddedSwap &&
+    analyticsSwapSource !== ESwapSource.APPROVING_SUCCESS;
+  const [marketSwapApprovalFlowId] = useState(() => generateUUID());
+  useEffect(() => {
+    if (isMarketEmbeddedSwap) {
+      return registerMarketSwapApprovalFlow(marketSwapApprovalFlowId);
+    }
+    return undefined;
+  }, [isMarketEmbeddedSwap, marketSwapApprovalFlowId]);
   const navigation =
     useAppNavigation<IPageNavigationProp<IModalSwapParamList>>();
+  const isFocused = useRouteIsFocused();
+  const [isAppLocked] = useAppIsLockedAtom();
+  const initialRootRouterCountRef = useRef(getRootRoutersLength());
+  const isFocusedRef = useRef(isFocused);
+  const isAppLockedRef = useRef(isAppLocked);
+  isFocusedRef.current = isFocused;
+  isAppLockedRef.current = isAppLocked;
+  const onPopSwapModal = useCallback(() => {
+    navigation.popStack();
+  }, [navigation]);
+  const onSwapBroadcast = useSwapModalAutoCloseOnBroadcast({
+    enabled:
+      pageType === EPageType.modal &&
+      Boolean(swapInitParams?.closeModalAfterSwapBroadcast),
+    isFocused,
+    dialogRef,
+    onPopStack: onPopSwapModal,
+    onBroadcast: swapInitParams?.onSwapBroadcast,
+  });
+  const reviewAnalyticsRef = useRef<ISwapReviewAnalytics | undefined>(
+    undefined,
+  );
+  const {
+    preSwapStepsStart,
+    preSwapBeforeStepActions,
+    rebuildSwapWithSlippage,
+    beginGasAccountReviewSession,
+    endGasAccountReviewSession,
+    beginSwapReview,
+    invalidateSwapReview,
+    markCurrentGasAccountReviewSubmitted,
+  } = useSwapBuildTx({
+    reviewAnalyticsRef,
+    onSwapBroadcast,
+    // Order attribution must not change the quote's provider pool.
+    buildTxSource: isMarketEmbeddedSwap ? ESwapQuoteSource.MARKET : undefined,
+    marketSwapApprovalFlowId: isMarketEmbeddedSwap
+      ? marketSwapApprovalFlowId
+      : undefined,
+  });
+  const rebuildReviewWithSlippage = useCallback(
+    async (slippagePercentage: number) => {
+      await rebuildSwapWithSlippage({ slippagePercentage });
+      reviewSlippageEditedRef.current = true;
+    },
+    [rebuildSwapWithSlippage],
+  );
   const [quoteResult] = useSwapQuoteCurrentSelectAtom();
+  const [quoteActionLock] = useSwapQuoteActionLockAtom();
   const [alerts] = useSwapAlertsAtom();
+  const [swapTypeSwitch] = useSwapTypeSwitchAtom();
+  const [multiplierStatus] = useSwapSelectedTokenMultiplierStatusAtom();
+  useSwapLimitOrdersVisibilityRefresh({
+    enabled: isFocused && swapTypeSwitch === ESwapTabSwitchType.LIMIT,
+  });
+  const [rateDifference] = useRateDifferenceAtom();
+  const [settingsPersistAtom] = useSettingsPersistAtom();
+  const [{ currencyMap }] = useCurrencyPersistAtom();
   const toAddressInfo = useSwapAddressInfo(ESwapDirectionType.TO);
+  const swapFromAddressInfo = useSwapAddressInfo(ESwapDirectionType.FROM);
+  // Check custom RPC availability for the from network
+  const { isCustomRpcUnavailable } = useCustomRpcAvailability(
+    swapFromAddressInfo.networkId,
+  );
   const quoteLoading = useSwapQuoteLoading();
   const quoteEventFetching = useSwapQuoteEventFetching();
   const [{ swapRecentTokenPairs }] = useInAppNotificationAtom();
   const [fromTokenAmount] = useSwapFromTokenAmountAtom();
-  const { selectFromToken, selectToToken } = useSwapActions().current;
+  const {
+    canPreviewSwapProMarketQuote,
+    readScaledSwapLimitReviewAmounts,
+    cleanQuoteInterval,
+    quoteAction,
+    selectFromToken,
+    selectRecentTokenPair,
+    setSwapUserInputAmount,
+  } = useSwapActions().current;
+  const [swapFromTokenBalance] = useSwapSelectedFromTokenBalanceAtom();
+  const [, setSwapShouldRefreshQuote] = useSwapShouldRefreshQuoteAtom();
+  const [, setSwapBuildTxFetching] = useSwapBuildTxFetchingAtom();
+  const [fromSelectTokenAtom] = useSwapSelectFromTokenAtom();
+  const [toSelectTokenAtom, setSwapSelectToToken] = useSwapSelectToTokenAtom();
+  const { slippageItem } = useSwapSlippagePercentageModeInfo();
+  const [currentQuote] = useSwapQuoteCurrentSelectAtom();
+  const [, setSwapSteps] = useSwapStepsAtom();
+  const [swapToAmount] = useSwapToTokenAmountAtom();
+  // Snapshot committed inputs before another route can reseed the shared store.
+  useLayoutEffect(() => {
+    onInputDraftChange?.({
+      fromToken: fromSelectTokenAtom,
+      toToken: toSelectTokenAtom,
+      fromTokenAmount,
+      toTokenAmount: swapToAmount,
+    });
+  }, [
+    fromSelectTokenAtom,
+    fromTokenAmount,
+    onInputDraftChange,
+    swapToAmount,
+    toSelectTokenAtom,
+  ]);
+  const [swapStepData] = useSwapStepsAtom();
+  const { selectSwapProToken } = useSwapActions().current;
+  const [swapProSelectToken] = useSwapProSelectTokenAtom();
+  const swapProFromToken = useSwapProInputToken();
+  const swapProToToken = useSwapProToToken();
+  const [swapProInputAmount, setSwapProInputAmount] =
+    useSwapProInputAmountAtom();
+  const [swapProDirection] = useSwapProDirectionAtom();
+  const [swapProTradeType] = useSwapProTradeTypeAtom();
+  const [swapProJumpToken] = useSwapProJumpTokenAtom();
+  const swapProAccount = useSwapProAccount({ syncAccountNetwork: true });
+  const tokenDetailActions = useTokenDetailActions();
+  const hasInFlightReviewWork = hasInFlightSwapReviewWork({
+    steps: swapStepData.steps,
+    preSwapData: swapStepData.preSwapData,
+  });
+  const hasInFlightReviewWorkRef = useRef(hasInFlightReviewWork);
+  hasInFlightReviewWorkRef.current = hasInFlightReviewWork;
+
+  const resetPendingReview = useCallback(() => {
+    invalidateSwapReview();
+    endGasAccountReviewSession();
+    setSwapBuildTxFetching(false);
+    void backgroundApiProxy.serviceGas.abortEstimateFee();
+    setSwapSteps({
+      steps: [],
+      preSwapData: {},
+    });
+  }, [
+    endGasAccountReviewSession,
+    invalidateSwapReview,
+    setSwapBuildTxFetching,
+    setSwapSteps,
+  ]);
+  const dialogClose = useCallback(
+    (reason: ISwapReviewCloseReason = 'user') => {
+      if (reason !== 'user') {
+        reviewAnalyticsRef.current?.close(reason);
+      }
+      invalidateSwapReview();
+      reviewQuoteAbortRef.current?.abort();
+      if (reviewDialogTimerRef.current !== undefined) {
+        clearTimeout(reviewDialogTimerRef.current);
+        reviewDialogTimerRef.current = undefined;
+        resetPendingReview();
+      }
+      void dialogRef.current?.close();
+    },
+    [invalidateSwapReview, resetPendingReview],
+  );
+  const shouldCloseReviewOnFocusLoss = useCallback(
+    () =>
+      shouldCloseSwapReviewOnFocusLoss({
+        isFocused: isFocusedRef.current,
+        isAppLocked: isAppLockedRef.current,
+        hasInFlightReviewWork: hasInFlightReviewWorkRef.current,
+        initialRootRouterCount: initialRootRouterCountRef.current,
+        currentRootRouterCount: getRootRoutersLength(),
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (shouldCloseReviewOnFocusLoss()) {
+      dialogClose('focusLost');
+    }
+  }, [dialogClose, isAppLocked, isFocused, shouldCloseReviewOnFocusLoss]);
+  useEffect(
+    () => () => {
+      dialogClose('reviewChanged');
+    },
+    [dialogClose],
+  );
+  useLayoutEffect(() => {
+    if (reviewContextKey === undefined) {
+      return;
+    }
+    return () => {
+      reviewGenerationRef.current += 1;
+      dialogClose('reviewChanged');
+      resetPendingReview();
+    };
+  }, [dialogClose, resetPendingReview, reviewContextKey]);
+
+  const swapFromTokenRef = useRef<ISwapToken | undefined>(undefined);
+  if (swapFromTokenRef.current !== fromSelectTokenAtom) {
+    swapFromTokenRef.current = fromSelectTokenAtom;
+  }
+  const swapToTokenRef = useRef<ISwapToken | undefined>(undefined);
+  if (swapToTokenRef.current !== toSelectTokenAtom) {
+    swapToTokenRef.current = toSelectTokenAtom;
+  }
+
+  const focusSwapPro = useMemo(() => {
+    return platformEnv.isNative && swapTypeSwitch === ESwapTabSwitchType.LIMIT;
+  }, [swapTypeSwitch]);
+  const [marketPresetTokenContext, setMarketPresetTokenContext] = useState<
+    IMarketPresetTokenContext | undefined
+  >(
+    () =>
+      swapInitParams?.marketPresetToken ?? swapProJumpToken.marketPresetToken,
+  );
+  const incomingMarketPresetToken =
+    swapInitParams?.marketPresetToken ?? swapProJumpToken.marketPresetToken;
+  const {
+    defaultTokensFromType,
+    isLoading,
+    speedConfig,
+    speedConfigReady,
+    balanceLoading,
+    isMEV,
+    hasEnoughBalance,
+    supportSpeedSwap,
+  } = useSwapProTokenInit(historyChannelIntent);
+
+  const isSwapProAccountContextReady = useMemo(() => {
+    if (!speedConfigReady || !swapProSelectToken || !swapProFromToken) {
+      return false;
+    }
+    if (swapProDirection === ESwapDirection.SELL) {
+      return equalTokenNoCaseSensitive({
+        token1: swapProFromToken,
+        token2: swapProSelectToken,
+      });
+    }
+    return defaultTokensFromType.some((token) =>
+      equalTokenNoCaseSensitive({
+        token1: token,
+        token2: swapProFromToken,
+      }),
+    );
+  }, [
+    defaultTokensFromType,
+    speedConfigReady,
+    swapProDirection,
+    swapProFromToken,
+    swapProSelectToken,
+  ]);
+
+  useEffect(() => {
+    if (incomingMarketPresetToken) {
+      setMarketPresetTokenContext(incomingMarketPresetToken);
+    }
+  }, [
+    incomingMarketPresetToken,
+    incomingMarketPresetToken?.contractAddress,
+    incomingMarketPresetToken?.isNative,
+    incomingMarketPresetToken?.networkId,
+  ]);
+
+  const isSwapProMarketPresetToken = useMemo(
+    () =>
+      !!(
+        focusSwapPro &&
+        marketPresetTokenContext &&
+        swapProSelectToken &&
+        equalTokenNoCaseSensitive({
+          token1: swapProSelectToken,
+          token2: marketPresetTokenContext,
+        })
+      ),
+    [focusSwapPro, marketPresetTokenContext, swapProSelectToken],
+  );
+  const swapProMarketPresetTokenContext = useMemo<
+    IMarketPresetTokenContext | undefined
+  >(() => {
+    if (
+      !focusSwapPro ||
+      swapProTradeType !== ESwapProTradeType.MARKET ||
+      !swapProSelectToken
+    ) {
+      return undefined;
+    }
+
+    if (isSwapProMarketPresetToken) {
+      return marketPresetTokenContext;
+    }
+
+    return {
+      networkId: swapProSelectToken.networkId,
+      contractAddress: swapProSelectToken.contractAddress,
+      isNative: swapProSelectToken.isNative,
+    };
+  }, [
+    focusSwapPro,
+    isSwapProMarketPresetToken,
+    marketPresetTokenContext,
+    swapProSelectToken,
+    swapProTradeType,
+  ]);
+  useEffect(() => {
+    if (
+      focusSwapPro &&
+      marketPresetTokenContext &&
+      swapProSelectToken &&
+      !isSwapProMarketPresetToken
+    ) {
+      setMarketPresetTokenContext(undefined);
+    }
+  }, [
+    focusSwapPro,
+    isSwapProMarketPresetToken,
+    marketPresetTokenContext,
+    swapProSelectToken,
+  ]);
+
+  const swapProMarketPresetTradeSide =
+    swapProDirection === ESwapDirection.SELL
+      ? EMarketPresetTradeSide.SELL
+      : EMarketPresetTradeSide.BUY;
+  const swapProMarketPresetSettings = useMarketPresetSettings({
+    networkId: swapProMarketPresetTokenContext?.networkId,
+    defaultSlippage: speedConfig?.slippage,
+    tradeSide: swapProMarketPresetTradeSide,
+    speedConfig,
+    speedConfigReady,
+  });
+  const isSwapProReviewMarketPresetEnabled =
+    focusSwapPro &&
+    swapProTradeType === ESwapProTradeType.MARKET &&
+    swapProMarketPresetSettings.enabled;
+  const showSwapProReviewCustomNetworkFeeOption =
+    isSwapProReviewMarketPresetEnabled
+      ? shouldShowMarketPresetReviewCustomNetworkFeeOption(
+          swapProMarketPresetSettings,
+        )
+      : undefined;
+  const swapProReviewDefaultNetworkFeeLevel = isSwapProReviewMarketPresetEnabled
+    ? swapProMarketPresetSettings.selectedNetworkFeeLevel
+    : undefined;
+  const swapProReviewDefaultCustomPriorityFee =
+    isSwapProReviewMarketPresetEnabled
+      ? swapProMarketPresetSettings.selectedPriorityFeeOverride
+      : undefined;
+  const isSwapProMarketPresetLoading =
+    focusSwapPro &&
+    swapProTradeType === ESwapProTradeType.MARKET &&
+    !!swapProMarketPresetTokenContext &&
+    swapProMarketPresetSettings.isLoading;
+  const marketPresetSwapOverrideToken = useMemo(() => {
+    if (swapTypeSwitch === ESwapTabSwitchType.STOCK) {
+      return undefined;
+    }
+    if (focusSwapPro) {
+      return swapProMarketPresetTokenContext;
+    }
+    return marketPresetTokenContext;
+  }, [
+    focusSwapPro,
+    marketPresetTokenContext,
+    swapProMarketPresetTokenContext,
+    swapTypeSwitch,
+  ]);
+
+  // Reactively resolve Market preset overrides based on which side the market token sits on.
+  // Lets Swap and Swap Pro pick up BUY vs SELL preset as the user flips sides.
+  useMarketPresetSwapOverridesEffect({
+    marketPresetToken: marketPresetSwapOverrideToken,
+    speedConfig: focusSwapPro ? speedConfig : undefined,
+    speedConfigReady: focusSwapPro ? speedConfigReady : undefined,
+  });
+  const currentQuoteRes = currentQuote;
+  const fromSelectToken = useMemo(() => {
+    if (focusSwapPro) {
+      return swapProFromToken;
+    }
+    return fromSelectTokenAtom;
+  }, [focusSwapPro, fromSelectTokenAtom, swapProFromToken]);
+  const toSelectToken = useMemo(() => {
+    if (focusSwapPro) {
+      return swapProToToken;
+    }
+    return toSelectTokenAtom;
+  }, [focusSwapPro, toSelectTokenAtom, swapProToToken]);
+
+  const fromTokenBalance = useMemo(() => {
+    if (focusSwapPro) {
+      return swapProFromToken?.balanceParsed;
+    }
+    return swapFromTokenBalance;
+  }, [focusSwapPro, swapFromTokenBalance, swapProFromToken?.balanceParsed]);
+  const fromSelectTokenAccountAddress = useMemo(() => {
+    if (!fromSelectToken || !('accountAddress' in fromSelectToken)) {
+      return undefined;
+    }
+    return fromSelectToken.accountAddress;
+  }, [fromSelectToken]);
+  const fallbackFromTokenBalance = useMemo(() => {
+    if (
+      !fromSelectToken?.balanceParsed ||
+      !fromSelectTokenAccountAddress ||
+      !swapFromAddressInfo.address ||
+      !equalsIgnoreCase(
+        fromSelectTokenAccountAddress,
+        swapFromAddressInfo.address,
+      )
+    ) {
+      return undefined;
+    }
+    return fromSelectToken.balanceParsed;
+  }, [
+    fromSelectTokenAccountAddress,
+    fromSelectToken?.balanceParsed,
+    swapFromAddressInfo.address,
+  ]);
+  const safeFromTokenBalanceAmount = useMemo(
+    () =>
+      getSwapSafeInputBalanceAmount({
+        balance: fromTokenBalance,
+        fallbackBalance: fallbackFromTokenBalance,
+      }),
+    [fallbackFromTokenBalance, fromTokenBalance],
+  );
+  const [swapNativeTokenReserveGas] = useSwapNativeTokenReserveGasAtom();
+  const swapSlippageRef = useRef(slippageItem);
+  if (swapSlippageRef.current !== slippageItem) {
+    swapSlippageRef.current = slippageItem;
+  }
+  const InTabDialog = useInTabDialog();
+  const InModalDialog = useInModalDialog();
+  const reviewDialogController = useMemo(() => {
+    if (pageType !== EPageType.modal) {
+      return InTabDialog;
+    }
+    // Native navigation headers live outside the page portal.
+    if (platformEnv.isNative) {
+      return Dialog;
+    }
+    return InModalDialog;
+  }, [InModalDialog, InTabDialog, pageType]);
+  const swapStepsRef = useRef<ISwapStep[]>([]);
+  if (
+    swapStepsRef.current !== swapStepData.steps ||
+    swapStepsRef.current.length !== swapStepData.steps.length
+  ) {
+    swapStepsRef.current = [...swapStepData.steps];
+  }
+
+  const quoteResultRef = useRef<IFetchQuoteResult | undefined>(undefined);
+  if (quoteResultRef.current !== swapStepData.quoteResult) {
+    quoteResultRef.current = swapStepData.quoteResult;
+  }
+
+  const selectedReviewTokensRef = useRef({
+    from: fromSelectToken,
+    to: toSelectToken,
+    multiplierStatus,
+  });
+  selectedReviewTokensRef.current = {
+    from: fromSelectToken,
+    to: toSelectToken,
+    multiplierStatus,
+  };
+
+  const preSwapDataRef = useRef<ISwapPreSwapData | undefined>(undefined);
+  if (preSwapDataRef.current !== swapStepData.preSwapData) {
+    preSwapDataRef.current = swapStepData.preSwapData;
+  }
+  const reviewInputIdentity = {
+    accountId: swapFromAddressInfo.accountInfo?.account?.id,
+    fromAddress: swapFromAddressInfo.address,
+    toAddress: toAddressInfo.address,
+    fromToken: [
+      fromSelectToken?.networkId,
+      fromSelectToken?.contractAddress,
+      fromSelectToken?.balanceMultiplier,
+    ],
+    toToken: [
+      toSelectToken?.networkId,
+      toSelectToken?.contractAddress,
+      toSelectToken?.balanceMultiplier,
+    ],
+    fromAmount: fromTokenAmount.value,
+    toAmount: swapToAmount.value,
+  };
+  const reviewInputIdentityRef = useRef(reviewInputIdentity);
+  reviewInputIdentityRef.current = reviewInputIdentity;
+
   const onSelectToken = useCallback(
-    (type: ESwapDirectionType) => {
+    (type: ESwapDirectionType, autoSearch?: boolean) => {
+      dismissKeyboard();
       navigation.pushModal(EModalRoutes.SwapModal, {
         screen: EModalSwapRoutes.SwapTokenSelect,
         params: {
           type,
-          storeName:
-            pageType === EPageType.modal
-              ? EJotaiContextStoreNames.swapModal
-              : EJotaiContextStoreNames.swap,
+          storeName,
+          autoSearch,
         },
       });
     },
-    [navigation, pageType],
+    [navigation, storeName],
   );
+
+  const onProSelectToken = useCallback(
+    (autoSearch?: boolean) => {
+      dismissKeyboard();
+      navigation.pushModal(EModalRoutes.SwapModal, {
+        screen: EModalSwapRoutes.SwapProSelectToken,
+        params: {
+          storeName,
+          autoSearch,
+        },
+      });
+    },
+    [navigation, storeName],
+  );
+
+  const openProMarketDetail = useCallback(
+    (resolvedToken: ISwapToken) => {
+      dismissKeyboard();
+      // Clear token detail before navigation to avoid stale data
+      tokenDetailActions.current.clearTokenDetail();
+      navigation.pushModal(EModalRoutes.SwapModal, {
+        screen: EModalSwapRoutes.SwapProMarketDetail,
+        params: {
+          tokenAddress: resolvedToken.contractAddress,
+          network: resolvedToken.networkId,
+          isNative: resolvedToken.isNative,
+          ...(resolvedToken.isStock
+            ? { stockId: resolveMarketStockId(resolvedToken) }
+            : undefined),
+          from: EEnterWay.SwapPro,
+          disableTrade: true,
+          showFavoriteButton: false,
+        },
+      });
+    },
+    [navigation, tokenDetailActions],
+  );
+  const { onOpenMarketDetail: onProMarketDetail } = useSwapMarketDetailToken({
+    token: swapProSelectToken,
+    onOpen: openProMarketDetail,
+  });
+
   const onSelectRecentTokenPairs = useCallback(
     ({
-      fromToken,
-      toToken,
+      fromToken: fromTokenPair,
+      toToken: toTokenPair,
     }: {
       fromToken: ISwapToken;
       toToken: ISwapToken;
     }) => {
-      void selectFromToken(fromToken, true);
-      void selectToToken(toToken);
+      void selectRecentTokenPair({
+        fromToken: fromTokenPair,
+        toToken: toTokenPair,
+      });
+      defaultLogger.swap.selectToken.selectToken({
+        selectFrom: ESwapSelectTokenSource.RECENT_SELECT,
+        tokenListType: getSwapAnalyticsTokenListType({
+          swapType: swapTypeSwitch,
+        }),
+      });
     },
-    [selectFromToken, selectToToken],
+    [selectRecentTokenPair, swapTypeSwitch],
   );
   const onOpenProviderList = useCallback(() => {
+    dismissKeyboard();
     navigation.pushModal(EModalRoutes.SwapModal, {
       screen: EModalSwapRoutes.SwapProviderSelect,
       params: {
-        storeName:
-          pageType === EPageType.modal
-            ? EJotaiContextStoreNames.swapModal
-            : EJotaiContextStoreNames.swap,
+        storeName,
       },
     });
-  }, [navigation, pageType]);
+  }, [navigation, storeName]);
 
   const onToAnotherAddressModal = useCallback(() => {
+    dismissKeyboard();
     navigation.pushModal(EModalRoutes.SwapModal, {
       screen: EModalSwapRoutes.SwapToAnotherAddress,
       params: {
-        address: toAddressInfo.address,
-        storeName:
-          pageType === EPageType.modal
-            ? EJotaiContextStoreNames.swapModal
-            : EJotaiContextStoreNames.swap,
+        storeName,
       },
     });
-  }, [navigation, pageType, toAddressInfo.address]);
+  }, [navigation, storeName]);
 
-  const onBuildTx = useCallback(async () => {
-    await buildTx();
-  }, [buildTx]);
+  const refreshAction = useCallback(() => {
+    void quoteAction(
+      swapSlippageRef.current,
+      swapFromAddressInfo?.address,
+      swapFromAddressInfo?.accountInfo?.account?.id,
+      undefined,
+      undefined,
+      quoteResult?.kind ?? ESwapQuoteKind.SELL,
+      undefined,
+      toAddressInfo?.address,
+    );
+  }, [
+    quoteAction,
+    swapFromAddressInfo?.address,
+    swapFromAddressInfo?.accountInfo?.account?.id,
+    quoteResult?.kind,
+    toAddressInfo?.address,
+  ]);
 
-  const onApprove = useCallback(
-    async (amount: string, isMax?: boolean, shoutResetApprove?: boolean) => {
-      if (shoutResetApprove) {
-        await approveTx(swapApproveResetValue, isMax, amount);
-      } else {
-        await approveTx(amount, isMax);
+  const reserveGasFormatter: INumberFormatProps = useMemo(() => {
+    return {
+      formatter: 'balance',
+      formatterOptions: {
+        tokenSymbol: fromSelectToken?.symbol,
+      },
+    };
+  }, [fromSelectToken?.symbol]);
+
+  const shouldReserveFromTokenGas = shouldReserveSwapGas(fromSelectToken);
+  const checkNativeTokenGasToast = useCallback(() => {
+    let maxAmount = safeFromTokenBalanceAmount;
+    if (!maxAmount) {
+      return undefined;
+    }
+    if (shouldReserveFromTokenGas) {
+      const reserveGas = swapNativeTokenReserveGas.find(
+        (item) => item.networkId === fromSelectToken?.networkId,
+      )?.reserveGas;
+      const reserveGasBN = new BigNumber(reserveGas ?? '');
+      if (
+        reserveGasBN.isFinite() &&
+        !reserveGasBN.isNaN() &&
+        reserveGasBN.gt(0)
+      ) {
+        maxAmount = BigNumber.max(
+          0,
+          maxAmount.minus(reserveGasBN),
+        ).decimalPlaces(
+          Number(fromSelectToken?.decimals ?? 6),
+          BigNumber.ROUND_DOWN,
+        );
+      }
+      let reserveGasFormatted: string | undefined | number = reserveGas;
+      if (reserveGas) {
+        reserveGasFormatted = numberFormat(
+          reserveGas.toString(),
+          reserveGasFormatter,
+        );
+      }
+      const message = intl.formatMessage(
+        {
+          id: reserveGasFormatted
+            ? ETranslations.swap_native_token_max_tip_already
+            : ETranslations.swap_native_token_max_tip,
+        },
+        {
+          num_token: reserveGasFormatted,
+        },
+      );
+      Toast.message({
+        title: message,
+      });
+    }
+    return maxAmount;
+  }, [
+    safeFromTokenBalanceAmount,
+    shouldReserveFromTokenGas,
+    fromSelectToken?.networkId,
+    fromSelectToken?.decimals,
+    swapNativeTokenReserveGas,
+    intl,
+    reserveGasFormatter,
+  ]);
+
+  const onBalanceMaxPress = useCallback(() => {
+    // XMR fees are known once the exact provider transfer has been built.
+    if (
+      multiplierStatus !== 'ready' ||
+      isXmrSwapNetwork(fromSelectToken?.networkId)
+    )
+      return;
+    const maxAmount = checkNativeTokenGasToast();
+    if (!maxAmount || maxAmount.isNaN() || !maxAmount.isFinite()) {
+      return;
+    }
+    if (!fromSelectToken) return;
+    const maxRawAmount = maxAmount
+      .decimalPlaces(fromSelectToken.decimals, BigNumber.ROUND_DOWN)
+      .toFixed();
+    const maxAmountSnapshot = buildSwapMaxAmountSnapshot({
+      rawAmount: maxRawAmount,
+      token: fromSelectToken,
+      accountId: focusSwapPro
+        ? swapProAccount.result?.id
+        : swapFromAddressInfo.accountInfo?.account?.id,
+      accountAddress: focusSwapPro
+        ? swapProAccount.result?.addressDetail.address
+        : swapFromAddressInfo.address,
+    });
+    if (!maxAmountSnapshot) return;
+    if (focusSwapPro && swapProTradeType === ESwapProTradeType.MARKET) {
+      setSwapProInputAmount(maxAmountSnapshot.displayAmount, maxAmountSnapshot);
+    } else {
+      setSwapUserInputAmount(ESwapDirectionType.FROM, {
+        value: maxAmountSnapshot.displayAmount,
+        isInput: true,
+        maxAmountSnapshot,
+      });
+    }
+  }, [
+    checkNativeTokenGasToast,
+    multiplierStatus,
+    focusSwapPro,
+    fromSelectToken,
+    swapFromAddressInfo.address,
+    swapFromAddressInfo.accountInfo?.account?.id,
+    swapProAccount.result?.addressDetail.address,
+    swapProAccount.result?.id,
+    setSwapUserInputAmount,
+    setSwapProInputAmount,
+    swapProTradeType,
+  ]);
+
+  const onSelectPercentageStage = useCallback(
+    (stage: number) => {
+      if (stage === 100) {
+        onBalanceMaxPress();
+        return;
+      }
+      // The token multiplier must be ready before a share of the balance can
+      // be shown in display units.
+      if (!safeFromTokenBalanceAmount || multiplierStatus !== 'ready') {
+        return;
+      }
+      // A share of the balance is only as precise as the balance the user
+      // reads, the same grid the Pro slider drags on. Filling every token
+      // decimal gives an amount too long to read; 100% above is the one stage
+      // that must be exact.
+      const displayAmount = calcSwapPercentageStageAmount({
+        percent: stage,
+        availableBalance: safeFromTokenBalanceAmount,
+        decimals: fromSelectToken?.decimals,
+        balanceMultiplier: fromSelectToken?.balanceMultiplier,
+      });
+      if (
+        displayAmount !== undefined &&
+        validateAmountInput(
+          displayAmount,
+          getSwapDisplayDecimals(
+            fromSelectToken?.decimals,
+            fromSelectToken?.balanceMultiplier,
+          ),
+        )
+      ) {
+        if (focusSwapPro && swapProTradeType === ESwapProTradeType.MARKET) {
+          setSwapProInputAmount(displayAmount);
+        } else {
+          setSwapUserInputAmount(ESwapDirectionType.FROM, {
+            value: displayAmount,
+            isInput: true,
+          });
+        }
       }
     },
-    [approveTx],
+    [
+      safeFromTokenBalanceAmount,
+      fromSelectToken,
+      multiplierStatus,
+      focusSwapPro,
+      swapProTradeType,
+      onBalanceMaxPress,
+      setSwapProInputAmount,
+      setSwapUserInputAmount,
+    ],
   );
 
-  const onWrapped = useCallback(async () => {
-    await wrappedTx();
-  }, [wrappedTx]);
+  const isWrapped = useMemo(
+    () =>
+      checkWrappedTokenPair({
+        fromToken: fromSelectToken,
+        toToken: toSelectToken,
+      }) || currentQuoteRes?.isWrapped,
+    [fromSelectToken, toSelectToken, currentQuoteRes?.isWrapped],
+  );
 
-  return (
-    <ScrollView>
-      <YStack
-        testID="swap-content-container"
-        flex={1}
-        marginHorizontal="auto"
-        width="100%"
-        maxWidth={pageType === EPageType.modal ? '100%' : 480}
-      >
+  const supportPreBuild = supportsSwapReviewPreBuild({
+    quote: currentQuoteRes,
+    fromToken: fromSelectToken,
+    toToken: toSelectToken,
+  });
+
+  const reviewStepTexts = useMemo(
+    () => ({
+      wrap: intl.formatMessage({
+        id: ETranslations.swap_page_button_wrap,
+      }),
+      approveAndSwap: intl.formatMessage({
+        id: ETranslations.swap_page_approve_and_swap,
+      }),
+      approveAndSign: intl.formatMessage({
+        id: ETranslations.swap_page_approve_and_sign,
+      }),
+      revokeApprove: intl.formatMessage(
+        {
+          id: ETranslations.global_revoke_approve,
+        },
+        {
+          symbol: fromSelectToken?.symbol,
+        },
+      ),
+      approveToken: intl.formatMessage(
+        {
+          id: ETranslations.swap_page_approve_button,
+        },
+        {
+          token: fromSelectToken?.symbol,
+        },
+      ),
+      approveTokenWithTarget: intl.formatMessage(
+        {
+          id: ETranslations.swap_page_approve_button,
+        },
+        {
+          token: fromSelectToken?.symbol,
+          target: currentQuoteRes?.info.providerName,
+        },
+      ),
+      signAndSubmit: intl.formatMessage({
+        id: ETranslations.swap_review_sign_and_submit,
+      }),
+      sign: intl.formatMessage({
+        id: ETranslations.global_sign,
+      }),
+      confirmSwap: intl.formatMessage({
+        id: ETranslations.swap_review_confirm_swap,
+      }),
+      swap: intl.formatMessage({
+        id: ETranslations.global_swap,
+      }),
+    }),
+    [currentQuoteRes?.info.providerName, fromSelectToken?.symbol, intl],
+  );
+
+  const parseQuoteResultToSteps = useCallback(
+    (
+      stockReviewToken?: ISwapToken,
+      reviewTokens?: ISwapReviewTokens,
+      scaledLimitAmounts?: ISwapLimitRawAmounts,
+    ) => {
+      if (!currentQuoteRes) {
+        return;
+      }
+
+      const isSwapProMarket = Boolean(
+        focusSwapPro && swapProTradeType === ESwapProTradeType.MARKET,
+      );
+      const reviewTokenAmounts = resolveSwapReviewTokenAmounts({
+        isSwapProMarket,
+        swapProInputAmount,
+        swapFromAmount: fromTokenAmount.value,
+        swapToAmount: swapToAmount.value,
+        quoteToAmount: currentQuoteRes.toAmount,
+      });
+      const limitFromAmount =
+        fromSelectToken && reviewTokenAmounts.fromTokenAmount
+          ? getSwapRawInputAmount(
+              reviewTokenAmounts.fromTokenAmount,
+              fromSelectToken,
+              'down',
+            )
+          : undefined;
+      const limitToAmount =
+        toSelectToken && reviewTokenAmounts.toTokenAmount
+          ? getSwapRawInputAmount(
+              reviewTokenAmounts.toTokenAmount,
+              toSelectToken,
+              'up',
+            )
+          : undefined;
+
+      const reviewRateDifference = isSwapProMarket
+        ? buildSwapRateDifference({
+            fromTokenPrice: fromSelectToken?.price,
+            toTokenPrice: toSelectToken?.price,
+            fromTokenCurrency: fromSelectToken?.currency,
+            toTokenCurrency: toSelectToken?.currency,
+            defaultTokenCurrency: settingsPersistAtom.currencyInfo.id,
+            currencyMap,
+            instantRate: getSwapDisplayRate(
+              currentQuoteRes.instantRate ?? '',
+              fromSelectToken?.balanceMultiplier,
+              toSelectToken?.balanceMultiplier,
+            ),
+          })
+        : rateDifference;
+      const shouldFallback =
+        SwapBuildShouldFallBackNetworkIds.includes(
+          fromSelectToken?.networkId ?? '',
+        ) || isCustomRpcUnavailable;
+
+      const nextReviewState = buildSwapReviewState({
+        accountId: swapFromAddressInfo.accountInfo?.account?.id,
+        networkId: swapFromAddressInfo.networkId,
+        batchApproveAndSwapEnabled:
+          settingsPersistAtom.swapBatchApproveAndSwap &&
+          (!shouldFallback || currentQuoteRes.expiredTime === undefined),
+        fromToken: fromSelectToken,
+        toToken: toSelectToken,
+        stockReviewToken,
+        reviewTokens,
+        fromTokenAmount:
+          scaledLimitAmounts?.fromTokenAmount ??
+          (currentQuoteRes.protocol === EProtocolOfExchange.LIMIT
+            ? limitFromAmount
+            : undefined) ??
+          currentQuoteRes.fromAmount ??
+          limitFromAmount,
+        toTokenAmount:
+          scaledLimitAmounts?.toTokenAmount ??
+          (currentQuoteRes.protocol === EProtocolOfExchange.LIMIT &&
+          !isSwapProMarket
+            ? limitToAmount
+            : undefined) ??
+          currentQuoteRes.toAmount ??
+          limitToAmount,
+        quoteResult: currentQuoteRes,
+        swapType: getSwapExecutionTypeFromQuoteResult(currentQuoteRes),
+        shouldFallback,
+        supportPreBuild,
+        slippage: swapSlippageRef.current.value,
+        rateDifference: reviewRateDifference,
+        defaultTokenCurrency: settingsPersistAtom.currencyInfo.id,
+        currencyMap,
+        texts: reviewStepTexts,
+      });
+
+      setSwapSteps({
+        steps: [...nextReviewState.steps],
+        preSwapData: {
+          ...nextReviewState.preSwapData,
+          reviewQuoteExpiryKey: generateUUID(),
+        },
+        quoteResult: { ...(nextReviewState.quoteResult as IFetchQuoteResult) },
+      });
+    },
+    [
+      currentQuoteRes,
+      setSwapSteps,
+      fromSelectToken,
+      toSelectToken,
+      focusSwapPro,
+      swapProTradeType,
+      swapProInputAmount,
+      fromTokenAmount.value,
+      swapToAmount.value,
+      swapFromAddressInfo.accountInfo?.account?.id,
+      swapFromAddressInfo.networkId,
+      settingsPersistAtom.swapBatchApproveAndSwap,
+      settingsPersistAtom.currencyInfo.id,
+      currencyMap,
+      supportPreBuild,
+      isCustomRpcUnavailable,
+      rateDifference,
+      reviewStepTexts,
+    ],
+  );
+  const onActionHandler = useCallback(
+    (isQuoteValid?: ISwapReviewQuoteValidity) => {
+      const data = preSwapDataRef.current;
+      const selected = selectedReviewTokensRef.current;
+      if (
+        data &&
+        (selected.multiplierStatus !== 'ready' ||
+          !isSwapReviewMultiplierCurrent(data.fromToken, selected.from) ||
+          !isSwapReviewMultiplierCurrent(data.toToken, selected.to))
+      ) {
+        dialogClose('reviewChanged');
+        Toast.message({
+          title: intl.formatMessage({
+            id: ETranslations.global_unknown_error_retry_message,
+          }),
+        });
+        return;
+      }
+      if (
+        (!isQuoteValid || isQuoteValid()) &&
+        swapStepsRef.current.length > 0 &&
+        preSwapDataRef.current &&
+        quoteResultRef.current
+      ) {
+        markCurrentGasAccountReviewSubmitted();
+        void preSwapStepsStart({
+          steps: swapStepsRef.current,
+          preSwapData: preSwapDataRef.current,
+          quoteResult: quoteResultRef.current,
+          isQuoteValid,
+        });
+      }
+    },
+    [
+      dialogClose,
+      intl,
+      markCurrentGasAccountReviewSubmitted,
+      preSwapStepsStart,
+    ],
+  );
+
+  const onActionHandlerBefore = useCallback(
+    (
+      isQuoteValid?: ISwapReviewQuoteValidity,
+      onCancelConfirmation?: () => void,
+    ) => {
+      if (isQuoteValid && !isQuoteValid()) {
+        return;
+      }
+      const reviewQuote = quoteResultRef.current;
+      if (reviewQuote?.networkCostExceedInfo && !reviewQuote.allowanceResult) {
+        let percentage = reviewQuote.networkCostExceedInfo?.exceedPercent;
+        const netCost = new BigNumber(
+          reviewQuote.networkCostExceedInfo?.cost ?? '0',
+        );
+        if (
+          reviewQuote.protocol === EProtocolOfExchange.LIMIT &&
+          netCost.gt(0)
+        ) {
+          const rawToAmount = new BigNumber(
+            preSwapDataRef.current?.toTokenAmount ?? '',
+          );
+          const calculateNetworkCostExceedPercent = rawToAmount.gt(0)
+            ? netCost.dividedBy(rawToAmount)
+            : undefined;
+          if (calculateNetworkCostExceedPercent?.lte(0.1)) {
+            onActionHandler(isQuoteValid);
+            return;
+          }
+          percentage =
+            calculateNetworkCostExceedPercent?.multipliedBy(100).toFixed(2) ??
+            percentage;
+        }
+        const reviewGeneration = reviewGenerationRef.current;
+        let confirmed = false;
+        Dialog.confirm({
+          title: intl.formatMessage({
+            id: ETranslations.swap_network_cost_dialog_title,
+          }),
+          description: intl.formatMessage(
+            {
+              id: ETranslations.swap_network_cost_dialog_description,
+            },
+            {
+              number: ` ${percentage}%`,
+            },
+          ),
+          renderContent: (
+            <TransactionLossNetworkFeeExceedDialog
+              protocol={reviewQuote.protocol ?? EProtocolOfExchange.SWAP}
+              networkCostExceedInfo={{
+                ...reviewQuote.networkCostExceedInfo,
+                exceedPercent: percentage,
+              }}
+            />
+          ),
+          onConfirmText: intl.formatMessage({
+            id: ETranslations.global_continue,
+          }),
+          onConfirm: () => {
+            if (
+              reviewGeneration === reviewGenerationRef.current &&
+              quoteResultRef.current === reviewQuote
+            ) {
+              confirmed = true;
+              onActionHandler(isQuoteValid);
+            }
+          },
+          onClose: () => {
+            if (!confirmed) onCancelConfirmation?.();
+          },
+        });
+      } else {
+        onActionHandler(isQuoteValid);
+      }
+    },
+    [intl, onActionHandler],
+  );
+
+  const handleConfirm = useCallback(
+    async (
+      isQuoteValid?: ISwapReviewQuoteValidity,
+      onCancelConfirmation?: () => void,
+    ) => {
+      onActionHandlerBefore(isQuoteValid, onCancelConfirmation);
+    },
+    [onActionHandlerBefore],
+  );
+
+  const onPreSwapClose = useCallback(
+    (reviewGeneration: number) => {
+      if (reviewGeneration !== reviewGenerationRef.current) {
+        return;
+      }
+      endGasAccountReviewSession();
+      dialogClose();
+      setSwapBuildTxFetching(false);
+      void backgroundApiProxy.serviceGas.abortEstimateFee();
+      setTimeout(() => {
+        if (reviewGeneration !== reviewGenerationRef.current) {
+          return;
+        }
+        setSwapSteps({
+          steps: [],
+          preSwapData: {},
+        });
+      }, 100);
+    },
+    [
+      setSwapBuildTxFetching,
+      endGasAccountReviewSession,
+      dialogClose,
+      setSwapSteps,
+    ],
+  );
+
+  const handleSelectAccountClick = useCallback(() => {
+    dismissKeyboard();
+    navigation.pushModal(EModalRoutes.AccountManagerStacks, {
+      screen: EAccountManagerStacksRoutes.AccountSelectorStack,
+      params: {
+        num: 0,
+        sceneName: EAccountSelectorSceneName.swap,
+        editable: true,
+        linkNetwork: true,
+      },
+    });
+  }, [navigation]);
+
+  const onPreSwap = useCallback(
+    (stockReviewToken?: ISwapToken, reviewTokens?: ISwapReviewTokens) => {
+      if (reviewDialogTimerRef.current !== undefined) {
+        return;
+      }
+      if (focusSwapPro && !swapProAccount?.result?.addressDetail.address) {
+        handleSelectAccountClick();
+        return;
+      }
+      if (isSwapProMarketPresetLoading) {
+        return;
+      }
+      if (
+        multiplierStatus !== 'ready' ||
+        !currentQuoteRes ||
+        (focusSwapPro &&
+          swapProTradeType === ESwapProTradeType.MARKET &&
+          !canPreviewSwapProMarketQuote(
+            currentQuoteRes,
+            swapProAccount?.result?.addressDetail.address,
+            swapProAccount?.result?.id,
+          )) ||
+        !isSwapReviewMultiplierCurrent(
+          currentQuoteRes.fromTokenInfo,
+          fromSelectToken,
+        ) ||
+        !isSwapReviewMultiplierCurrent(
+          currentQuoteRes.toTokenInfo,
+          toSelectToken,
+        )
+      ) {
+        return;
+      }
+      const initialReviewIdentity = reviewInputIdentityRef.current;
+      const isScaledLimit =
+        currentQuoteRes.protocol === EProtocolOfExchange.LIMIT &&
+        hasScaledSwapLimitPair(fromSelectToken, toSelectToken);
+      const scaledLimitAmounts = isScaledLimit
+        ? readScaledSwapLimitReviewAmounts(
+            currentQuoteRes,
+            initialReviewIdentity.fromAddress,
+            initialReviewIdentity.accountId,
+            initialReviewIdentity.toAddress,
+          )
+        : undefined;
+      if (isScaledLimit && !scaledLimitAmounts) return;
+      if (!focusSwapPro) {
+        cleanQuoteInterval();
+        setSwapShouldRefreshQuote(true);
+      }
+      reviewGenerationRef.current += 1;
+      reviewQuoteAbortRef.current?.abort();
+      reviewSlippageEditedRef.current = false;
+      beginSwapReview();
+      const reviewGeneration = reviewGenerationRef.current;
+      const refreshReviewQuote = async () => {
+        const oldQuote = quoteResultRef.current;
+        const oldData = preSwapDataRef.current;
+        const fromToken = oldData?.fromToken;
+        const reviewToToken = oldData?.toToken;
+        const isCurrent = () =>
+          reviewGeneration === reviewGenerationRef.current &&
+          isEqual(initialReviewIdentity, reviewInputIdentityRef.current) &&
+          quoteResultRef.current === oldQuote &&
+          canRefreshSwapReviewSteps(swapStepsRef.current);
+        if (
+          !oldQuote ||
+          !oldData ||
+          !fromToken ||
+          !reviewToToken ||
+          hasSubmittedSwapReviewOrder(oldData) ||
+          !isCurrent() ||
+          !quoteActionLock.fromToken ||
+          !quoteActionLock.toToken ||
+          !equalTokenNoCaseSensitive({
+            token1: quoteActionLock.fromToken,
+            token2: fromToken,
+          }) ||
+          !equalTokenNoCaseSensitive({
+            token1: quoteActionLock.toToken,
+            token2: reviewToToken,
+          }) ||
+          !isSwapReviewMultiplierCurrent(
+            quoteActionLock.fromToken,
+            fromToken,
+          ) ||
+          !isSwapReviewMultiplierCurrent(
+            quoteActionLock.toToken,
+            reviewToToken,
+          ) ||
+          quoteActionLock.accountId !== initialReviewIdentity.accountId ||
+          quoteActionLock.address !== initialReviewIdentity.fromAddress ||
+          quoteActionLock.receivingAddress !== initialReviewIdentity.toAddress
+        ) {
+          throw new OneKeyLocalError(
+            intl.formatMessage({
+              id: ETranslations.global_unknown_error_retry_message,
+            }),
+          );
+        }
+        const controller = new AbortController();
+        reviewQuoteAbortRef.current = controller;
+        const customSlippage =
+          reviewSlippageEditedRef.current ||
+          quoteActionLock.slippageItem?.key === ESwapSlippageSegmentKey.CUSTOM;
+        const currentSlippage =
+          oldData.slippage ?? swapSlippageRef.current.value;
+        try {
+          const freshQuote = await fetchSwapReviewQuote({
+            expectedQuote: oldQuote,
+            signal: controller.signal,
+            getErrorMessage: () =>
+              intl.formatMessage({
+                id: ETranslations.global_unknown_error_retry_message,
+              }),
+            params: {
+              source: quoteActionLock.source,
+              fromToken,
+              toToken: reviewToToken,
+              fromTokenAmount: quoteActionLock.rawFromTokenAmount,
+              toTokenAmount: quoteActionLock.rawToTokenAmount,
+              userAddress: quoteActionLock.address,
+              receivingAddress: quoteActionLock.receivingAddress,
+              accountId: quoteActionLock.accountId,
+              incognito: quoteActionLock.incognito,
+              kind: quoteActionLock.kind,
+              protocol: quoteActionLock.type ?? ESwapTabSwitchType.SWAP,
+              ...(scaledLimitAmounts
+                ? {
+                    userMarketPriceRate:
+                      getSwapLimitRateFromRawAmounts(scaledLimitAmounts),
+                  }
+                : {}),
+              slippagePercentage: currentSlippage,
+              autoSlippage: !customSlippage,
+            },
+          });
+          if (controller.signal.aborted) {
+            throw new OneKeyLocalError({ autoToast: false });
+          }
+          if (!isCurrent()) {
+            throw new OneKeyLocalError(
+              intl.formatMessage({
+                id: ETranslations.global_unknown_error_retry_message,
+              }),
+            );
+          }
+          const freshSlippage = customSlippage
+            ? currentSlippage
+            : (freshQuote.autoSuggestedSlippage ?? swapSlippageAutoValue);
+          const freshExpiryKey = generateUUID();
+          const freshSupportPreBuild = supportsSwapReviewPreBuild({
+            quote: freshQuote,
+            fromToken,
+            toToken: reviewToToken,
+          });
+          const freshShouldFallback =
+            SwapBuildShouldFallBackNetworkIds.includes(fromToken.networkId) ||
+            isCustomRpcUnavailable;
+          const buildFreshReviewState = (
+            quote: IFetchQuoteResult,
+            shouldFallback: boolean,
+          ) => {
+            const state = buildSwapReviewState({
+              accountId: initialReviewIdentity.accountId,
+              networkId: fromToken.networkId,
+              batchApproveAndSwapEnabled:
+                settingsPersistAtom.swapBatchApproveAndSwap &&
+                (!shouldFallback || quote.expiredTime === undefined),
+              fromToken,
+              toToken: reviewToToken,
+              fromTokenAmount:
+                scaledLimitAmounts?.fromTokenAmount ?? quote.fromAmount,
+              toTokenAmount:
+                scaledLimitAmounts?.toTokenAmount ?? quote.toAmount,
+              quoteResult: quote,
+              swapType: getSwapExecutionTypeFromQuoteResult(quote),
+              shouldFallback,
+              supportPreBuild: freshSupportPreBuild,
+              slippage: freshSlippage,
+              defaultTokenCurrency: settingsPersistAtom.currencyInfo.id,
+              currencyMap,
+              texts: reviewStepTexts,
+            });
+            return {
+              ...state,
+              preSwapData: {
+                ...state.preSwapData,
+                reviewQuoteExpiryKey: freshExpiryKey,
+              },
+            };
+          };
+          const freshReview = buildFreshReviewState(
+            freshQuote,
+            freshShouldFallback,
+          );
+          if (
+            freshSupportPreBuild &&
+            freshReview.preSwapData.supportNetworkFeeLevel
+          ) {
+            await rebuildSwapWithSlippage({
+              slippagePercentage: freshSlippage,
+              preserveSlippageMode: true,
+              freshQuoteUsesCustomSlippage: false,
+              freshQuote,
+              freshQuoteShouldFallback: freshShouldFallback,
+              buildFreshReviewState,
+            });
+          } else {
+            setSwapSteps((prev) => {
+              if (
+                !isCurrent() ||
+                prev.quoteResult !== oldQuote ||
+                !canRefreshSwapReviewSteps(prev.steps)
+              )
+                return prev;
+              return {
+                ...prev,
+                ...freshReview,
+              };
+            });
+          }
+        } finally {
+          if (reviewQuoteAbortRef.current === controller)
+            reviewQuoteAbortRef.current = undefined;
+        }
+      };
+      const reviewAnalytics = createSwapReviewAnalytics({
+        swapSource: analyticsSwapSource,
+      });
+      reviewAnalyticsRef.current?.close('reviewChanged');
+      reviewAnalyticsRef.current = reviewAnalytics;
+      let analyticsCreateFrom = 'swapPage';
+      if (isMarketEmbeddedSwap) {
+        analyticsCreateFrom = 'marketDex';
+      } else if (focusSwapPro) {
+        analyticsCreateFrom = 'swapPro';
+      } else if (pageType === EPageType.modal) {
+        analyticsCreateFrom = 'modal';
+      }
+      const closeReview = () => {
+        reviewAnalytics.close('user');
+        onPreSwapClose(reviewGeneration);
+      };
+      beginGasAccountReviewSession();
+      parseQuoteResultToSteps(
+        stockReviewToken,
+        reviewTokens,
+        scaledLimitAmounts,
+      );
+      setSwapBuildTxFetching(true);
+      reviewDialogTimerRef.current = setTimeout(() => {
+        if (reviewGeneration !== reviewGenerationRef.current) {
+          return;
+        }
+        reviewDialogTimerRef.current = undefined;
+        if (shouldCloseReviewOnFocusLoss()) {
+          resetPendingReview();
+          return;
+        }
+        dialogRef.current = reviewDialogController.show({
+          onCloseStart: () => {
+            if (reviewGeneration === reviewGenerationRef.current) {
+              reviewQuoteAbortRef.current?.abort();
+              invalidateSwapReview();
+            }
+          },
+          onClose: closeReview,
+          title: intl.formatMessage({
+            id: ETranslations.global_review_order,
+          }),
+          showFooter: false,
+          renderContent: (
+            <AccountSelectorProviderMirror
+              config={{
+                sceneName: EAccountSelectorSceneName.swap,
+                sceneUrl: '',
+              }}
+              enabledNum={[0, 1]}
+            >
+              <SwapProviderMirror storeName={storeName}>
+                <PreSwapDialogContent
+                  reviewAnalytics={reviewAnalytics}
+                  analyticsCreateFrom={analyticsCreateFrom}
+                  isSwapPro={focusSwapPro}
+                  preSwapBeforeStepActions={preSwapBeforeStepActions}
+                  preSwapStepsStart={preSwapStepsStart}
+                  rebuildReviewWithSlippage={rebuildReviewWithSlippage}
+                  refreshReviewQuote={
+                    !focusSwapPro &&
+                    !isMarketEmbeddedSwap &&
+                    (currentQuoteRes.protocol === undefined ||
+                      currentQuoteRes.protocol === EProtocolOfExchange.SWAP)
+                      ? refreshReviewQuote
+                      : undefined
+                  }
+                  defaultNetworkFeeLevel={swapProReviewDefaultNetworkFeeLevel}
+                  defaultCustomPriorityFee={
+                    swapProReviewDefaultCustomPriorityFee
+                  }
+                  showCustomNetworkFeeOption={
+                    showSwapProReviewCustomNetworkFeeOption
+                  }
+                  onDone={closeReview}
+                  onConfirm={handleConfirm}
+                />
+              </SwapProviderMirror>
+            </AccountSelectorProviderMirror>
+          ),
+          showCancelButton: false,
+          showConfirmButton: false,
+        });
+      }, 100);
+    },
+    [
+      focusSwapPro,
+      swapProAccount?.result?.addressDetail.address,
+      swapProAccount?.result?.id,
+      swapProTradeType,
+      canPreviewSwapProMarketQuote,
+      readScaledSwapLimitReviewAmounts,
+      isSwapProMarketPresetLoading,
+      currentQuoteRes,
+      multiplierStatus,
+      fromSelectToken,
+      toSelectToken,
+      beginGasAccountReviewSession,
+      parseQuoteResultToSteps,
+      setSwapBuildTxFetching,
+      handleSelectAccountClick,
+      cleanQuoteInterval,
+      setSwapShouldRefreshQuote,
+      reviewDialogController,
+      onPreSwapClose,
+      intl,
+      preSwapBeforeStepActions,
+      preSwapStepsStart,
+      rebuildReviewWithSlippage,
+      swapProReviewDefaultCustomPriorityFee,
+      swapProReviewDefaultNetworkFeeLevel,
+      showSwapProReviewCustomNetworkFeeOption,
+      handleConfirm,
+      storeName,
+      resetPendingReview,
+      shouldCloseReviewOnFocusLoss,
+      beginSwapReview,
+      invalidateSwapReview,
+      isMarketEmbeddedSwap,
+      analyticsSwapSource,
+      pageType,
+      isCustomRpcUnavailable,
+      quoteActionLock,
+      settingsPersistAtom,
+      currencyMap,
+      reviewStepTexts,
+      rebuildSwapWithSlippage,
+      setSwapSteps,
+    ],
+  );
+
+  const onOpenOrdersClick = useCallback(
+    (item: IFetchLimitOrderRes) => {
+      dismissKeyboard();
+      navigation.pushModal(EModalRoutes.SwapModal, {
+        screen: EModalSwapRoutes.LimitOrderDetail,
+        params: {
+          orderId: item.orderId,
+          orderItem: item,
+          storeName,
+          onTradeAgain: onTradeAgainFromSource,
+        },
+      });
+    },
+    [navigation, onTradeAgainFromSource, storeName],
+  );
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const onTokenPress = useCallback(
+    (token: ISwapToken) => {
+      if (token.isStock) {
+        return;
+      }
+      if (focusSwapPro) {
+        void selectSwapProToken(token);
+      } else {
+        if (
+          equalTokenNoCaseSensitive({
+            token1: swapToTokenRef.current,
+            token2: token,
+          })
+        ) {
+          setSwapSelectToToken(swapFromTokenRef.current);
+        }
+        void selectFromToken(token);
+        scrollViewRef.current?.scrollTo({
+          y: 0,
+          animated: true,
+        });
+      }
+    },
+    [focusSwapPro, selectFromToken, selectSwapProToken, setSwapSelectToToken],
+  );
+
+  const {
+    networkList: SwapProSupportNetworksList,
+    supportNetworksReady: swapProSupportNetworksReady,
+  } = useSwapProInit();
+  const [swapNetworks] = useSwapNetworksAtom();
+
+  useSwapTokenSelectorPreload({
+    enabled: isFocused && !isAppLocked && !fetchLoading && !embeddedStockTrade,
+    fromAddressInfo: swapFromAddressInfo,
+    toAddressInfo,
+    networks: swapNetworks,
+    swapType: swapTypeSwitch,
+    currency: settingsPersistAtom.currencyInfo.id,
+  });
+
+  const positionSupportNetworkListsRef = useRef<{
+    stock: typeof swapNetworks;
+    swap: typeof swapNetworks;
+  }>({ stock: [], swap: [] });
+  const positionSupportNetworkLists = useMemo(() => {
+    const nextLists = {
+      stock: swapNetworks
+        .filter((item) => !!item.supportStock)
+        .toSorted((left, right) =>
+          compareSwapProPositionNetworkIds(left.networkId, right.networkId),
+        ),
+      swap: swapNetworks
+        .filter(
+          (item) => !!item.supportSingleSwap || !!item.supportCrossChainSwap,
+        )
+        .toSorted((left, right) =>
+          compareSwapProPositionNetworkIds(left.networkId, right.networkId),
+        ),
+    };
+    for (const key of ['stock', 'swap'] as const) {
+      if (
+        !isEqual(
+          nextLists[key].map((item) => item.networkId),
+          positionSupportNetworkListsRef.current[key].map(
+            (item) => item.networkId,
+          ),
+        )
+      ) {
+        positionSupportNetworkListsRef.current[key] = nextLists[key];
+      }
+    }
+    return positionSupportNetworkListsRef.current;
+  }, [swapNetworks]);
+  const swapBridgeSupportNetworksFilterAllNet =
+    swapTypeSwitch === ESwapTabSwitchType.STOCK
+      ? positionSupportNetworkLists.stock
+      : positionSupportNetworkLists.swap;
+  const { swapProLoadSupportNetworksTokenListRun } =
+    useSwapPositionsSupportTokenListAction();
+  const positionPrefetchScopes = useMemo(() => {
+    return buildSwapPositionPrefetchScopes({
+      swapNetworksReady: !fetchLoading,
+      proNetworksReady: swapProSupportNetworksReady,
+      swapNetworkList: positionSupportNetworkLists.swap,
+      stockNetworkList: positionSupportNetworkLists.stock,
+      proNetworkList: SwapProSupportNetworksList,
+    });
+  }, [
+    SwapProSupportNetworksList,
+    fetchLoading,
+    positionSupportNetworkLists.stock,
+    positionSupportNetworkLists.swap,
+    swapProSupportNetworksReady,
+  ]);
+  const positionPrefetchScheduler = useMemo(
+    () => createSwapPositionPrefetchScheduler(),
+    [],
+  );
+  useEffect(
+    () => () => {
+      positionPrefetchScheduler.cancel();
+    },
+    [positionPrefetchScheduler],
+  );
+  useEffect(() => {
+    const [primaryScope, ...additionalScopes] = positionPrefetchScopes;
+    if (!platformEnv.isNative || !primaryScope) {
+      return;
+    }
+    positionPrefetchScheduler.request(() => {
+      void swapProLoadSupportNetworksTokenListRun(primaryScope.networkList, {
+        stockOnly: primaryScope.stockOnly,
+        additionalNetworkScopes: additionalScopes.map((scope) => ({
+          networkList: scope.networkList,
+          stockOnly: scope.stockOnly,
+        })),
+      });
+    }, isFocusedRef.current);
+    // Activation still checks freshness; the loader owns in-flight and TTL
+    // deduplication independently of the stable prefetch scope order.
+  }, [
+    focusSwapPro,
+    positionPrefetchScheduler,
+    positionPrefetchScopes,
+    swapProLoadSupportNetworksTokenListRun,
+    swapTypeSwitch,
+  ]);
+  useEffect(() => {
+    if (isFocused) {
+      positionPrefetchScheduler.flush();
+    }
+  }, [isFocused, positionPrefetchScheduler]);
+
+  useSwapProErrorAlert({
+    isSwapProActive: Boolean(focusSwapPro),
+    isAccountContextReady: isSwapProAccountContextReady,
+    accountScope: swapProAccount.accountScope,
+    accountStatus: swapProAccount.accountStatus,
+  });
+  useSwapQuote({
+    isMarketEmbeddedSwap,
+    storeName,
+  });
+
+  const [hasSwitchedSwapType, setHasSwitchedSwapType] = useState(false);
+  // Cold-start atom hydration must keep the initial content instance intact;
+  // only a user tab click should restart the content entrance animation.
+  const [swapContentVersion, setSwapContentVersion] = useState(0);
+  const reducedMotion = useReducedMotion();
+  const fadeInSwapContent = hasSwitchedSwapType && !reducedMotion;
+  const handleSwapTypeSwitch = useCallback(() => {
+    setHasSwitchedSwapType(true);
+    setSwapContentVersion((version) => version + 1);
+  }, []);
+  const shouldRenderDesktopSwapHeader =
+    gtLg &&
+    pageType !== EPageType.modal &&
+    (platformEnv.isDesktop || platformEnv.isWeb) &&
+    !embeddedStockTrade;
+
+  // The third-party service notice sits under every trade panel that stays on
+  // screen: the Swap page and the panels embedded in Market detail pages, which
+  // report a modal page type. Swap opened in a modal does not show it.
+  const showThirdPartyNotice =
+    pageType !== EPageType.modal ||
+    Boolean(embeddedStockTrade) ||
+    isMarketEmbeddedSwap;
+
+  // The media driver keeps iPhones on phone breakpoints, so no $gtMd layout
+  // ever applies on an unfolded iPhone and the form would stretch the amount
+  // and the token selector to opposite edges. The unfolded screen gets two
+  // panes instead. Embedded panels are sized by their host.
+  const isFoldableSwapPage =
+    isFoldableIPhone() &&
+    pageType !== EPageType.modal &&
+    !embeddedStockTrade &&
+    !isMarketEmbeddedSwap;
+  // Swap and Bridge place the provider panel beside the form themselves.
+  const foldableProviderPanelTab =
+    isFoldableSwapPage &&
+    (swapTypeSwitch === ESwapTabSwitchType.SWAP ||
+      swapTypeSwitch === ESwapTabSwitchType.BRIDGE);
+  // Stocks places the price chart beside the trade ticket itself.
+  const foldableChartPanelTab =
+    isFoldableSwapPage && swapTypeSwitch === ESwapTabSwitchType.STOCK;
+  // Whether the page is wider than the single-pane cap yet too narrow for two
+  // panes, as the unfolded screen is when turned upright. Such a page is laid
+  // out like a phone: the content fills it. The folded screen is narrower
+  // than the cap, so it reads false there and unfolding never passes through
+  // an uncapped frame. Read from the laid out page rather than from the
+  // window size: while a foldable folds or unfolds the two disagree for a few
+  // frames.
+  const [foldablePhoneWidth, setFoldablePhoneWidth] = useState(false);
+  const handleFoldableContentLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width } = event.nativeEvent.layout;
+      setFoldablePhoneWidth(
+        width < SWAP_FOLDABLE_TWO_PANE_MIN_PAGE_WIDTH &&
+          width > SWAP_FOLDABLE_SINGLE_PANE_MAX_WIDTH,
+      );
+    },
+    [],
+  );
+
+  const renderSwapSwapBridgeContainer = useCallback(() => {
+    if (
+      embeddedStockTrade &&
+      swapTypeSwitch === ESwapTabSwitchType.STOCK &&
+      gtLg
+    ) {
+      return (
+        <SwapStockDesktopContainer
+          pageType={pageType}
+          storeName={storeName}
+          onSelectToken={onSelectToken}
+          onTokenPress={onTokenPress}
+          supportNetworksList={swapBridgeSupportNetworksFilterAllNet}
+          fetchLoading={fetchLoading}
+          onSelectPercentageStage={onSelectPercentageStage}
+          onBalanceMaxPress={onBalanceMaxPress}
+          onPreSwap={onPreSwap}
+          onToAnotherAddressModal={onToAnotherAddressModal}
+          onOpenProviderList={onOpenProviderList}
+          refreshAction={refreshAction}
+          quoteResult={quoteResult}
+          quoteLoading={quoteLoading}
+          quoteEventFetching={quoteEventFetching}
+          alerts={alerts}
+          stockSpeedConfig={stockSpeedConfig}
+          stockTradeConfig={stockTradeConfig}
+          stockTradeHeader={stockTradeHeader}
+          stockTradeIdentityLoading={stockTradeIdentityLoading}
+          stockTradeToken={stockTradeToken}
+          showThirdPartyNotice={showThirdPartyNotice}
+          embedded
+        />
+      );
+    }
+    if (
+      swapTypeSwitch === ESwapTabSwitchType.STOCK &&
+      gtLg &&
+      pageType !== EPageType.modal &&
+      !platformEnv.isNative
+    ) {
+      return (
+        <SwapStockDesktopContainer
+          pageType={pageType}
+          storeName={storeName}
+          onSelectToken={onSelectToken}
+          onTokenPress={onTokenPress}
+          supportNetworksList={swapBridgeSupportNetworksFilterAllNet}
+          fetchLoading={fetchLoading}
+          onSelectPercentageStage={onSelectPercentageStage}
+          onBalanceMaxPress={onBalanceMaxPress}
+          onPreSwap={onPreSwap}
+          onToAnotherAddressModal={onToAnotherAddressModal}
+          onOpenProviderList={onOpenProviderList}
+          refreshAction={refreshAction}
+          quoteResult={quoteResult}
+          quoteLoading={quoteLoading}
+          quoteEventFetching={quoteEventFetching}
+          alerts={alerts}
+          stockSpeedConfig={stockSpeedConfig}
+          stockTradeConfig={stockTradeConfig}
+          stockTradeHeader={stockTradeHeader}
+          stockTradeToken={stockTradeToken}
+          showThirdPartyNotice={showThirdPartyNotice}
+          headerContent={
+            !shouldRenderDesktopSwapHeader ? (
+              <SwapHeaderContainer
+                storeName={storeName}
+                pageType={pageType}
+                defaultSwapType={
+                  swapInitParams?.tradeAgainFromHistory
+                    ? undefined
+                    : swapInitParams?.swapTabSwitchType
+                }
+                showSwapPro={platformEnv.isNative}
+                hideRightActions
+                enterFrom={swapInitParams?.swapSource}
+              />
+            ) : undefined
+          }
+          hasExternalHeader={shouldRenderDesktopSwapHeader}
+          hideSwapTips={shouldRenderDesktopSwapHeader}
+        />
+      );
+    }
+    if (swapTypeSwitch === ESwapTabSwitchType.STOCK) {
+      return (
+        <SwapStockMobileContainer
+          pageType={pageType}
+          marketStockTrade={marketStockTrade}
+          storeName={storeName}
+          onSelectToken={onSelectToken}
+          onTokenPress={onTokenPress}
+          supportNetworksList={swapBridgeSupportNetworksFilterAllNet}
+          fetchLoading={fetchLoading}
+          onSelectPercentageStage={onSelectPercentageStage}
+          onBalanceMaxPress={onBalanceMaxPress}
+          onPreSwap={onPreSwap}
+          onToAnotherAddressModal={onToAnotherAddressModal}
+          onOpenProviderList={onOpenProviderList}
+          refreshAction={refreshAction}
+          quoteResult={quoteResult}
+          quoteLoading={quoteLoading}
+          quoteEventFetching={quoteEventFetching}
+          alerts={alerts}
+          stockSpeedConfig={stockSpeedConfig}
+          showThirdPartyNotice={showThirdPartyNotice}
+          chartPanelCapable={foldableChartPanelTab}
+        />
+      );
+    }
+    if (!platformEnv.isNative) {
+      return (
+        <SwapOldSwapBridgeLimitContainer
+          pageType={pageType}
+          storeName={storeName}
+          onSelectToken={onSelectToken}
+          fetchLoading={fetchLoading}
+          onSelectPercentageStage={onSelectPercentageStage}
+          onBalanceMaxPress={onBalanceMaxPress}
+          onPreSwap={onPreSwap}
+          onToAnotherAddressModal={onToAnotherAddressModal}
+          onOpenProviderList={onOpenProviderList}
+          refreshAction={refreshAction}
+          quoteResult={quoteResult}
+          quoteLoading={quoteLoading}
+          quoteEventFetching={quoteEventFetching}
+          swapTypeSwitch={swapTypeSwitch}
+          routeSwapType={swapInitParams?.swapTabSwitchType}
+          alerts={alerts}
+          isWrapped={!!isWrapped}
+          onSelectRecentTokenPairs={onSelectRecentTokenPairs}
+          fromTokenAmountValue={fromTokenAmount.value}
+          swapRecentTokenPairs={swapRecentTokenPairs}
+          hideRecentTokenPairs={isMarketEmbeddedSwap}
+          autoFocusFromInput={autoFocusFromInput}
+          showThirdPartyNotice={showThirdPartyNotice}
+          headerContent={
+            gtLg &&
+            pageType !== EPageType.modal &&
+            !shouldRenderDesktopSwapHeader ? (
+              <SwapHeaderContainer
+                storeName={storeName}
+                pageType={pageType}
+                defaultSwapType={
+                  swapInitParams?.tradeAgainFromHistory
+                    ? undefined
+                    : swapInitParams?.swapTabSwitchType
+                }
+                showSwapPro={platformEnv.isNative}
+                hideRightActions
+                enterFrom={swapInitParams?.swapSource}
+              />
+            ) : undefined
+          }
+          hasExternalHeader={shouldRenderDesktopSwapHeader}
+          hideSwapTips={shouldRenderDesktopSwapHeader}
+        />
+      );
+    }
+    return (
+      <SwapSwapMbContainer
+        pageType={pageType ?? EPageType.modal}
+        swapTipsPageType={pageType}
+        onSelectToken={onSelectToken}
+        fetchLoading={fetchLoading}
+        onSelectPercentageStage={onSelectPercentageStage}
+        onBalanceMaxPress={onBalanceMaxPress}
+        onPreSwap={onPreSwap}
+        onToAnotherAddressModal={onToAnotherAddressModal}
+        onOpenProviderList={onOpenProviderList}
+        refreshAction={refreshAction}
+        quoteResult={quoteResult}
+        quoteLoading={quoteLoading}
+        quoteEventFetching={quoteEventFetching}
+        alerts={alerts}
+        onTokenPress={onTokenPress}
+        onSelectRecentTokenPairs={onSelectRecentTokenPairs}
+        onOpenOrdersClick={onOpenOrdersClick}
+        fromTokenAmountValue={fromTokenAmount.value}
+        swapRecentTokenPairs={swapRecentTokenPairs}
+        supportNetworksList={swapBridgeSupportNetworksFilterAllNet}
+        supportNetworksReady={!fetchLoading}
+        showThirdPartyNotice={showThirdPartyNotice}
+        providerPanelCapable={foldableProviderPanelTab}
+        autoFocusFromInput={autoFocusFromInput}
+      />
+    );
+  }, [
+    showThirdPartyNotice,
+    swapTypeSwitch,
+    marketStockTrade,
+    embeddedStockTrade,
+    stockSpeedConfig,
+    stockTradeConfig,
+    stockTradeHeader,
+    stockTradeIdentityLoading,
+    stockTradeToken,
+    pageType,
+    onSelectToken,
+    fetchLoading,
+    onSelectPercentageStage,
+    onBalanceMaxPress,
+    onPreSwap,
+    onToAnotherAddressModal,
+    onOpenProviderList,
+    refreshAction,
+    quoteResult,
+    quoteLoading,
+    quoteEventFetching,
+    alerts,
+    onTokenPress,
+    onSelectRecentTokenPairs,
+    onOpenOrdersClick,
+    fromTokenAmount.value,
+    swapRecentTokenPairs,
+    swapBridgeSupportNetworksFilterAllNet,
+    storeName,
+    isWrapped,
+    swapInitParams?.swapTabSwitchType,
+    swapInitParams?.swapSource,
+    swapInitParams?.tradeAgainFromHistory,
+    gtLg,
+    isMarketEmbeddedSwap,
+    autoFocusFromInput,
+    shouldRenderDesktopSwapHeader,
+    foldableProviderPanelTab,
+    foldableChartPanelTab,
+  ]);
+
+  // Desktop: show provider panel on the right side, need wider layout
+  // Show when: on large desktop (gtLg), not in modal, and not on native platform
+  const showDesktopProviderPanel =
+    gtLg &&
+    pageType !== EPageType.modal &&
+    !platformEnv.isNative &&
+    swapTypeSwitch !== ESwapTabSwitchType.STOCK;
+
+  const containerLayout = useMemo(() => {
+    if (pageType === EPageType.modal) {
+      return 'full' as const;
+    }
+    // Use full layout when showing desktop provider panel to allow scrolling on the entire viewport
+    if (showDesktopProviderPanel) {
+      return 'full' as const;
+    }
+    if (
+      swapTypeSwitch === ESwapTabSwitchType.STOCK &&
+      gtLg &&
+      !platformEnv.isNative
+    ) {
+      return 'full' as const;
+    }
+    if (swapTypeSwitch === ESwapTabSwitchType.LIMIT) {
+      // On native, keep compact; on non-native align with Swap/Bridge width
+      if (platformEnv.isNative) {
+        return 'compact' as const;
+      }
+      return gtLg ? ('full' as const) : ('regular' as const);
+    }
+    return 'regular' as const;
+  }, [pageType, swapTypeSwitch, showDesktopProviderPanel, gtLg]);
+
+  // Native iOS: zero top padding so the header row (given a fixed h=56 in
+  // SwapHeaderContainer) occupies [top, top+56] — structurally identical to the
+  // Wallet header's Row 1 (h=56, mt=top). Both then center their content at
+  // top+28, so the two tab headers align BY CONSTRUCTION, regardless of the
+  // tab/pill content heights (no tuned padding). Android keeps its original
+  // spacing; large screens already reset to $0 below.
+  const { top: safeAreaTop } = useSafeAreaInsets();
+  let contentTopPadding: string | number = '$5';
+  if (pageType === EPageType.modal) {
+    contentTopPadding = marketStockTrade ? '$0' : '$2.5';
+  } else if (platformEnv.isNativeIOS) {
+    // Foldable iPhones report a top inset of 0, so only MDHeader's spacer sits
+    // above this row; center it on the camera line like the Wallet header.
+    const foldableHeaderTop =
+      !safeAreaTop && !embeddedStockTrade
+        ? getFoldableIPhoneHeaderTop(SWAP_HEADER_ROW_HEIGHT)
+        : 0;
+    contentTopPadding = foldableHeaderTop
+      ? foldableHeaderTop - HEADER_EMPTY_INSET_SPACER_HEIGHT
+      : '$0';
+  }
+
+  // Keep the desktop header outside the keyed content so SegmentControl stays
+  // mounted while the tab-specific container changes.
+  const renderSwapHeader = () => {
+    if (
+      marketStockTrade ||
+      embeddedStockTrade ||
+      (!shouldRenderDesktopSwapHeader &&
+        gtLg &&
+        pageType !== EPageType.modal &&
+        !platformEnv.isNative)
+    ) {
+      return null;
+    }
+    const header = (
+      <SwapHeaderContainer
+        storeName={storeName}
+        pageType={pageType}
+        defaultSwapType={
+          swapInitParams?.tradeAgainFromHistory
+            ? undefined
+            : swapInitParams?.swapTabSwitchType
+        }
+        onSwapTypeSwitch={
+          shouldRenderDesktopSwapHeader ? handleSwapTypeSwitch : undefined
+        }
+        showSwapPro={platformEnv.isNative}
+        hideRightActions={showDesktopProviderPanel}
+        hideStockAndProTabs={marketNonStockTrade}
+        enterFrom={swapInitParams?.swapSource}
+        singleSwapBridgeTab={singleSwapBridgeHeader}
+        marketPresetSettings={
+          focusSwapPro ? swapProMarketPresetSettings : undefined
+        }
+      />
+    );
+    if (!shouldRenderDesktopSwapHeader) {
+      return header;
+    }
+    return (
+      <YStack width="100%">
+        <SwapTipsContainer pageType={pageType} />
+        <YStack width="100%" alignItems="center" pt="$8" pb="$4">
+          {header}
+        </YStack>
+      </YStack>
+    );
+  };
+
+  const swapContent = focusSwapPro ? (
+    <SwapProContainer
+      storeName={storeName}
+      pageType={pageType}
+      isFocused={isFocused}
+      onProSelectToken={onProSelectToken}
+      onSwapProActionClick={onPreSwap}
+      onOpenOrdersClick={onOpenOrdersClick}
+      onSelectPercentageStage={onSelectPercentageStage}
+      onBalanceMaxPress={onBalanceMaxPress}
+      handleSelectAccountClick={handleSelectAccountClick}
+      onProMarketDetail={onProMarketDetail}
+      onTokenPress={onTokenPress}
+      supportNetworksList={SwapProSupportNetworksList}
+      supportNetworksReady={swapProSupportNetworksReady}
+      marketPresetSettings={
+        swapProMarketPresetTokenContext
+          ? swapProMarketPresetSettings
+          : undefined
+      }
+      config={{
+        isLoading,
+        isAccountContextReady: isSwapProAccountContextReady,
+        speedConfigReady,
+        speedConfig,
+        balanceLoading,
+        isMEV,
+        hasEnoughBalance,
+        supportSpeedSwap,
+      }}
+    />
+  ) : (
+    renderSwapSwapBridgeContainer()
+  );
+
+  const pageContent = (
+    <StockReceiveSnapshotProvider>
+      <Page.Container flex={1} layout={containerLayout} padded={false}>
         <YStack
-          pt="$2.5"
-          px="$5"
-          pb="$5"
-          gap="$5"
+          testID={SwapTestIDs.pageContainer}
           flex={1}
+          width="100%"
+          pt={contentTopPadding}
+          gap="$2"
           $gtMd={{
             flex: 'unset',
-            pt: pageType === EPageType.modal ? '$2.5' : '$5',
+          }}
+          $gtLg={{
+            pt: '$0',
           }}
         >
-          <SwapHeaderContainer
-            defaultSwapType={swapInitParams?.swapTabSwitchType}
-          />
-          <SwapQuoteInput
-            onSelectToken={onSelectToken}
-            selectLoading={fetchLoading}
-          />
-          <SwapQuoteResult
-            onOpenProviderList={onOpenProviderList}
-            quoteResult={quoteResult}
-            onOpenRecipient={onToAnotherAddressModal}
-          />
-          {alerts.states.length > 0 &&
-          !quoteLoading &&
-          !quoteEventFetching &&
-          alerts.quoteId === (quoteResult?.quoteId ?? '') ? (
-            <SwapAlertContainer alerts={alerts.states} />
+          {renderSwapHeader()}
+          {shouldRenderDesktopSwapHeader ? (
+            <SwapRevealSnapshotProvider>
+              <YStack
+                flex={1}
+                minHeight={0}
+                width="100%"
+                overflow="hidden"
+                $gtMd={{
+                  flex: 'unset',
+                }}
+              >
+                <YStack
+                  key={swapContentVersion}
+                  flex={1}
+                  minHeight={0}
+                  width="100%"
+                  transition="quick"
+                  animateOnly={ANIMATE_ONLY_OPACITY}
+                  enterStyle={
+                    fadeInSwapContent ? SWAP_CONTENT_ENTER_STYLE : undefined
+                  }
+                  $gtMd={{
+                    flex: 'unset',
+                  }}
+                >
+                  {swapContent}
+                </YStack>
+              </YStack>
+            </SwapRevealSnapshotProvider>
           ) : null}
-          <SwapRecentTokenPairsGroup
-            onSelectTokenPairs={onSelectRecentTokenPairs}
-            tokenPairs={swapRecentTokenPairs}
-            fromTokenAmount={fromTokenAmount}
-          />
+          {!shouldRenderDesktopSwapHeader && isFoldableSwapPage ? (
+            // Foldable phones keep one wrapper in every posture, so folding
+            // never remounts the content. The outer one always spans the
+            // page and reports its width. Tabs that have no second pane are
+            // capped and centered on a screen wide enough for two panes
+            // instead of stretching across it; the cap is wider than the
+            // folded screen, so nothing changes there, and a plain max width
+            // needs no window size, so folding never applies it a frame late.
+            <YStack
+              flex={1}
+              minHeight={0}
+              width="100%"
+              onLayout={handleFoldableContentLayout}
+            >
+              <YStack
+                flex={1}
+                minHeight={0}
+                width="100%"
+                alignSelf="center"
+                maxWidth={
+                  foldableProviderPanelTab ||
+                  foldableChartPanelTab ||
+                  foldablePhoneWidth
+                    ? undefined
+                    : SWAP_FOLDABLE_SINGLE_PANE_MAX_WIDTH
+                }
+              >
+                {swapContent}
+              </YStack>
+            </YStack>
+          ) : null}
+          {!shouldRenderDesktopSwapHeader && !isFoldableSwapPage
+            ? swapContent
+            : null}
         </YStack>
-        <SwapActionsState
-          onBuildTx={onBuildTx}
-          onApprove={onApprove}
-          onWrapped={onWrapped}
-        />
-      </YStack>
-    </ScrollView>
+      </Page.Container>
+    </StockReceiveSnapshotProvider>
   );
+  return pageContent;
 };
 
-const SwapMainLandWithPageType = (props: ISwapMainLoadProps) => (
-  <SwapProviderMirror
-    storeName={
-      props?.pageType === EPageType.modal
-        ? EJotaiContextStoreNames.swapModal
-        : EJotaiContextStoreNames.swap
+const SwapMainLandWithPageType = (props: ISwapMainLoadProps) => {
+  const {
+    clearInputAmounts,
+    initialInputAmountDraft,
+    marketNonStockTrade,
+    marketStockTrade,
+    pageType,
+    singleSwapBridgeHeader,
+    stockTradeIdentityLoading,
+    stockTradeToken,
+    storeName: providedStoreName,
+    swapInitParams,
+  } = props;
+  const locale = useLocaleVariant().toLowerCase();
+  const [historyEntry, setHistoryEntry] = useState<{
+    params: ISwapInitParams;
+    sourceIntentKey: string;
+    sourceIntentKeyAfterPrefill?: string;
+  }>();
+  const sourceIntentKey = getSwapHistorySourceIntentKey(swapInitParams);
+  const historySourceRef = useRef({ sourceIntentKey, swapInitParams });
+  historySourceRef.current = { sourceIntentKey, swapInitParams };
+  const tradeAgainSource = {
+    marketNonStockTrade,
+    marketStockTrade,
+    swapInitParams,
+    locale,
+  };
+  const tradeAgainSourceRef = useRef(tradeAgainSource);
+  tradeAgainSourceRef.current = tradeAgainSource;
+  const controlledStockTokenRef = useRef(stockTradeToken);
+  controlledStockTokenRef.current = stockTradeToken;
+  const stockTradeIdentityLoadingRef = useRef(stockTradeIdentityLoading);
+  stockTradeIdentityLoadingRef.current = stockTradeIdentityLoading;
+  const activeHistoryEntry =
+    historyEntry?.sourceIntentKey === sourceIntentKey ||
+    historyEntry?.sourceIntentKeyAfterPrefill === sourceIntentKey
+      ? historyEntry
+      : undefined;
+  useEffect(() => {
+    if (historyEntry && !activeHistoryEntry) {
+      setHistoryEntry((current) =>
+        current === historyEntry ? undefined : current,
+      );
     }
-  >
-    <SwapMainLoad {...props} />
-  </SwapProviderMirror>
-);
+  }, [activeHistoryEntry, historyEntry]);
+  const tradeAgainScrollViewRef = useRef<ISwapHistoryScrollHandle>(null);
+  const historyScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const sourceNavigation = useNavigation();
+  const historyRequestIdRef = useRef(0);
+  const claimedHistoryIntentRef = useRef<string | undefined>(undefined);
+  const claimHistoryIntent = useCallback((key: string) => {
+    if (claimedHistoryIntentRef.current === key) return false;
+    claimedHistoryIntentRef.current = key;
+    return true;
+  }, []);
+  const historySourceMountedRef = useRef(true);
+  useEffect(() => {
+    historySourceMountedRef.current = true;
+    return () => {
+      historySourceMountedRef.current = false;
+      historyScrollCleanupRef.current?.();
+      historyScrollCleanupRef.current = undefined;
+    };
+  }, []);
+  const isTradeAgainAllowed = useCallback(
+    (params: ISwapInitParams) =>
+      isTradeAgainAllowedInMarketModal(params, tradeAgainSourceRef.current),
+    [],
+  );
+  const onTradeAgainFromHistory = useCallback(
+    (params: ISwapInitParams) => {
+      if (
+        !historySourceMountedRef.current ||
+        stockTradeIdentityLoadingRef.current ||
+        !isTradeAgainAllowed(params) ||
+        !canHandleTradeAgainInSource(params, controlledStockTokenRef.current)
+      ) {
+        return false;
+      }
+      historyScrollCleanupRef.current?.();
+      const rootNavigation = rootNavigationRef.current;
+      const detailRouteKey = rootNavigation?.getCurrentRoute()?.key;
+      if (rootNavigation && detailRouteKey) {
+        let frame: number | undefined;
+        const unsubscribe = rootNavigation.addListener('state', () => {
+          if (rootNavigation.getCurrentRoute()?.key === detailRouteKey) return;
+          unsubscribe();
+          frame = requestAnimationFrame(() => {
+            historyScrollCleanupRef.current = undefined;
+            if (
+              historySourceMountedRef.current &&
+              sourceNavigation.isFocused()
+            ) {
+              tradeAgainScrollViewRef.current?.scrollToTop();
+            }
+          });
+        });
+        historyScrollCleanupRef.current = () => {
+          unsubscribe();
+          if (frame !== undefined) cancelAnimationFrame(frame);
+        };
+      }
+      const source = historySourceRef.current;
+      const prefill = source.swapInitParams?.swapTabPrefill;
+      historyRequestIdRef.current += 1;
+      setHistoryEntry({
+        params: { ...params, tradeAgainRequestId: historyRequestIdRef.current },
+        sourceIntentKey: source.sourceIntentKey,
+        // Older route params can carry a prefill without a navigation ID.
+        sourceIntentKeyAfterPrefill:
+          prefill && !source.swapInitParams?.swapTabNavigationId
+            ? getSwapHistorySourceIntentKey({
+                ...source.swapInitParams,
+                swapTabPrefill: undefined,
+              })
+            : undefined,
+      });
+      if (prefill) retireSwapTabPrefill(prefill);
+      return true;
+    },
+    [isTradeAgainAllowed, sourceNavigation],
+  );
+  const tradeAgainHandler = useMemo(
+    () => ({
+      isAllowed: isTradeAgainAllowed,
+      refreshEligibility: (params: ISwapInitParams) =>
+        refreshMarketStockTradeAgainEligibility(
+          params,
+          tradeAgainSourceRef.current,
+        ),
+      handle: onTradeAgainFromHistory,
+    }),
+    [isTradeAgainAllowed, onTradeAgainFromHistory],
+  );
+  let entryStoreName = EJotaiContextStoreNames.swap;
+  if (pageType === EPageType.modal) {
+    entryStoreName = EJotaiContextStoreNames.swapModal;
+    if (swapInitParams?.swapSource === ESwapSource.WALLET_HOME) {
+      entryStoreName = EJotaiContextStoreNames.swapHomeMore;
+    } else if (
+      swapInitParams?.swapSource === ESwapSource.WALLET_HOME_TOKEN_LIST
+    ) {
+      entryStoreName = EJotaiContextStoreNames.swapHomeToken;
+    }
+  }
+  const storeName = providedStoreName ?? entryStoreName;
+  const homeSelectedAccountOnInit =
+    storeName === EJotaiContextStoreNames.swapHomeMore
+      ? (getHomeSelectedAccountInfoFromContextStore()?.selectedAccount ?? null)
+      : undefined;
+  const shouldSeedMarketPair = Boolean(
+    (singleSwapBridgeHeader || pageType === EPageType.modal) &&
+    swapInitParams?.swapSource === ESwapSource.MARKET &&
+    (swapInitParams.importFromToken || swapInitParams.importToToken),
+  );
+  const preserveMarketModalAmounts =
+    shouldSeedMarketPair && pageType === EPageType.modal;
+  const initialSelectedTokensOnInit =
+    (swapInitParams?.swapSource === ESwapSource.WALLET_HOME_TOKEN_LIST &&
+      Boolean(swapInitParams?.importNetworkId)) ||
+    shouldSeedMarketPair
+      ? {
+          accountKey: swapInitParams?.importAccountKey,
+          fromToken: swapInitParams?.importFromToken,
+          toToken: swapInitParams?.importToToken,
+          inputAmountDraft: shouldSeedMarketPair
+            ? (initialInputAmountDraft ??
+              (preserveMarketModalAmounts
+                ? undefined
+                : {
+                    fromTokenAmount: { value: '', isInput: false },
+                    toTokenAmount: { value: '', isInput: false },
+                  }))
+            : undefined,
+          preserveInputAmounts: preserveMarketModalAmounts,
+          clearInputAmounts,
+          swapType:
+            swapInitParams?.swapTabSwitchType ?? ESwapTabSwitchType.SWAP,
+        }
+      : undefined;
+  const effectiveSwapInitParams = useMemo(
+    () =>
+      activeHistoryEntry
+        ? {
+            swapSource: swapInitParams?.swapSource,
+            closeModalAfterSwapBroadcast:
+              swapInitParams?.closeModalAfterSwapBroadcast,
+            onSwapBroadcast: swapInitParams?.onSwapBroadcast,
+            ...activeHistoryEntry.params,
+          }
+        : swapInitParams,
+    [activeHistoryEntry, swapInitParams],
+  );
+  const isSwapTabPrefillPending = Boolean(
+    effectiveSwapInitParams?.swapTabPrefill,
+  );
+  const historyChannelSourceKey =
+    activeHistoryEntry?.sourceIntentKey ?? sourceIntentKey;
+  const channelIntent = useMemo(
+    () =>
+      effectiveSwapInitParams?.tradeAgainFromHistory
+        ? {
+            key: `${historyChannelSourceKey}|${effectiveSwapInitParams.tradeAgainRequestId ?? ''}|${getSwapHistorySourceIntentKey(effectiveSwapInitParams)}`,
+            params: effectiveSwapInitParams,
+            claim: claimHistoryIntent,
+          }
+        : undefined,
+    [claimHistoryIntent, effectiveSwapInitParams, historyChannelSourceKey],
+  );
+
+  const defaultToSwapOnInit =
+    platformEnv.isNative && pageType === EPageType.modal && marketNonStockTrade;
+  const fallbackNetworkId =
+    defaultToSwapOnInit &&
+    !initialSelectedTokensOnInit &&
+    effectiveSwapInitParams === swapInitParams &&
+    swapInitParams?.importNetworkId;
+  const pendingSwapDraft = useMemo(
+    () =>
+      fallbackNetworkId
+        ? { current: undefined as ISwapInputAmountDraft | undefined }
+        : undefined,
+    [fallbackNetworkId],
+  );
+  return (
+    <SwapProviderMirror
+      storeName={storeName}
+      initialSelectedTokensOnInit={initialSelectedTokensOnInit}
+      defaultToSwapOnInit={defaultToSwapOnInit}
+      pendingSwapDraft={pendingSwapDraft}
+      homeSelectedAccountOnInit={homeSelectedAccountOnInit}
+    >
+      <MarketWatchListProviderMirrorV2
+        storeName={EJotaiContextStoreNames.marketWatchListV2}
+      >
+        <LazyPageContainer>
+          <SwapHistoryTradeAgainContext.Provider value={tradeAgainHandler}>
+            <SwapInitialSelectionTimeoutContext.Provider
+              value={
+                !effectiveSwapInitParams?.tradeAgainFromHistory &&
+                !effectiveSwapInitParams?.importFromToken &&
+                !effectiveSwapInitParams?.importToToken &&
+                !effectiveSwapInitParams?.importNetworkId
+              }
+            >
+              <SwapHistoryChannelIntentContext.Provider value={channelIntent}>
+                <SwapHistoryScrollRefContext.Provider
+                  value={tradeAgainScrollViewRef}
+                >
+                  <SwapTabPrefillPendingContext.Provider
+                    value={isSwapTabPrefillPending}
+                  >
+                    <SwapMainLoad
+                      {...props}
+                      storeName={storeName}
+                      pageType={pageType}
+                      pendingSwapDraft={pendingSwapDraft}
+                      swapInitParams={effectiveSwapInitParams}
+                    />
+                  </SwapTabPrefillPendingContext.Provider>
+                </SwapHistoryScrollRefContext.Provider>
+              </SwapHistoryChannelIntentContext.Provider>
+            </SwapInitialSelectionTimeoutContext.Provider>
+          </SwapHistoryTradeAgainContext.Provider>
+        </LazyPageContainer>
+      </MarketWatchListProviderMirrorV2>
+    </SwapProviderMirror>
+  );
+};
 
 export default SwapMainLandWithPageType;

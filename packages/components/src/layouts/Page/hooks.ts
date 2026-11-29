@@ -1,18 +1,28 @@
-import { useCallback, useContext, useEffect, useRef } from 'react';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 
 import { useNavigation } from '@react-navigation/core';
 import { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
-import { EPageType, usePageType } from '../../hocs';
+import { EPageType, useIsOverlayPage, usePageType } from '../../hocs';
 import {
   updateHeightWhenKeyboardHide,
   updateHeightWhenKeyboardShown,
   useKeyboardEvent,
-  useSafeAreaInsets,
-} from '../../hooks';
+} from '../../hooks/useKeyboard';
+import { useSafeAreaInsets } from '../../hooks/useLayout';
+import { isNativeTabBarOverlayingContent } from '../Navigation/BottomTabs/tabBarOverlay';
+import { rootNavigationRef } from '../Navigation/Navigator/NavigationContainer';
 
+import { BottomTabBarHeightContext } from './BottomTabBarHeightContext';
+import {
+  BottomTabBarVerticalContext,
+  BottomTabBarVisibilityContext,
+  getNativeTabBarHeight,
+  getPageFooterBottomMetrics,
+} from './BottomTabBarVisibilityContext';
 import { PageContext } from './PageContext';
 
 import type { IPageLifeCycle } from './type';
@@ -29,7 +39,23 @@ export function usePageLifeCycle(params?: IPageLifeCycle) {
     onUnmountedRef.current = onUnmounted;
   }
 
+  const onRedirectedRef = useRef(params?.onRedirected);
+  if (onRedirectedRef.current !== params?.onRedirected) {
+    onRedirectedRef.current = params?.onRedirected;
+  }
+
+  const redirect = useMemo(() => !!params?.shouldRedirect?.(), [params]);
   useEffect(() => {
+    if (redirect) {
+      setTimeout(async () => {
+        if (rootNavigationRef.current?.canGoBack()) {
+          rootNavigationRef.current?.goBack();
+          await timerUtils.wait(50);
+          onRedirectedRef.current?.();
+        }
+      }, 0);
+      return;
+    }
     void Promise.race([
       new Promise<void>((resolve) => setTimeout(resolve, 1000)),
       new Promise<void>((resolve) => {
@@ -84,7 +110,7 @@ export function usePageLifeCycle(params?: IPageLifeCycle) {
         onUnmountedRef.current?.();
       });
     };
-  }, [navigation]);
+  }, [navigation, redirect]);
 }
 
 export const usePageMounted = (onMounted: IPageLifeCycle['onMounted']) => {
@@ -98,19 +124,69 @@ export const usePageUnMounted = (
 };
 
 export const useSafeAreaBottom = () => {
-  const pageType = usePageType();
+  const isModalPage = useIsOverlayPage();
   const { safeAreaEnabled } = useContext(PageContext);
   const { bottom } = useSafeAreaInsets();
-  return safeAreaEnabled && pageType === EPageType.modal ? bottom : 0;
+  return safeAreaEnabled && isModalPage ? bottom : 0;
 };
 
-export const TAB_BAR_HEIGHT = 54;
+// Returns native-measured tab bar height (includes safe area on iOS).
+// Returns undefined when outside a tab navigator.
+const useNativeTabBarHeight = () => {
+  const measuredHeight = useContext(BottomTabBarHeightContext) ?? undefined;
+  const isVerticalTabBar = useContext(BottomTabBarVerticalContext);
+  const { bottom } = useSafeAreaInsets();
+  return getNativeTabBarHeight({ bottom, isVerticalTabBar, measuredHeight });
+};
+
+export const useIsVerticalTabBar = () =>
+  useContext(BottomTabBarVerticalContext);
+
+const usePageFooterBottomMetrics = () => {
+  const nativeTabBarHeight = useNativeTabBarHeight();
+  const tabBarVisible = useContext(BottomTabBarVisibilityContext);
+  const { bottom } = useSafeAreaInsets();
+  return getPageFooterBottomMetrics({
+    bottom,
+    isNative: platformEnv.isNative,
+    nativeTabBarHeight,
+    tabBarVisible,
+  });
+};
+
+/**
+ * Returns the native bottom inset owned by Page.Footer when a visible tab bar
+ * does not own it. Hidden and absent tab bars leave the inset to the footer;
+ * non-native layouts return 0.
+ */
+export const usePageFooterSafeAreaBottom = () => {
+  return usePageFooterBottomMetrics().footerSafeAreaBottom;
+};
+
+/** Returns the tab bar height only when Page.Footer is inside a tab scene. */
+export const usePageFooterTabBarHeight = () => {
+  return usePageFooterBottomMetrics().tabBarHeight;
+};
 
 export const useTabBarHeight = () => {
   const { bottom } = useSafeAreaInsets();
-  const pageType = usePageType();
-  return pageType === EPageType.modal ? 0 : TAB_BAR_HEIGHT + bottom;
+  const isModalPage = useIsOverlayPage();
+  // Native measured height from react-native-bottom-tabs (includes safe area on iOS)
+  const nativeTabBarHeight = useNativeTabBarHeight();
+  if (isModalPage) return 0;
+  // Prefer native measured value; fall back to constant + safe area
+  if (nativeTabBarHeight) {
+    return nativeTabBarHeight;
+  }
+  return bottom || 0;
 };
+
+export const useScrollContentTabBarOffset = isNativeTabBarOverlayingContent
+  ? () => {
+      const nativeTabBarHeight = useNativeTabBarHeight();
+      return nativeTabBarHeight ?? 0;
+    }
+  : () => undefined;
 
 export const useSafeKeyboardAnimationStyle = () => {
   const safeBottomHeight = useSafeAreaBottom();
@@ -124,7 +200,7 @@ export const useSafeKeyboardAnimationStyle = () => {
     keyboardWillShow: (e) => {
       const keyboardHeight = e.endCoordinates.height;
       keyboardHeightValue.value = updateHeightWhenKeyboardShown(
-        keyboardHeight - safeBottomHeight - tabBarHeight,
+        keyboardHeight - tabBarHeight,
       );
     },
     keyboardWillHide: () => {
@@ -133,3 +209,10 @@ export const useSafeKeyboardAnimationStyle = () => {
   });
   return platformEnv.isNative ? animatedStyles : undefined;
 };
+
+export const useIsIpadModalPage = platformEnv.isNativeIOSPad
+  ? () => {
+      const pageType = usePageType();
+      return pageType === EPageType.modal;
+    }
+  : () => false;

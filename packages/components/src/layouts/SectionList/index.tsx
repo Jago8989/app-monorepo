@@ -7,16 +7,22 @@ import {
   useRef,
 } from 'react';
 
-import { getTokenValue, withStaticProperties } from 'tamagui';
-
+import {
+  getTokenValue,
+  withStaticProperties,
+} from '@onekeyhq/components/src/shared/tamagui';
+import type { Tokens } from '@onekeyhq/components/src/shared/tamagui';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import { SizableText, Stack, XStack } from '../../primitives';
 import { ListView } from '../ListView/list';
 
-import type { ISizableTextProps, IStackProps } from '../../primitives';
+import type {
+  ISizableTextProps,
+  IStackProps,
+  IXStackProps,
+} from '../../primitives';
 import type { IListViewProps, IListViewRef } from '../ListView/list';
-import type { Tokens } from '@tamagui/web/types/types';
 import type { ListRenderItem } from 'react-native';
 
 type ISectionRenderInfo = (info: {
@@ -142,7 +148,7 @@ function BaseSectionList<T>(
           ? reloadSectionHeaderIndex(index)
           : null,
       )
-      .filter((index) => index != null) as number[];
+      .filter((index) => index !== null && index !== undefined);
   }, [reloadSectionHeaderIndex, stickySectionHeadersEnabled, reloadSections]);
 
   const ref = useRef<IListViewRef<T>>(null);
@@ -166,6 +172,7 @@ function BaseSectionList<T>(
         viewPosition,
       });
     },
+    // oxlint-disable-next-line no-misused-spread
     ...ref.current,
   }));
   const renderSectionAndItem = useCallback(
@@ -259,11 +266,13 @@ function BaseSectionList<T>(
     [tokenSizeNumberList],
   );
   const layoutList = useMemo(() => {
+    // `offset` is the START of the row (per RN getItemLayout contract).
     let offset = 0;
     return reloadSections.map((item, index) => {
       const size = tokenSizeNumberList[item.type] ?? 0;
+      const layout = { offset, length: size, index };
       offset += size;
-      return { offset, length: size, index };
+      return layout;
     });
   }, [reloadSections, tokenSizeNumberList]);
   const getItemLayout = useCallback(
@@ -293,7 +302,7 @@ function BaseSectionList<T>(
   );
 }
 
-const SectionHeader = ({
+function SectionHeader({
   title,
   titleProps,
   children,
@@ -301,20 +310,34 @@ const SectionHeader = ({
 }: IStackProps & {
   title?: string;
   titleProps?: ISizableTextProps;
-}) => (
-  <XStack h="$9" px="$5" alignItems="center" bg="$bgApp" {...restProps}>
-    <SizableText
-      numberOfLines={1}
-      size="$headingSm"
-      color="$textSubdued"
-      {...titleProps}
+}) {
+  return (
+    <XStack
+      h="$9"
+      px="$5"
+      alignItems="center"
+      bg="$bgApp"
+      {...(restProps as IXStackProps)}
     >
-      {title}
-    </SizableText>
-    {children}
-  </XStack>
-);
+      <SizableText
+        numberOfLines={1}
+        size="$headingSm"
+        color="$textSubdued"
+        {...titleProps}
+      >
+        {title}
+      </SizableText>
+      {children}
+    </XStack>
+  );
+}
 
-export const SectionList = withStaticProperties(forwardRef(BaseSectionList), {
-  SectionHeader,
-});
+/** @deprecated Use NativeList from @onekeyfe/react-native-native-list for supported sectioned content. */
+export const SectionList = withStaticProperties(
+  forwardRef(BaseSectionList) as <T>(
+    props: ISectionListProps<T> & { ref?: ForwardedRef<ISectionListRef<T>> },
+  ) => ReactNode,
+  {
+    SectionHeader,
+  },
+);

@@ -28,6 +28,9 @@ const VerifyRecoveryPhrase = LazyLoadPage(
 );
 
 const ConnectWallet = LazyLoadPage(() => import('../pages/ConnectWallet'));
+const ConnectWalletOptions = LazyLoadPage(
+  () => import('../../../components/WebDapp/ConnectWalletModal'),
+);
 const ConnectWalletSelectNetworks = LazyLoadPage(
   () => import('../pages/ConnectWalletSelectNetworks'),
 );
@@ -35,7 +38,7 @@ const FinalizeWalletSetup = LazyLoadPage(
   () => import('../pages/FinalizeWalletSetup'),
 );
 
-const GetStarted = LazyLoadPage(() => import('../pages/GetStarted'));
+const GetStarted = LazyLoadPage(() => import('../pages/GetStarted/GetStarted'));
 
 const V4MigrationGetStarted = LazyLoadPage(
   () => import('../pages/V4Migration/V4MigrationGetStarted'),
@@ -76,6 +79,10 @@ const ImportKeyTag = LazyLoadPage(
   () => import('../pages/ImportWallet/ImportKeyTag'),
 );
 
+const DeviceManagementGuideModal = LazyLoadPage(
+  () => import('../../DeviceManagement/pages/DeviceGuideModal'),
+);
+
 export const OnboardingRouter: IModalFlowNavigatorConfig<
   EOnboardingPages,
   IOnboardingParamList
@@ -111,6 +118,9 @@ export const OnboardingRouter: IModalFlowNavigatorConfig<
   {
     name: EOnboardingPages.OneKeyHardwareWallet,
     component: OneKeyHardwareWallet,
+    options: {
+      headerShown: false,
+    },
   },
   {
     name: EOnboardingPages.ActivateDevice,
@@ -165,6 +175,10 @@ export const OnboardingRouter: IModalFlowNavigatorConfig<
     component: ConnectWallet,
   },
   {
+    name: EOnboardingPages.ConnectWalletOptions,
+    component: ConnectWalletOptions,
+  },
+  {
     name: EOnboardingPages.ConnectWalletSelectNetworks,
     component: ConnectWalletSelectNetworks,
   },
@@ -173,6 +187,11 @@ export const OnboardingRouter: IModalFlowNavigatorConfig<
   {
     name: EOnboardingPages.FinalizeWalletSetup,
     component: FinalizeWalletSetup,
-    allowDisableClose: true,
+  },
+
+  // device management guide page
+  {
+    name: EOnboardingPages.DeviceManagementGuide,
+    component: DeviceManagementGuideModal,
   },
 ];

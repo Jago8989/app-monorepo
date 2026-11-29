@@ -13,32 +13,30 @@ import type { ITokenSelectorParamList } from './assetSelector';
 import type { INetworkAccount } from '../../types/account';
 import type { EDeriveAddressActionType } from '../../types/address';
 import type { IAccountHistoryTx } from '../../types/history';
-import type {
-  ILNURLAuthServiceResponse,
-  ILNURLPayServiceResponse,
-  ILNURLWithdrawServiceResponse,
-} from '../../types/lightning';
+import type { IPrimeInfiniBeforeBroadcastAction } from '../../types/prime/primeTypes';
+import type { IStrk20TransferKind } from '../../types/starknetPrivacy';
 import type { EReplaceTxType, ISendTxOnSuccessData } from '../../types/tx';
+import type { IZcashMemoEncoding } from '../utils/zcashMemo';
 
 export enum EModalSendRoutes {
   SendDataInput = 'SendDataInput',
+  SendAmountInput = 'SendAmountInput',
   SendConfirmFromDApp = 'SendConfirmFromDApp',
+  SendConfirmFromSwap = 'SendConfirmFromSwap',
+  // TODO(6.7.0): Remove this legacy SendModal confirmation route.
+  // Active confirmation flows use SignatureConfirmModal -> TxConfirm.
   SendConfirm = 'SendConfirm',
   SendFeedback = 'SendFeedback',
   SendReplaceTx = 'SendReplaceTx',
   SendSelectToken = 'SendSelectToken',
   SendSelectDeriveAddress = 'SendSelectDeriveAddress',
-
-  // Lightning Network
-  LnurlPayRequest = 'LnurlPayRequest',
-  LnurlWithdraw = 'LnurlWithdraw',
-  LnurlAuth = 'LnurlAuth',
-  WeblnSendPayment = 'WeblnSendPayment',
+  CoinControl = 'CoinControl',
 }
 
 export type IModalSendParamList = {
   [EModalSendRoutes.SendSelectToken]: ITokenSelectorParamList;
   [EModalSendRoutes.SendDataInput]: {
+    starknetPrivacyKind?: IStrk20TransferKind;
     networkId: string;
     accountId: string;
     isNFT: boolean;
@@ -50,7 +48,32 @@ export type IModalSendParamList = {
     onFail?: (error: Error) => void;
     onCancel?: () => void;
     isAllNetworks?: boolean;
+    localWalletSourcePool?: ITransferInfo['localWalletSourcePool'];
   };
+  [EModalSendRoutes.SendAmountInput]: {
+    starknetPrivacyKind?: IStrk20TransferKind;
+    networkId: string;
+    accountId: string;
+    isNFT: boolean;
+    token?: IToken | null;
+    nfts?: IAccountNFT[];
+    recipientAddress: string;
+    recipientMemo?: string;
+    recipientMemoEncoding?: IZcashMemoEncoding;
+    recipientPaymentId?: string;
+    recipientNote?: string;
+    recipientIsContract?: boolean;
+    amount?: string;
+    isInvoiceAmountLocked?: boolean;
+    isAllNetworks?: boolean;
+    hasAcknowledgedCexDepositWarning?: boolean;
+    localWalletSourcePool?: ITransferInfo['localWalletSourcePool'];
+    onSuccess?: (txs: ISendTxOnSuccessData[]) => void;
+    onFail?: (error: Error) => void;
+    onCancel?: () => void;
+  };
+  // TODO(6.7.0): Remove this legacy param entry with SendModal.SendConfirm.
+  // Debug confirmation issues in SignatureConfirmModal -> TxConfirm instead.
   [EModalSendRoutes.SendConfirm]: {
     networkId: string;
     accountId: string;
@@ -63,8 +86,25 @@ export type IModalSendParamList = {
     onFail?: (error: Error) => void;
     onCancel?: () => void;
     transferPayload?: ITransferPayload;
+    popStack?: boolean;
   };
   [EModalSendRoutes.SendConfirmFromDApp]: undefined;
+  [EModalSendRoutes.SendConfirmFromSwap]: {
+    networkId: string;
+    accountId: string;
+    unsignedTxs: IUnsignedTxPro[];
+    sourceInfo?: IDappSourceInfo;
+    signOnly?: boolean;
+    useFeeInTx?: boolean;
+    feeInfoEditable?: boolean;
+    onSuccess?: (txs: ISendTxOnSuccessData[]) => void;
+    onFail?: (error: Error) => void;
+    onCancel?: () => void;
+    onBeforeSend?: () => void | Promise<void>;
+    broadcastDeadline?: number;
+    beforeBroadcastAction?: IPrimeInfiniBeforeBroadcastAction;
+    transferPayload?: ITransferPayload;
+  };
   [EModalSendRoutes.SendReplaceTx]: {
     networkId: string;
     accountId: string;
@@ -73,33 +113,6 @@ export type IModalSendParamList = {
     historyTx: IAccountHistoryTx;
     onSuccess?: (data: ISendTxOnSuccessData[]) => void;
   };
-
-  // Lightning Network
-  [EModalSendRoutes.LnurlPayRequest]: {
-    networkId: string;
-    accountId: string;
-    transfersInfo: ITransferInfo[];
-    lnurlDetails: ILNURLPayServiceResponse;
-    sourceInfo?: IDappSourceInfo;
-    onSuccess?: (txs: ISendTxOnSuccessData[]) => void;
-    onFail?: (error: Error) => void;
-    onCancel?: () => void;
-    isSendFlow?: boolean;
-  };
-  [EModalSendRoutes.LnurlWithdraw]: {
-    networkId: string;
-    accountId: string;
-    lnurlDetails: ILNURLWithdrawServiceResponse;
-    sourceInfo?: IDappSourceInfo;
-    isSendFlow?: boolean;
-  };
-  [EModalSendRoutes.LnurlAuth]: {
-    networkId: string;
-    accountId: string;
-    lnurlDetails: ILNURLAuthServiceResponse;
-    isSendFlow: boolean;
-  };
-  [EModalSendRoutes.WeblnSendPayment]: undefined;
   [EModalSendRoutes.SendSelectDeriveAddress]: {
     networkId: string;
     indexedAccountId: string;
@@ -118,5 +131,9 @@ export type IModalSendParamList = {
     onUnmounted?: () => void;
     tokenMap?: Record<string, ITokenFiat>;
     token?: IToken;
+  };
+  [EModalSendRoutes.CoinControl]: {
+    networkId: string;
+    accountId: string;
   };
 };

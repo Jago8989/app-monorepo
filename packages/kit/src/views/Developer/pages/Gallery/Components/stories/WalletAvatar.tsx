@@ -26,9 +26,8 @@ const wallet: IDBWallet = {
 
 const ToastGallery = () => (
   <Layout
-    description=""
-    suggestions={['']}
-    boundaryConditions={['']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="WalletAvatar"
     elements={[
       {
         title: 'Default',

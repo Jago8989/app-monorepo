@@ -1,14 +1,44 @@
 import type { DependencyList } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { Keyboard } from 'react-native';
+import { useIsFocused } from '@react-navigation/core';
+import { Keyboard, Platform } from 'react-native';
 import { withTiming } from 'react-native-reanimated';
 
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
-import type { KeyboardEventListener } from 'react-native';
+import type { EmitterSubscription, KeyboardEvent } from 'react-native';
 
-export { default as useIsKeyboardShown } from '@react-navigation/bottom-tabs/src/utils/useIsKeyboardShown';
+type IKeyboardEventListener = (event: KeyboardEvent) => void;
+
+export function useIsKeyboardShown() {
+  const [isKeyboardShown, setIsKeyboardShown] = useState(false);
+
+  useEffect(() => {
+    const handleKeyboardShow = () => setIsKeyboardShown(true);
+    const handleKeyboardHide = () => setIsKeyboardShown(false);
+
+    let subscriptions: EmitterSubscription[];
+
+    if (Platform.OS === 'ios') {
+      subscriptions = [
+        Keyboard.addListener('keyboardWillShow', handleKeyboardShow),
+        Keyboard.addListener('keyboardWillHide', handleKeyboardHide),
+      ];
+    } else {
+      subscriptions = [
+        Keyboard.addListener('keyboardDidShow', handleKeyboardShow),
+        Keyboard.addListener('keyboardDidHide', handleKeyboardHide),
+      ];
+    }
+
+    return () => {
+      subscriptions.forEach((s) => s.remove());
+    };
+  }, []);
+
+  return isKeyboardShown;
+}
 
 export const KEYBOARD_SHOW_EVENT_NAME = platformEnv.isNativeIOS
   ? 'keyboardWillShow'
@@ -20,14 +50,14 @@ export const KEYBOARD_HIDE_EVENT_NAME = platformEnv.isNativeIOS
 export function useKeyboardHeight() {
   const [keyboardHeight, setKeyboardHeight] = useState<number>(0);
 
-  const handleKeyboardWillShow: KeyboardEventListener = useCallback((e) => {
+  const handleKeyboardWillShow: IKeyboardEventListener = useCallback((e) => {
     setKeyboardHeight(e.endCoordinates.height);
   }, []);
-  // const handleKeyboardDidShow: KeyboardEventListener = useCallback((e) => {});
-  const handleKeyboardWillHide: KeyboardEventListener = useCallback(() => {
+  // const handleKeyboardDidShow: IKeyboardEventListener = useCallback((e) => {});
+  const handleKeyboardWillHide: IKeyboardEventListener = useCallback(() => {
     setKeyboardHeight(0);
   }, []);
-  // const handleKeyboardDidHide: KeyboardEventListener = useCallback((e) => {});
+  // const handleKeyboardDidHide: IKeyboardEventListener = useCallback((e) => {});
 
   useEffect(() => {
     const subscriptions = [
@@ -49,20 +79,63 @@ export const useKeyboardEvent = (
     keyboardWillShow = noop,
     keyboardWillHide = noop,
   }: {
-    keyboardWillShow?: KeyboardEventListener;
-    keyboardWillHide?: KeyboardEventListener;
+    keyboardWillShow?: IKeyboardEventListener;
+    keyboardWillHide?: IKeyboardEventListener;
+  },
+  deps: DependencyList = [],
+) => {
+  const isFocused = useIsFocused();
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
+
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener(
+      KEYBOARD_SHOW_EVENT_NAME,
+      (e) => {
+        if (!isFocusedRef.current) return;
+        keyboardWillShow(e);
+      },
+    );
+
+    const hideSubscription = Keyboard.addListener(
+      KEYBOARD_HIDE_EVENT_NAME,
+      (e) => {
+        if (!isFocusedRef.current) return;
+        keyboardWillHide(e);
+      },
+    );
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+};
+
+// Version without useIsFocused — for components rendered outside NavigationContainer
+export const useKeyboardEventWithoutNavigation = (
+  {
+    keyboardWillShow = noop,
+    keyboardWillHide = noop,
+  }: {
+    keyboardWillShow?: IKeyboardEventListener;
+    keyboardWillHide?: IKeyboardEventListener;
   },
   deps: DependencyList = [],
 ) => {
   useEffect(() => {
     const showSubscription = Keyboard.addListener(
       KEYBOARD_SHOW_EVENT_NAME,
-      keyboardWillShow,
+      (e) => {
+        keyboardWillShow(e);
+      },
     );
 
     const hideSubscription = Keyboard.addListener(
       KEYBOARD_HIDE_EVENT_NAME,
-      keyboardWillHide,
+      (e) => {
+        keyboardWillHide(e);
+      },
     );
     return () => {
       showSubscription.remove();

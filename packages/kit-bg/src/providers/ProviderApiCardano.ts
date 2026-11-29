@@ -8,6 +8,7 @@ import {
   backgroundClass,
   providerApiMethod,
 } from '@onekeyhq/shared/src/background/backgroundDecorators';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import { EMessageTypesCommon } from '@onekeyhq/shared/types/message';
 
@@ -84,6 +85,7 @@ class ProviderApiCardano extends ProviderApiBase {
   // Provider API
   @providerApiMethod()
   async connect(request: IJsBridgeMessagePayload) {
+    this.tryFocusPendingApprovalWindow(request);
     return this.semaphore.runExclusive(async () => {
       defaultLogger.discovery.dapp.dappRequest({ request });
       const connectedAddress = await this.cardano_accounts(request);
@@ -121,7 +123,7 @@ class ProviderApiCardano extends ProviderApiBase {
   ) {
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     const result = await vault.getUtxosForDapp(params.amount);
     return result ?? [];
@@ -131,7 +133,7 @@ class ProviderApiCardano extends ProviderApiBase {
   public async getBalance(request: IJsBridgeMessagePayload) {
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     return vault.getBalanceForDapp();
   }
@@ -140,7 +142,7 @@ class ProviderApiCardano extends ProviderApiBase {
   async getUsedAddresses(request: IJsBridgeMessagePayload) {
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     return vault.getAccountAddressForDapp();
   }
@@ -149,7 +151,7 @@ class ProviderApiCardano extends ProviderApiBase {
   async getUnusedAddresses(request: IJsBridgeMessagePayload) {
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     return vault.getAccountAddressForDapp();
   }
@@ -158,7 +160,7 @@ class ProviderApiCardano extends ProviderApiBase {
   async getChangeAddress(request: IJsBridgeMessagePayload) {
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     const [address] = await vault.getAccountAddressForDapp();
     return address;
@@ -168,22 +170,29 @@ class ProviderApiCardano extends ProviderApiBase {
   async getRewardAddresses(request: IJsBridgeMessagePayload) {
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     return vault.getStakeAddressForDapp();
   }
 
   @providerApiMethod()
-  async signTx(request: IJsBridgeMessagePayload, params: { tx: string }) {
+  async signTx(
+    request: IJsBridgeMessagePayload,
+    params: { tx: string; partialSign?: boolean },
+  ) {
     defaultLogger.discovery.dapp.dappRequest({ request });
     const vault = await this.getAdaVault(request);
     if (!vault) {
-      throw new Error('Not connected to any account.');
+      throw new OneKeyLocalError('Not connected to any account.');
     }
     const { accountInfo: { networkId, accountId } = {} } = (
       await this.getAccountsInfo(request)
     )[0];
-    const encodedTx = await vault.buildTxCborToEncodeTx(params.tx);
+    const encodedTx = await vault.buildTxCborToEncodeTx({
+      txHex: params.tx,
+      isSignOnly: true,
+      partialSign: !!params.partialSign,
+    });
     const result =
       await this.backgroundApi.serviceDApp.openSignAndSendTransactionModal({
         request,

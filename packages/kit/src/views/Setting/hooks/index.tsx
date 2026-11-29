@@ -1,56 +1,71 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { Dialog, Input, Portal } from '@onekeyhq/components';
-import type { IDialogProps } from '@onekeyhq/components/src/composite/Dialog/type';
-import { ETranslations, LOCALES_OPTION } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import { RESET_OVERLAY_Z_INDEX } from '@onekeyhq/shared/src/utils/overlayUtils';
+import { Dialog, Input, Portal, Toast } from '@onekeyhq/components';
+import type { IDialogShowProps } from '@onekeyhq/components/src/composite/Dialog/type';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import resetUtils from '@onekeyhq/shared/src/utils/resetUtils';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
+import { SettingTestIDs } from '../testIDs';
 
-export function useLocaleOptions() {
-  const intl = useIntl();
-  const localeOptions = useMemo(
-    () =>
-      [
-        {
-          label: intl.formatMessage({
-            id: ETranslations.global_auto,
-          }),
-          value: 'system',
-        },
-      ].concat(LOCALES_OPTION),
-    [intl],
-  );
-  return localeOptions;
-}
+export { useLanguageSelector } from './useLanguageSelector';
+export { useLocaleOptions } from './useLocaleOptions';
 
-const inAppStateLockStyle: {
-  sheetProps: IDialogProps['sheetProps'];
-  floatingPanelProps: IDialogProps['floatingPanelProps'];
-} = {
-  sheetProps: {
-    zIndex: RESET_OVERLAY_Z_INDEX,
-  },
-  floatingPanelProps: {
-    zIndex: RESET_OVERLAY_Z_INDEX,
-  },
+// Dialog props shared by every dialog opened on top of the app-state lock
+// screen (reset, biometric-changed warning, log upload): the lock container
+// gives them the `lock` overlay level, so they render above the lock screen
+// (OK-62416).
+export const inAppStateLockDialogProps: Required<
+  Pick<IDialogShowProps, 'portalContainer'>
+> = {
+  portalContainer: Portal.Constant.APP_STATE_LOCK_CONTAINER_OVERLAY,
 };
-export function useResetApp(params?: { inAppStateLock: boolean }) {
-  const { inAppStateLock = false } = params || {};
+export function useResetApp(
+  params: {
+    inAppStateLock?: boolean;
+    silentReset?: boolean;
+  } = {},
+) {
+  const { inAppStateLock = false, silentReset = false } = params || {};
   const intl = useIntl();
-  return useCallback(() => {
+
+  const doReset = useCallback(async () => {
+    // Fence queued UI snapshots before the background reset reaches this runtime.
+    resetUtils.suspendSnapshotWrites();
+    await backgroundApiProxy.serviceApp.resetApp({
+      preserveBackupRecovery: !silentReset,
+    });
+  }, [silentReset]);
+
+  return useCallback(async () => {
+    await timerUtils.wait(50);
+
+    if (silentReset) {
+      try {
+        await doReset();
+        return true;
+      } catch {
+        // The background proxy displays the error. Let password verification
+        // leave VERIFYING and retry instead of aborting its error handler.
+        return false;
+      }
+    }
+
+    if (inAppStateLock) {
+      const isLock = await backgroundApiProxy.serviceApp.isAppLocked();
+      if (!isLock) {
+        return;
+      }
+    }
     Dialog.show({
-      ...(inAppStateLock ? inAppStateLockStyle : undefined),
+      ...(inAppStateLock ? inAppStateLockDialogProps : undefined),
       title: intl.formatMessage({ id: ETranslations.global_reset }),
       icon: 'ErrorOutline',
       tone: 'destructive',
-      portalContainer: inAppStateLock
-        ? Portal.Constant.APP_STATE_LOCK_CONTAINER_OVERLAY
-        : undefined,
       description: intl.formatMessage({ id: ETranslations.reset_app_desc }),
       renderContent: (
         <Dialog.Form
@@ -62,7 +77,7 @@ export function useResetApp(params?: { inAppStateLock: boolean }) {
             <Input
               autoFocus
               flex={1}
-              testID="erase-data-input"
+              testID={SettingTestIDs.eraseDataInput}
               placeholder="RESET"
             />
           </Dialog.FormField>
@@ -77,24 +92,30 @@ export function useResetApp(params?: { inAppStateLock: boolean }) {
           }
           return true;
         },
-        testID: 'erase-data-confirm',
+        testID: SettingTestIDs.eraseDataConfirm,
       },
-      onConfirm: async () => {
+      onConfirm: async ({ preventClose }) => {
+        defaultLogger.setting.page.resetApp({
+          reason: 'ManualResetFromSettings',
+        });
         try {
-          // disable setInterval on ext popup
-          if (platformEnv.isExtensionUiPopup) {
-            resetUtils.startResetting();
+          await doReset();
+        } catch (error) {
+          preventClose();
+          let message: string | undefined;
+          if (error instanceof Error) {
+            message = error.message;
+          } else if (error !== null && error !== undefined) {
+            message = String(error);
           }
-          await backgroundApiProxy.serviceApp.resetApp();
-        } catch (e) {
-          console.error('failed to reset app with error', e);
-        } finally {
-          // able setInterval on ext popup
-          if (platformEnv.isExtensionUiPopup) {
-            resetUtils.endResetting();
-          }
+          Toast.error({
+            title: intl.formatMessage({
+              id: ETranslations.global_an_error_occurred,
+            }),
+            message,
+          });
         }
       },
     });
-  }, [inAppStateLock, intl]);
+  }, [doReset, inAppStateLock, intl, silentReset]);
 }

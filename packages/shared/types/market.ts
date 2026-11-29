@@ -1,6 +1,13 @@
+import type {
+  IMarketStockInfo,
+  IMarketStockListVariant,
+  IMarketTokenKLineResponse,
+} from './marketV2';
+
 export interface IMarketCategory {
   categoryId: string;
   coingeckoIds: string[];
+  watchList?: IMarketWatchListItem[];
   name: string;
   type: string;
   recommendedTokens?: IMarketToken[];
@@ -23,6 +30,7 @@ export interface IMarketCustomToken {
 
 export interface IMarketToken {
   coingeckoId: string;
+  sortIndex?: number;
   name: string;
   serialNumber: number;
   price: number;
@@ -30,6 +38,7 @@ export interface IMarketToken {
   marketCap: number;
   symbol: string;
   iconUrl: string;
+  isSupportBuy: boolean;
   image: string;
   priceChangePercentage1H: number;
   priceChangePercentage24H: number;
@@ -38,7 +47,83 @@ export interface IMarketToken {
   lastUpdated: string;
 }
 
-export interface IMarketDetailAth {
+export interface IMarketAssetListItem {
+  assetId: string;
+  symbol: string;
+  // Optional because only some list projections carry it; top_coins does.
+  name?: string;
+  logoUrl: string;
+  price: string;
+  priceChange24hPercent: string;
+  priceChange7dPercent: string;
+  marketCap: string;
+  volume24h: string;
+  sparkline24h: number[];
+}
+
+export interface IMarketAssetListData {
+  list: IMarketAssetListItem[];
+  total: number;
+}
+
+export interface IMarketAssetIdentity {
+  assetId: string;
+  name: string;
+  symbol: string;
+  logoUrl: string;
+}
+
+export interface IMarketAssetVariant {
+  variantId: string;
+  networkId: string;
+  tokenAddress: string;
+  networkName: string;
+  networkSymbol: string;
+  networkLogoUrl: string;
+  isNative: boolean;
+  isDefault: boolean;
+}
+
+export interface IMarketAssetMarket {
+  price: string;
+  priceChange24h: string;
+  priceChange24hPercent: string;
+  marketCap: string;
+  marketCapRank: number | null;
+  volume24h: string;
+  circulatingSupply: string;
+  fdv: string;
+  totalSupply: string;
+  maxSupply: string;
+}
+
+export interface IMarketAssetPerformance {
+  priceChange7dPercent: string;
+  price7dAgo: string;
+  priceChange30dPercent: string;
+  price30dAgo: string;
+  priceChange3mPercent: string;
+  price3mAgo: string;
+  priceChange1yPercent: string;
+  price1yAgo: string;
+  allTimeHighChangePercent: string;
+  allTimeHighPrice: string;
+}
+
+export interface IMarketAssetDetailData {
+  about: string;
+  asset: IMarketAssetIdentity;
+  variants: IMarketAssetVariant[];
+  selectedVariant: IMarketAssetVariant;
+  market: IMarketAssetMarket;
+  performance: IMarketAssetPerformance;
+}
+
+export interface IMarketAssetKLineData extends IMarketTokenKLineResponse {
+  pointType: 'ohlc' | 'single';
+}
+
+export interface IMarketDetailAthOrAtl {
   time: Date;
   value: number;
 }
@@ -52,13 +137,30 @@ export interface IMarketPerformance {
   priceChangePercentage1y: number;
 }
 
+export interface IMarketDetailPlatformNetwork {
+  contract_address: string;
+  onekeyNetworkId?: string;
+  hideContractAddress?: boolean;
+  coingeckoNetworkId?: string;
+  isNative?: true;
+  tokenAddress?: string;
+}
+
+/**
+ * Identity of the wallet asset a caller launched Market from. Market data
+ * only knows a token per CoinGecko platform, so when the market service has
+ * not mapped that platform the trade actions rebuild the platform entry
+ * from this instead of guessing another chain. `tokenAddress` is the empty
+ * string for the native token.
+ */
+export interface IMarketPreferredToken {
+  networkId: string;
+  tokenAddress: string;
+  isNative?: boolean;
+}
+
 export interface IMarketDetailPlatform {
-  [key: string]: {
-    contract_address: string;
-    onekeyNetworkId?: string;
-    hideContractAddress?: boolean;
-    coingeckoNetworkId?: string;
-  };
+  [key: string]: IMarketDetailPlatformNetwork;
 }
 
 export interface IMarketResponsePool {
@@ -74,8 +176,8 @@ export interface IMarketDetailStats {
   volume24h: number;
   low24h: number;
   high24h: number;
-  atl: IMarketDetailAth;
-  ath: IMarketDetailAth;
+  atl: IMarketDetailAthOrAtl;
+  ath: IMarketDetailAthOrAtl;
   fdv: number;
   circulatingSupply: number;
   totalSupply: number;
@@ -98,6 +200,28 @@ export interface IMarketDetailLinks {
   telegramUrl: string;
 }
 
+export interface IMarketDetailTicker {
+  localId: string;
+  base: string;
+  target: string;
+  market: {
+    name: string;
+    identifier: string;
+    has_trading_incentive: boolean;
+  };
+  depth_data: {
+    '+2%': string;
+    '-2%': string;
+  } | null;
+  last: number;
+  last_updated_at: string;
+  logo: string;
+  volume: number;
+  trust_score: string;
+  bid_ask_spread_percentage: number;
+  trade_url: string;
+}
+
 export interface IMarketTokenDetail {
   name: string;
   image: string;
@@ -106,7 +230,15 @@ export interface IMarketTokenDetail {
   explorers: IMarketTokenExplorer[];
   links: IMarketDetailLinks;
   stats: IMarketDetailStats;
+  fallbackToChart: boolean;
+  tvPlatform?: {
+    identifier: string;
+    baseToken: string;
+    targetToken: string;
+  };
   detailPlatforms: IMarketDetailPlatform;
+  platforms: Record<string, string>;
+  tickers?: IMarketDetailTicker[];
 }
 
 export type IMarketTokenChart = [number, number][];
@@ -176,6 +308,7 @@ interface IMarketDetailPoolAttributes {
 
 export interface IMarketDetailPool {
   id: string;
+  localId: string;
   dexLogoUrl: string;
   dexName: string;
   baseTokenImageUrl: string;
@@ -188,8 +321,67 @@ export interface IMarketDetailPool {
 
 export interface IMarketWatchListItem {
   coingeckoId: string;
+  sortIndex: number | undefined;
 }
 
 export interface IMarketWatchListData {
   data: IMarketWatchListItem[];
+}
+
+export enum ESpeedSwapSwitchType {
+  BUY = 'buy',
+  SELL = 'sell',
+}
+
+// Spot tokens, asset listings, stock listings and perps retain distinct identities.
+export interface IMarketWatchListItemV2 {
+  assetId?: string;
+  stockId?: string;
+  chainId: string;
+  contractAddress: string;
+  sortIndex?: number;
+  isNative?: boolean;
+  // Perps watchlist: coin name (e.g. "BTC", "ETH"). When set, chainId/contractAddress are empty.
+  perpsCoin?: string;
+}
+
+export interface IMarketListingWatchlistQuote {
+  symbol: string;
+  name: string;
+  logoUrl: string;
+  price?: string;
+  priceChange24hPercent?: string;
+  marketCap?: string;
+  volume24h?: string;
+  // Stock listings only: the listing market badges (e.g. US / HK).
+  tags?: string[];
+  // Stock listings only: the tokens issued against the stock, from the stocks
+  // batch API. Drives the Stocks-style hover reveal in the watchlist.
+  variants?: IMarketStockListVariant[];
+}
+
+export interface IMarketWatchListDataV2 {
+  data: IMarketWatchListItemV2[];
+}
+
+export interface IMarketSearchV2Token {
+  assetId?: string;
+  name: string;
+  price: string;
+  symbol: string;
+  address: string;
+  network: string;
+  // Present only for stock listings from `/utility/v1/stocks/search`.
+  stockId?: string;
+  logoUrl: string;
+  logoUrls?: string[];
+  isNative: boolean;
+  decimals: number;
+  liquidity: string;
+  volume_24h: string;
+  volume24h?: string;
+  marketCap?: string;
+  priceChange24hPercent?: string;
+  communityRecognized?: boolean;
+  stock?: IMarketStockInfo;
 }

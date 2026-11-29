@@ -1,8 +1,10 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { type LayoutChangeEvent } from 'react-native';
 import { useDebouncedCallback } from 'use-debounce';
+
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 
 import type { IScrollToIndexParams, ISwiperProps } from './type';
 import type { IListViewRef } from '../ListView/list';
@@ -51,6 +53,7 @@ export const useScrollEvent = ({
   autoplayLoop,
   autoplayLoopKeepAnimation,
   dataLength,
+  onChangeIndex,
 }: {
   initialIndex: number;
   autoplay: ISwiperProps<any>['autoplay'];
@@ -58,11 +61,14 @@ export const useScrollEvent = ({
   autoplayLoop: ISwiperProps<any>['autoplayLoop'];
   autoplayLoopKeepAnimation: ISwiperProps<any>['autoplayLoopKeepAnimation'];
   dataLength: number;
+  onChangeIndex: ISwiperProps<any>['onChangeIndex'];
 }) => {
-  const timeoutRef = useRef<ReturnType<typeof setTimeout>>();
+  const timeoutRef = useRef<ReturnType<typeof setTimeout>>(null);
 
   const clearTimer = useCallback(() => {
-    clearTimeout(timeoutRef.current);
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+    }
   }, []);
 
   const swiperRef = useRef<IListViewRef<any> | null>(null);
@@ -71,8 +77,34 @@ export const useScrollEvent = ({
     index: initialIndex,
     prevIndex: initialIndex,
   });
+
+  // FlashList on Android may ignore `initialScrollIndex` and stay at offset 0.
+  // Until the initial page is actually visible (or the user/caller scrolls),
+  // viewability reports for other pages must not override the requested index.
+  const initialIndexRef = useRef(initialIndex);
+  const isInitialIndexSettledRef = useRef(initialIndex <= 0);
+  const settleInitialIndex = useCallback(() => {
+    isInitialIndexSettledRef.current = true;
+  }, []);
+  const restoreInitialIndex = useCallback(() => {
+    if (isInitialIndexSettledRef.current) {
+      return;
+    }
+    swiperRef.current?.scrollToIndex({
+      index: initialIndexRef.current,
+      animated: false,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (onChangeIndex) {
+      onChangeIndex(currentIndexes);
+    }
+  }, [currentIndexes, onChangeIndex]);
+
   const scrollToIndex = useCallback(
     (params: IScrollToIndexParams) => {
+      isInitialIndexSettledRef.current = true;
       const { index: indexToScroll, animated = true } = params;
       const newParams = { animated, index: indexToScroll };
       const next = {
@@ -99,7 +131,7 @@ export const useScrollEvent = ({
       // When execute "scrollToIndex", we ignore the method "onMomentumScrollEnd"
       // because it not working on Android
       // https://github.com/facebook/react-native/issues/21718
-      void InteractionManager.runAfterInteractions(() => {
+      void timerUtils.setTimeoutPromised(() => {
         swiperRef?.current?.scrollToIndex(newParams);
       });
     },
@@ -108,14 +140,14 @@ export const useScrollEvent = ({
 
   const goToNextIndex = useDebouncedCallback(() => {
     clearTimer();
-    void InteractionManager.runAfterInteractions(() => {
+    void timerUtils.setTimeoutPromised(() => {
       scrollToIndex({ index: currentIndexes.index + 1, animated: true });
     });
   }, 100);
 
   const gotToPrevIndex = useDebouncedCallback(() => {
     clearTimer();
-    void InteractionManager.runAfterInteractions(() => {
+    void timerUtils.setTimeoutPromised(() => {
       scrollToIndex({ index: currentIndexes.index - 1, animated: true });
     });
   }, 100);
@@ -161,8 +193,15 @@ export const useScrollEvent = ({
   ]);
 
   useEffect(() => {
-    startTimer();
-  }, [startTimer]);
+    if (autoplay) {
+      startTimer();
+    } else {
+      clearTimer();
+    }
+    return () => {
+      clearTimer();
+    };
+  }, [startTimer, clearTimer, autoplay]);
 
   const handleScrollToIndexFailed = useCallback(
     (info: {
@@ -184,24 +223,31 @@ export const useScrollEvent = ({
     ISwiperProps<any>['onViewableItemsChanged']
   >(
     () => (params) => {
-      const { changed } = params;
-      const newItem = changed?.[0];
-      if (newItem !== undefined) {
-        const nextIndex = newItem.index as number;
-        if (newItem.isViewable) {
-          setCurrentIndexes((prevState) => ({
-            ...prevState,
-            index: nextIndex,
-          }));
-        } else {
-          setCurrentIndexes((prevState) => ({
-            ...prevState,
-            prevIndex: nextIndex,
-          }));
-        }
+      const visibleItem = params.viewableItems?.find(
+        (item) => item.isViewable && typeof item.index === 'number',
+      );
+      if (!visibleItem || typeof visibleItem.index !== 'number') {
+        return;
       }
+      const nextIndex = visibleItem.index;
+      if (!isInitialIndexSettledRef.current) {
+        if (nextIndex === initialIndexRef.current) {
+          isInitialIndexSettledRef.current = true;
+        } else {
+          setTimeout(restoreInitialIndex, 0);
+        }
+        return;
+      }
+      setCurrentIndexes((prevState) =>
+        prevState.index === nextIndex
+          ? prevState
+          : {
+              index: nextIndex,
+              prevIndex: prevState.index,
+            },
+      );
     },
-    [],
+    [restoreInitialIndex],
   );
 
   const viewabilityConfig = useMemo(
@@ -213,8 +259,9 @@ export const useScrollEvent = ({
   );
 
   const handleScrollBeginDrag = useCallback(() => {
+    settleInitialIndex();
     clearTimer();
-  }, [clearTimer]);
+  }, [clearTimer, settleInitialIndex]);
 
   const handleScrollEnd = useCallback(() => {
     setTimeout(() => {
@@ -233,6 +280,7 @@ export const useScrollEvent = ({
     onScrollAnimationEnd: handleScrollEnd,
     onScrollBeginDrag: handleScrollBeginDrag,
     onScrollEndDrag: handleScrollEnd,
+    onListLoad: restoreInitialIndex,
     goToNextIndex,
     gotToPrevIndex,
   };

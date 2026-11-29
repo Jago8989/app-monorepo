@@ -1,64 +1,49 @@
+// oxlint-disable no-template-curly-in-string -- electron-builder template syntax
+const baseElectronBuilderConfig = require('./electron-builder-base.config');
+const {
+  baseFiles,
+  winExcludePrebuilds,
+} = require('./electron-builder-files.config');
 const DLLs = require('./electron-dll.config');
 
-/* eslint-disable no-template-curly-in-string */
-require('../../development/env');
-
 module.exports = {
-  'extraMetadata': {
-    'main': 'dist/app.js',
-    'version': process.env.VERSION,
-  },
-  'appId': 'so.onekey.wallet.desktop',
-  'productName': 'OneKey',
-  'copyright': 'Copyright © ${author}',
-  'asar': true,
-  'buildVersion': process.env.BUILD_NUMBER,
-  'directories': {
-    'output': 'build-electron',
-  },
-  'files': [
-    'build/**/*',
-    '!build/static/bin/**/*',
-    'dist/**/*.js',
-    '!dist/__**',
-    'package.json',
+  ...baseElectronBuilderConfig,
+  asarUnpack: [
+    '**/node_modules/@stoprocent/noble/**/*',
+    '**/node_modules/@stoprocent/bluetooth-hci-socket/**',
   ],
-  'protocols': {
-    'name': 'electron-deep-linking',
-    'schemes': ['onekey-wallet', 'wc', 'ethereum'],
-  },
-  'extraResources': [
-    {
-      'from': 'build/static/images/icons/512x512.png',
-      'to': 'static/images/icons/512x512.png',
-    },
-    {
-      'from': 'build/static/preload.js',
-      'to': 'static/preload.js',
-    },
-  ],
-  'publish': {
-    'provider': 'github',
-    'repo': 'app-monorepo',
-    'owner': 'OneKeyHQ',
-  },
+
   'nsis': {
     'oneClick': false,
-    'installerSidebar': 'build/static/images/icons/installerSidebar.bmp',
+    'include': 'installer.nsh',
+    'installerSidebar': 'app/build/static/images/icons/installerSidebar.bmp',
+    'installerIcon': 'app/build/static/images/icons/installerIcon.ico',
+    'uninstallerIcon': 'app/build/static/images/icons/installerIcon.ico',
     'deleteAppDataOnUninstall': true,
   },
   'win': {
+    'files': [...baseFiles, ...winExcludePrebuilds],
     'extraResources': [
       {
-        'from': 'build/static/bin/bridge/win-${arch}',
+        'from': 'app/build/static/bin/bridge/win-${arch}',
         'to': 'bin/bridge',
       },
+      // Same App helper and resource layout as the regular Windows build.
+      {
+        'from': 'app/build/static/bin/ble-pair/win-${arch}',
+        'to': 'bin/ble-pair',
+      },
     ],
-    'extraFiles': [...DLLs],
-    'icon': 'build/static/images/icons/512x512.png',
+    'extraFiles': [
+      ...DLLs,
+      {
+        'from': 'resources/windows/notificationIcon.png',
+        'to': 'resources/windows/notificationIcon.png',
+      },
+    ],
+    'icon': 'app/build/static/images/icons/installerIcon.ico',
     'artifactName': 'OneKey-Wallet-${version}-win-store-${arch}.${ext}',
     'verifyUpdateCodeSignature': false,
     'target': [{ target: 'nsis', arch: ['x64', 'arm64'] }],
   },
-  'afterSign': 'scripts/notarize.js',
 };

@@ -1,4 +1,4 @@
-import { Linking, PermissionsAndroid, Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
 
 import {
   PERMISSIONS,
@@ -10,16 +10,30 @@ import {
 } from '../modules3rdParty/react-native-permissions';
 import platformEnv from '../platformEnv';
 
+import bleManagerInstance from './bleManager';
+
 export async function openBLESettings() {
-  if (platformEnv.isNativeIOS) {
-    await Linking.openURL('App-Prefs:Bluetooth');
-  } else {
-    await Linking.sendIntent('android.settings.BLUETOOTH_SETTINGS');
+  try {
+    if (platformEnv.isNativeIOS) {
+      await Linking.openURL('App-Prefs:root=Bluetooth');
+    } else if (platformEnv.isNativeAndroid) {
+      await Linking.sendIntent('android.settings.BLUETOOTH_SETTINGS');
+    }
+  } catch {
+    await openSettings();
   }
 }
 
 export async function openBLEPermissionsSettings() {
   await openSettings();
+}
+
+export async function checkBLEState() {
+  if (!platformEnv.isNative) {
+    return true;
+  }
+  const state = await bleManagerInstance.checkState();
+  return state === 'on';
 }
 
 export async function checkBLEPermissions() {
@@ -36,6 +50,8 @@ export async function checkBLEPermissions() {
 
   if (platformEnv.isNativeAndroid) {
     if ((Platform.Version as number) < 31) {
+      // use PermissionsAndroid to avoid webpack errors in react-native-web
+      const { PermissionsAndroid } = await import('react-native');
       const status = await PermissionsAndroid.request(
         PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
       );

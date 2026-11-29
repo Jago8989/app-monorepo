@@ -5,6 +5,7 @@ import { RealmObjectBase } from '../base/RealmObjectBase';
 import type {
   IDBAccount,
   IDBExternalAccount,
+  IDBSimpleAccount,
   IDBUtxoAccount,
   IDBVariantAccount,
 } from '../../types';
@@ -19,11 +20,11 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
 
   public path?: string;
 
-  public pathIndex?: number;
+  public pathIndex?: number | null;
 
-  public relPath?: string;
+  public relPath?: string | null;
 
-  public indexedAccountId?: string;
+  public indexedAccountId?: string | null;
 
   public coinType!: string;
 
@@ -31,7 +32,7 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
 
   public networks?: string[];
 
-  public createAtNetwork?: string;
+  public createAtNetwork?: string | null;
 
   public pub?: string;
 
@@ -45,6 +46,8 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
 
   public customAddresses?: Realm.Dictionary<string>;
 
+  public findAddresses?: Realm.Dictionary<string>;
+
   public connectedAddresses?: Realm.Dictionary<string>;
 
   public selectedAddress?: Realm.Dictionary<number>;
@@ -53,7 +56,7 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
 
   public connectionInfoRaw?: string;
 
-  public accountOrderSaved?: number; // db field
+  public accountOrderSaved?: number | null; // db field
 
   public static override schema: Realm.ObjectSchema = {
     name: ELocalDBStoreNames.Account,
@@ -80,6 +83,11 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
         default: {},
         objectType: 'string',
       },
+      findAddresses: {
+        type: 'dictionary',
+        default: {},
+        objectType: 'string',
+      },
       connectedAddresses: {
         type: 'dictionary',
         default: {},
@@ -102,20 +110,26 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
       name: this.name,
       type: this.type,
       path: this.path || '',
-      pathIndex: this.pathIndex,
-      relPath: this.relPath,
-      indexedAccountId: this.indexedAccountId,
+      pathIndex: this.pathIndex ?? undefined,
+      relPath: this.relPath ?? undefined,
+      indexedAccountId: this.indexedAccountId ?? undefined,
       coinType: this.coinType,
       address: this.address || '',
       template: this.template || '',
       pub: '',
       impl: this.impl,
       networks: Array.from(this.networks || []),
-      createAtNetwork: this.createAtNetwork,
-      accountOrderSaved: this.accountOrderSaved,
+      createAtNetwork: this.createAtNetwork ?? undefined,
+      accountOrderSaved: this.accountOrderSaved ?? undefined,
     };
     if (this.type === EDBAccountType.SIMPLE) {
       ret.pub = this.pub || '';
+      if (this.addresses) {
+        (ret as IDBSimpleAccount).addresses = this.addresses.toJSON() as Record<
+          string,
+          string
+        >;
+      }
     }
     if (this.type === EDBAccountType.VARIANT) {
       (ret as IDBVariantAccount).pub = this.pub || '';
@@ -130,6 +144,8 @@ class RealmSchemaAccount extends RealmObjectBase<IDBAccount> {
         (this.addresses?.toJSON() as any) || {};
       (ret as IDBUtxoAccount).customAddresses =
         (this.customAddresses?.toJSON() as any) || {};
+      (ret as IDBUtxoAccount).findAddresses =
+        (this.findAddresses?.toJSON() as any) || {};
     }
 
     if (this.connectedAddresses) {

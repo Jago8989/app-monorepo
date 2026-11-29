@@ -57,6 +57,10 @@ const IMPL_BCH = 'bch';
 const COINTYPE_BCH = '145';
 export const COINNAME_BCH = 'BCH';
 
+const IMPL_ZCASH = 'zec';
+const COINTYPE_ZCASH = '133';
+export const COINNAME_ZCASH = 'ZCASH';
+
 const IMPL_XRP = 'xrp';
 const COINTYPE_XRP = '144';
 
@@ -108,8 +112,23 @@ const COINTYPE_SCDO = '541';
 const IMPL_ALPH = 'alph';
 const COINTYPE_ALPH = '1234';
 
+const IMPL_BFC = 'bfc';
+const COINTYPE_BFC = '728';
+
+const IMPL_NEO = 'neo';
+const COINTYPE_NEO = '888';
+
+const IMPL_STELLAR = 'stellar';
+const COINTYPE_STELLAR = '148';
+
+const IMPL_STARKNET = 'starknet';
+const COINTYPE_STARKNET = '9004';
+
 const IMPL_ALLNETWORKS = 'onekeyall';
 const COINTYPE_ALLNETWORKS = '0000';
+
+const IMPL_AGGREGATE = 'aggregate';
+const COINTYPE_AGGREGATE = '17718571205';
 
 const SUPPORTED_IMPLS = new Set([
   IMPL_EVM,
@@ -141,6 +160,10 @@ const SUPPORTED_IMPLS = new Set([
   IMPL_DNX,
   IMPL_CKB,
   IMPL_ALPH,
+  IMPL_NEO,
+  IMPL_STELLAR,
+  IMPL_ZCASH,
+  IMPL_STARKNET,
   IMPL_ALLNETWORKS,
 ]);
 
@@ -174,6 +197,10 @@ const PRODUCTION_IMPLS = new Set([
   IMPL_DNX,
   IMPL_CKB,
   IMPL_ALPH,
+  IMPL_NEO,
+  IMPL_STELLAR,
+  IMPL_ZCASH,
+  IMPL_STARKNET,
   IMPL_ALLNETWORKS,
 ]);
 
@@ -183,7 +210,30 @@ export const HISTORY_CONSTS = {
   DISPLAY_TX_LIMIT: 50,
   REFRESH_DROPPED_TX_IN: 5 * 60 * 1000,
   SET_IS_FINAL_EXPIRED_IN: 24 * 60 * 60 * 1000,
-  PENDING_QUEUE_MAX_LENGTH: 10,
+  PENDING_QUEUE_MAX_LENGTH: 20,
+};
+
+// Business error codes returned by the wallet send-transaction backend
+// (/wallet/v1/account/send-transaction). Surfaced as OneKeyServerApiError.code.
+export const SEND_TX_SERVER_ERROR_CODES = {
+  // Explicit node rejections; generic send/dependency errors stay uncertain.
+  INSUFFICIENT_BALANCE: 40_016,
+  // Nonce already consumed on-chain (original tx confirmed or replaced);
+  // a replace (speed up / cancel) using that nonce can no longer succeed.
+  NONCE_ALREADY_USED: 40_024,
+  INCREASE_FEE: 40_025,
+  INTRINSIC_GAS_TOO_LOW: 40_026,
+  BAD_SIGNATURE: 40_030,
+  MAX_FEE_BELOW_BASE_FEE: 40_031,
+  EXECUTION_REVERTED: 40_034,
+  TRANSFER_AMOUNT_EXCEEDS_MAX: 40_035,
+  SLIPPAGE_TOO_LOW: 40_036,
+  ONE_INCH_SLIPPAGE_TOO_LOW: 40_037,
+  INSUFFICIENT_ALLOWANCE: 40_038,
+  INVALID_NONCE: 40_048,
+  INSUFFICIENT_FUNDS: 40_049,
+  NONCE_TOO_HIGH: 40_057,
+  PRIORITY_FEE_TOO_LOW: 40_059,
 };
 
 export enum EAppSocketEvents {
@@ -195,18 +245,6 @@ export const getEnabledAccountDynamicNetworkIds = (): string[] => [
   getNetworkIdsMap().polygon,
   getNetworkIdsMap().arbitrum,
   getNetworkIdsMap().optimism,
-];
-
-// TODO move to networkUtils
-export const getEnabledNFTNetworkIds = (): string[] => [
-  getNetworkIdsMap().onekeyall,
-  getNetworkIdsMap().eth,
-  getNetworkIdsMap().optimism,
-  getNetworkIdsMap().bsc,
-  getNetworkIdsMap().polygon,
-  getNetworkIdsMap().arbitrum,
-  getNetworkIdsMap().avalanche,
-  getNetworkIdsMap().sol,
 ];
 
 function getSupportedImpls() {
@@ -250,6 +288,12 @@ export {
   COINTYPE_CKB,
   COINTYPE_SCDO,
   COINTYPE_ALPH,
+  COINTYPE_BFC,
+  COINTYPE_NEO,
+  COINTYPE_STELLAR,
+  COINTYPE_ZCASH,
+  COINTYPE_STARKNET,
+  COINTYPE_AGGREGATE,
   IMPL_ADA,
   IMPL_ALGO,
   IMPL_ALLNETWORKS,
@@ -282,6 +326,12 @@ export {
   IMPL_CKB,
   IMPL_SCDO,
   IMPL_ALPH,
+  IMPL_BFC,
+  IMPL_NEO,
+  IMPL_STELLAR,
+  IMPL_ZCASH,
+  IMPL_STARKNET,
+  IMPL_AGGREGATE,
   INDEX_PLACEHOLDER,
   SEPERATOR,
   getSupportedImpls,
@@ -297,8 +347,11 @@ export const FIX_COSMOS_TEMPLATE_DB_MIGRATION_VERSION = '4.2.0';
 
 export const CHAINS_DISPLAYED_IN_DEV: string[] = [];
 
-// If the token uses these symbols but it is not an offical token,
+// If the token uses these symbols but it is not an official token,
 // it will be marked as a risky token and the history containing these tokens can be hidden
 export const UNIQUE_TOKEN_SYMBOLS: Record<string, Array<string>> = {
   [IMPL_EVM]: ['USDC', 'USDT'],
 };
+
+export const FIRST_EVM_ADDRESS_PATH = "m/44'/60'/0'/0/0";
+export const FIRST_BTC_TAPROOT_ADDRESS_PATH = "m/86'/0'/0'";

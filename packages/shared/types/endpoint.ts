@@ -6,6 +6,9 @@ export enum EServiceEndpointEnum {
   Earn = 'earn',
   Notification = 'notification',
   NotificationWebSocket = 'notificationWebSocket',
+  Prime = 'prime',
+  Rebate = 'rebate',
+  Transfer = 'transfer',
 }
 
 export type IEndpointEnv = 'test' | 'prod';
@@ -19,10 +22,11 @@ export type IEndpointDomainWhiteList = string[];
 export type IEndpointInfo = {
   endpoint: string;
   name: EServiceEndpointEnum;
+  autoHandleError?: boolean;
 };
 
 export type IApiClientResponse<T> = {
   code: number;
-  data: T;
   message: string;
+  data: T;
 };

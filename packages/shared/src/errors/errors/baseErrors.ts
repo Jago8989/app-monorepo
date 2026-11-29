@@ -9,6 +9,7 @@ import type {
 } from '@onekeyhq/shared/src/locale';
 
 import { EOneKeyErrorClassNames } from '../types/errorTypes';
+import { normalizeErrorProps } from '../utils/errorUtils';
 
 import type { IOneKeyAPIBaseResponse } from '../../../types/request';
 import type {
@@ -23,9 +24,9 @@ import type {
 export class OneKeyWeb3RpcError<T = IOneKeyJsError> extends Web3RpcError<T> {}
 
 export class OneKeyError<
-    I18nInfoT = IOneKeyErrorI18nInfo | any,
-    DataT = IOneKeyJsError | any,
-  >
+  I18nInfoT = IOneKeyErrorI18nInfo | any,
+  DataT = IOneKeyJsError | any,
+>
   extends OneKeyWeb3RpcError<DataT>
   implements IOneKeyError<I18nInfoT, DataT>
 {
@@ -45,6 +46,10 @@ export class OneKeyError<
 
   requestId?: string | undefined;
 
+  httpStatusCode?: number | undefined;
+
+  override name = 'OneKeyError';
+
   constructor(
     errorProps?: IOneKeyError<I18nInfoT, DataT> | string,
     info?: I18nInfoT,
@@ -57,6 +62,7 @@ export class OneKeyError<
     let hardwareErrorPayload: IOneKeyHardwareErrorPayload | undefined;
     let autoToast: boolean | undefined;
     let requestId: string | undefined;
+    let httpStatusCode: number | undefined;
     let className: EOneKeyErrorClassNames | undefined;
     let name: string | undefined;
     let disableFallbackMessage: boolean | undefined;
@@ -70,6 +76,7 @@ export class OneKeyError<
         key,
         autoToast,
         requestId,
+        httpStatusCode,
         payload: hardwareErrorPayload,
         className,
         name,
@@ -104,11 +111,17 @@ export class OneKeyError<
     }
     this.autoToast = autoToast;
     this.requestId = requestId;
+    this.httpStatusCode = httpStatusCode;
     if (className) {
       this.className = className;
     }
+    // if (className && !this.name) {
+    //   this.name = className;
+    // }
     if (name) {
       this.name = name;
+    } else if (!name && className) {
+      this.name = className;
     }
   }
 
@@ -122,6 +135,7 @@ export class OneKeyError<
       code: number;
       message: string;
       requestId?: string;
+      httpStatusCode?: number;
       data?: DataT;
       stack?: string;
     } = {
@@ -133,6 +147,9 @@ export class OneKeyError<
     }
     if (this.requestId !== undefined) {
       serialized.requestId = this.requestId;
+    }
+    if (this.httpStatusCode !== undefined) {
+      serialized.httpStatusCode = this.httpStatusCode;
     }
     // TODO read error.stack cause app crash
     // if (this.stack) {
@@ -148,6 +165,23 @@ export class OneKeyServerApiError extends OneKeyError<
   any,
   IOneKeyAPIBaseResponse
 > {
+  constructor(props?: IOneKeyError | string) {
+    super(
+      normalizeErrorProps(props, {
+        defaultMessage: 'OneKeyServerApiError',
+        // defaultKey: ETranslations.auth_error_passcode_incorrect,
+      }),
+    );
+  }
+
   override className?: EOneKeyErrorClassNames | undefined =
     EOneKeyErrorClassNames.OneKeyServerApiError;
+
+  // The auth token (X-Onekey-Request-Token) of the failed request is
+  // intentionally NOT a field on this error: even a $$-prefixed own
+  // property is captured by `console.error(e)` and error-collection
+  // contexts. It travels through the module-private WeakMap stash in
+  // shared/src/request/requestAuthTokenErrorStash.ts instead (write:
+  // global axios response interceptor; read-and-delete: ServiceBase prime
+  // invalid-token handler).
 }

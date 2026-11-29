@@ -1,20 +1,65 @@
-/* eslint-disable @typescript-eslint/no-restricted-imports */
 import { Appearance } from 'react-native';
 
-import { defaultColorScheme } from '@onekeyhq/kit/src/hooks/useSystemColorScheme';
-import { checkIsOneKeyDomain } from '@onekeyhq/kit-bg/src/endpoints';
-import {
-  settingsPersistAtom,
-  settingsValuePersistAtom,
+import type {
+  ISettingsPersistAtom,
+  ISettingsValuePersistAtom,
 } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type { ILocaleSymbol } from '@onekeyhq/shared/src/locale';
 import { getDefaultLocale } from '@onekeyhq/shared/src/locale/getDefaultLocale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
 
+import appDeviceInfo from '../appDeviceInfo/appDeviceInfo';
+import { defaultColorScheme } from '../config/appConfig';
+
+import { headerPlatform } from './InterceptorConsts';
+import requestHelper from './requestHelper';
+
 import type { InternalAxiosRequestConfig } from 'axios';
+
+const THEME_PRELOAD_STORAGE_KEY = 'ONEKEY_THEME_PRELOAD';
 
 export function normalizeHeaderKey(key: string) {
   return key?.toLowerCase() ?? key;
+}
+
+async function getThemeFromExtensionStorage(): Promise<
+  'light' | 'dark' | undefined
+> {
+  if (!platformEnv.isExtension) {
+    return;
+  }
+  try {
+    const data = await globalThis.chrome?.storage?.local?.get(
+      THEME_PRELOAD_STORAGE_KEY,
+    );
+    const theme = data?.[THEME_PRELOAD_STORAGE_KEY] as unknown;
+    if (theme === 'light' || theme === 'dark') {
+      return theme;
+    }
+  } catch {
+    return defaultColorScheme;
+  }
+}
+
+async function resolveThemeVariantFromSettings(
+  theme: 'light' | 'dark' | 'system',
+) {
+  if (theme !== 'system') {
+    return theme;
+  }
+
+  if (!platformEnv.isExtension) {
+    const colorScheme = Appearance.getColorScheme();
+    return colorScheme === 'light' || colorScheme === 'dark'
+      ? colorScheme
+      : defaultColorScheme;
+  }
+
+  const fromExtStorage = await getThemeFromExtensionStorage();
+  if (fromExtStorage) return fromExtStorage;
+
+  return defaultColorScheme;
 }
 
 export async function checkRequestIsOneKeyDomain({
@@ -27,9 +72,9 @@ export async function checkRequestIsOneKeyDomain({
   const check = async (url: string | undefined) => {
     try {
       if (url) {
-        isOneKeyDomain = await checkIsOneKeyDomain(url ?? '');
+        isOneKeyDomain = await requestHelper.checkIsOneKeyDomain(url ?? '');
       }
-    } catch (error) {
+    } catch (_error) {
       isOneKeyDomain = false;
     }
   };
@@ -52,41 +97,80 @@ export async function checkRequestIsOneKeyDomain({
 }
 
 export const HEADER_REQUEST_ID_KEY = normalizeHeaderKey('X-Onekey-Request-ID');
+const HEADER_REQUEST_LOCALE_KEY = normalizeHeaderKey('X-Onekey-Request-Locale');
 
-// Be consistent with backend platform definition
-// https://onekeyhq.atlassian.net/wiki/spaces/ONEKEY/pages/390266887#%E5%85%AC%E5%85%B1%E5%8F%82%E6%95%B0
-export const headerPlatform = [platformEnv.appPlatform, platformEnv.appChannel]
-  .filter(Boolean)
-  .join('-');
+function formatRequestLocale(locale: ILocaleSymbol): string {
+  return (locale === 'system' ? getDefaultLocale() : locale).toLowerCase();
+}
 
-export async function getRequestHeaders() {
-  const settings = await settingsPersistAtom.get();
-  const valueSettings = await settingsValuePersistAtom.get();
+const DEFAULT_PLATFORM_NAME = 'Unknown';
+// Android displayName is the user-editable device name. OkHttp (expo/fetch,
+// SNI, expo-file-system uploads) throws on header values outside tab and
+// printable ASCII.
+const UNSAFE_HEADER_VALUE_RE = /[^\t\x20-\x7E]/;
+let platformNameHeaderValuePromise: Promise<string> | undefined;
 
-  let { locale, theme } = settings;
+function getPlatformNameHeaderValue(): Promise<string> {
+  platformNameHeaderValuePromise ??= Promise.resolve()
+    .then(() => appDeviceInfo.getDeviceInfo())
+    .then((deviceInfo) => {
+      const name = deviceInfo.displayName || DEFAULT_PLATFORM_NAME;
+      if (!platformEnv.isNativeAndroid || !UNSAFE_HEADER_VALUE_RE.test(name)) {
+        return name;
+      }
+      const model = deviceInfo.device.model || DEFAULT_PLATFORM_NAME;
+      return UNSAFE_HEADER_VALUE_RE.test(model)
+        ? encodeURIComponent(model)
+        : model;
+    })
+    .catch(() => DEFAULT_PLATFORM_NAME);
+  return platformNameHeaderValuePromise;
+}
 
-  if (locale === 'system') {
-    locale = getDefaultLocale();
+export async function getRequestHeaders(options?: {
+  // A narrowly scoped App request can opt out of identifying/device headers.
+  getLocalePreference: () => ILocaleSymbol;
+}): Promise<Record<string, string>> {
+  if (options) {
+    return {
+      [HEADER_REQUEST_LOCALE_KEY]: formatRequestLocale(
+        options.getLocalePreference(),
+      ),
+    };
   }
+  const platformNameHeaderValue = await getPlatformNameHeaderValue();
+  const settings: ISettingsPersistAtom =
+    await requestHelper.getSettingsPersistAtom();
+  const valueSettings: ISettingsValuePersistAtom =
+    await requestHelper.getSettingsValuePersistAtom();
 
-  if (theme === 'system') {
-    theme = Appearance.getColorScheme() ?? defaultColorScheme;
-  }
+  const theme = await resolveThemeVariantFromSettings(settings.theme);
 
   const requestId = generateUUID();
-  return {
+  const headers = {
     [HEADER_REQUEST_ID_KEY]: requestId,
     [normalizeHeaderKey('X-Amzn-Trace-Id')]: requestId,
     [normalizeHeaderKey('X-Onekey-Request-Currency')]: settings.currencyInfo.id,
     [normalizeHeaderKey('X-Onekey-Instance-Id')]: settings.instanceId,
-    [normalizeHeaderKey('X-Onekey-Request-Locale')]: locale.toLowerCase(),
+    [HEADER_REQUEST_LOCALE_KEY]: formatRequestLocale(settings.locale),
     [normalizeHeaderKey('X-Onekey-Request-Theme')]: theme,
     [normalizeHeaderKey('X-Onekey-Request-Platform')]: headerPlatform,
-    [normalizeHeaderKey('X-Onekey-Request-Version')]: platformEnv.version,
+    [normalizeHeaderKey('X-Onekey-Request-Platform-Name')]:
+      platformNameHeaderValue,
+    [normalizeHeaderKey('X-Onekey-Request-Device-Name')]:
+      platformEnv.appFullName,
+    [normalizeHeaderKey('X-Onekey-Request-Version')]:
+      platformEnv.version as string,
     [normalizeHeaderKey('X-Onekey-Hide-Asset-Details')]: (
       valueSettings?.hideValue ?? false
     )?.toString(),
     [normalizeHeaderKey('X-Onekey-Request-Build-Number')]:
-      platformEnv.buildNumber,
+      platformEnv.buildNumber as string,
+    [normalizeHeaderKey('X-Onekey-Request-JSBundle-Version')]:
+      platformEnv.bundleVersion as string,
   };
+
+  return Object.fromEntries(
+    Object.entries(headers).filter(([, value]) => typeof value === 'string'),
+  );
 }

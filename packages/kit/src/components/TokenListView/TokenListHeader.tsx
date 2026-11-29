@@ -1,145 +1,195 @@
-import { debounce } from 'lodash';
+import { useCallback } from 'react';
+
 import { useIntl } from 'react-intl';
 
+import type { IKeyOfIcons, IXStackProps } from '@onekeyhq/components';
 import {
-  Button,
-  IconButton,
+  Icon,
   SizableText,
   Stack,
   XStack,
   useMedia,
 } from '@onekeyhq/components';
-import {
-  SEARCH_DEBOUNCE_INTERVAL,
-  SEARCH_KEY_MIN_LENGTH,
-} from '@onekeyhq/shared/src/consts/walletConsts';
+import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import type { IAccountToken } from '@onekeyhq/shared/types/token';
+import { ETokenListSortType } from '@onekeyhq/shared/types/token';
 
 import {
-  useSearchKeyAtom,
   useTokenListActions,
+  useTokenListSortAtom,
 } from '../../states/jotai/contexts/tokenList';
-import { ListToolToolBar } from '../ListToolBar';
+
+import { getTokenListHeaderLayout } from './tokenListRowLayout';
+import { getTokenTableColumnWeights } from './tokenListRowLayoutShared';
 
 type IProps = {
-  filteredTokens: IAccountToken[];
   tableLayout?: boolean;
+  withSwapAction?: boolean;
   onManageToken?: () => void;
   manageTokenEnabled?: boolean;
 };
 
-function TokenListHeader({
-  tableLayout,
-  filteredTokens,
-  onManageToken,
-  manageTokenEnabled,
-}: IProps) {
+// Table rows are NativeList `dataRow`s (see NativeTokenSelectorList), so the
+// header mirrors each engine's row geometry rather than an equal-width grid:
+// a leading slot for the token icon, the inter-cell gap, and the footprint of
+// the trailing swap button. The per-platform numbers live in
+// `tokenListRowLayout` (web) and `tokenListRowLayout.native`.
+// Trailing swap button on both engines: 10px padding plus a 1px border.
+const SWAP_BUTTON_HORIZONTAL_INSET = 11;
+
+function SortButton({
+  label,
+  iconName,
+  onPress,
+}: {
+  label: string;
+  iconName?: IKeyOfIcons;
+  onPress?: IXStackProps['onPress'];
+}) {
+  return (
+    <XStack
+      role="button"
+      alignItems="center"
+      py="$1"
+      px="$1.5"
+      my="$-1"
+      mx="$-1.5"
+      borderRadius={6}
+      hoverStyle={{
+        bg: '$bgHover',
+      }}
+      pressStyle={{
+        bg: '$bgActive',
+      }}
+      focusable
+      focusVisibleStyle={{
+        outlineColor: '$focusRing',
+        outlineStyle: 'solid',
+        outlineOffset: 0,
+        outlineWidth: 2,
+      }}
+      userSelect="none"
+      onPress={onPress}
+    >
+      <SizableText
+        size="$headingXs"
+        color="$textSubdued"
+        textTransform="uppercase"
+      >
+        {label}
+      </SizableText>
+      {iconName ? (
+        <Stack position="absolute" right="$-3.5" top={5}>
+          <Icon name={iconName} color="$iconSubdued" size="$4.5" />
+        </Stack>
+      ) : null}
+    </XStack>
+  );
+}
+
+function TokenListHeader({ tableLayout, withSwapAction }: IProps) {
   const intl = useIntl();
-  const media = useMedia();
-  const { updateSearchKey } = useTokenListActions().current;
-  const [searchKey] = useSearchKeyAtom();
+  const { gtMd } = useMedia();
+  const [{ sortType, sortDirection }] = useTokenListSortAtom();
+  const { updateTokenListSort } = useTokenListActions().current;
+
+  const renderSortButton = useCallback(
+    (type: ETokenListSortType) => {
+      if (sortType === type) {
+        return sortDirection === 'desc'
+          ? 'ChevronDownSmallOutline'
+          : 'ChevronTopSmallOutline';
+      }
+    },
+    [sortDirection, sortType],
+  );
+
+  if (!tableLayout) {
+    return null;
+  }
+
+  const { leadingWidth, cellGap, containerProps } =
+    getTokenListHeaderLayout(gtMd);
+  // Pull the asset label back over the leading slot so it starts at the row
+  // edge while the column itself keeps the row's cell width.
+  const assetLabelInset = -(leadingWidth + cellGap);
+  const columnWeights = getTokenTableColumnWeights(withSwapAction);
 
   return (
-    <Stack testID="Wallet-Token-List-Header">
-      <ListToolToolBar
-        searchProps={{
-          placeholder: intl.formatMessage({
-            id: ETranslations.global_search_asset,
-          }),
-          onChangeText: debounce(
-            (text) => updateSearchKey(text),
-            SEARCH_DEBOUNCE_INTERVAL,
-          ),
-          searchResultCount:
-            searchKey && searchKey.length >= SEARCH_KEY_MIN_LENGTH
-              ? filteredTokens.length
-              : 0,
-        }}
-        headerRight={
-          manageTokenEnabled ? (
-            <>
-              {media.md ? (
-                <IconButton
-                  title={intl.formatMessage({
-                    id: ETranslations.manage_token_custom_token_title,
-                  })}
-                  variant="tertiary"
-                  icon="SliderHorOutline"
-                  onPress={onManageToken}
-                />
-              ) : (
-                <Button
-                  icon="SliderHorOutline"
-                  size="small"
-                  variant="tertiary"
-                  onPress={onManageToken}
-                >
-                  {intl.formatMessage({
-                    id: ETranslations.global_manage,
-                  })}
-                </Button>
-              )}
-            </>
-          ) : null
-        }
-      />
-
-      {tableLayout ? (
-        <XStack px="$5" py="$2" gap="$3">
-          <XStack
-            flexGrow={1}
-            flexBasis={0}
-            gap={89}
-            spaceDirection="horizontal"
-          >
-            <SizableText
-              flexGrow={1}
-              flexBasis={0}
-              color="$textSubdued"
-              size="$headingSm"
-            >
-              {intl.formatMessage({ id: ETranslations.global_asset })}
-            </SizableText>
-            <SizableText
-              flexGrow={1}
-              flexBasis={0}
-              // TODO: quick fix
-              // should replace by Table Component
-              pl={platformEnv.isNativeIOSPad ? 44 : undefined}
-              color="$textSubdued"
-              size="$headingSm"
-            >
-              {intl.formatMessage({ id: ETranslations.global_balance })}
-            </SizableText>
-          </XStack>
-          <Stack w="$8" />
-          <XStack flexGrow={1} flexBasis={0}>
-            <SizableText
-              flexGrow={1}
-              flexBasis={0}
-              // TODO: quick fix
-              // should replace by Table Component
-              pl={platformEnv.isNativeIOSPad ? 48 : undefined}
-              color="$textSubdued"
-              size="$headingSm"
-            >
-              {intl.formatMessage({ id: ETranslations.global_price })}
-            </SizableText>
-            <SizableText
-              flexGrow={1}
-              flexBasis={0}
-              textAlign="right"
-              color="$textSubdued"
-              size="$headingSm"
-            >
-              {intl.formatMessage({ id: ETranslations.global_value })}
-            </SizableText>
-          </XStack>
-        </XStack>
+    <ListItem
+      testID="Wallet-Token-List-Header"
+      minHeight={32}
+      gap={cellGap}
+      {...containerProps}
+    >
+      <Stack width={leadingWidth} />
+      <XStack flex={1} gap={cellGap}>
+        <Stack
+          flexGrow={columnWeights.asset}
+          flexBasis={0}
+          alignItems="flex-start"
+        >
+          <Stack ml={assetLabelInset}>
+            <SortButton
+              label={intl.formatMessage({ id: ETranslations.global_asset })}
+              iconName={renderSortButton(ETokenListSortType.Name)}
+              onPress={() => {
+                updateTokenListSort({
+                  sortType: ETokenListSortType.Name,
+                  sortDirection: sortDirection === 'asc' ? 'desc' : 'asc',
+                });
+              }}
+            />
+          </Stack>
+        </Stack>
+        <Stack
+          flexGrow={columnWeights.balance}
+          flexBasis={0}
+          alignItems="flex-end"
+        >
+          <SortButton
+            label={intl.formatMessage({ id: ETranslations.global_balance })}
+            iconName={renderSortButton(ETokenListSortType.Value)}
+            onPress={() => {
+              updateTokenListSort({
+                sortType: ETokenListSortType.Value,
+                sortDirection: sortDirection === 'asc' ? 'desc' : 'asc',
+              });
+            }}
+          />
+        </Stack>
+        <Stack
+          flexGrow={columnWeights.price}
+          flexBasis={0}
+          alignItems="flex-end"
+        >
+          <SortButton
+            label={intl.formatMessage({ id: ETranslations.global_price })}
+            iconName={renderSortButton(ETokenListSortType.Price)}
+            onPress={() => {
+              updateTokenListSort({
+                sortType: ETokenListSortType.Price,
+                sortDirection: sortDirection === 'asc' ? 'desc' : 'asc',
+              });
+            }}
+          />
+        </Stack>
+        {columnWeights.swapSpacer ? (
+          <Stack flexGrow={columnWeights.swapSpacer} flexBasis={0} />
+        ) : null}
+      </XStack>
+      {withSwapAction ? (
+        <SizableText
+          size="$bodyMdMedium"
+          px={SWAP_BUTTON_HORIZONTAL_INSET}
+          opacity={0}
+          pointerEvents="none"
+          aria-hidden
+        >
+          {intl.formatMessage({ id: ETranslations.global_swap })}
+        </SizableText>
       ) : null}
-    </Stack>
+    </ListItem>
   );
 }
 

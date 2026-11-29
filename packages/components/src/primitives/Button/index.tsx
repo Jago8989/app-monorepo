@@ -1,32 +1,48 @@
-import { useMemo } from 'react';
+import type { ButtonHTMLAttributes } from 'react';
+import { Children, useMemo, useState } from 'react';
 
 import {
+  type ColorTokens,
+  type FontSizeTokens,
   ThemeableStack,
-  getTokenValue,
+  type ThemeableStackProps,
   styled,
   useProps,
   withStaticProperties,
-} from 'tamagui';
+} from '@onekeyhq/components/src/shared/tamagui';
 
 import { Icon } from '../Icon';
 import { SizableText } from '../SizeableText';
 import { Spinner } from '../Spinner';
 
+import {
+  GLASS_HEADER_BAREIFY_RESET,
+  useInGlassHeader,
+} from './GlassHeaderContext';
 import { useSharedPress } from './useEvent';
 
 import type { IIconProps, IKeyOfIcons } from '../Icon';
-import type { ColorTokens, FontSizeTokens, ThemeableStackProps } from 'tamagui';
 
 export interface IButtonProps extends ThemeableStackProps {
+  type?: ButtonHTMLAttributes<HTMLButtonElement>['type'];
   size?: 'small' | 'medium' | 'large';
-  variant?: 'secondary' | 'tertiary' | 'primary' | 'destructive';
+  variant?:
+    | 'secondary'
+    | 'tertiary'
+    | 'primary'
+    | 'destructive'
+    | 'accent'
+    | 'link';
   icon?: IKeyOfIcons;
   iconAfter?: IKeyOfIcons;
   disabled?: boolean;
   loading?: boolean;
+  onPressLoadingEnabled?: boolean;
+
   children?: React.ReactNode;
   color?: ColorTokens;
   iconColor?: ColorTokens;
+  textAlign?: 'left' | 'center' | 'right';
   /**
    * stop propagation from button.
    *
@@ -34,6 +50,17 @@ export interface IButtonProps extends ThemeableStackProps {
    */
   stopPropagation?: boolean;
   onPressDebounce?: number;
+  /**
+   * Whether to render children as text component.
+   *
+   * @default true
+   */
+  childrenAsText?: boolean;
+  textEllipsis?: boolean;
+  /**
+   * Unique identifier for tracking/analytics purposes.
+   */
+  trackID?: string;
 }
 
 const BUTTON_VARIANTS: Record<
@@ -79,15 +106,56 @@ const BUTTON_VARIANTS: Record<
     activeBg: '$bgStrongActive',
     focusRingColor: '$focusRing',
   },
+  accent: {
+    color: '$textInverse',
+    iconColor: '$iconInverse',
+    bg: '$bgAccent',
+    hoverBg: '$bgAccentHover',
+    activeBg: '$bgAccentActive',
+    focusRingColor: '$focusRing',
+  },
+  link: {
+    color: '$textInfo',
+    iconColor: '$iconInfo',
+    bg: '$transparent',
+    hoverBg: '$transparent',
+    activeBg: '$transparent',
+    focusRingColor: '$focusRing',
+  },
 };
+
+// A disabled button's own colors: a fill lighter than any button you can
+// press, with the disabled text and icon colors.
+export const BUTTON_DISABLED_COLORS = {
+  bg: '$neutral2',
+  color: '$textDisabled',
+  iconColor: '$iconDisabled',
+} as const;
 
 export const getSharedButtonStyles = ({
   variant,
   disabled,
   loading,
-}: Partial<IButtonProps>) => {
+  disabledColors = false,
+}: Partial<IButtonProps> & {
+  // The caller draws its content in the returned colors, so a disabled button
+  // can take the disabled colors instead of fading to 40%.
+  disabledColors?: boolean;
+}) => {
   const { iconColor, color, bg, hoverBg, activeBg, focusRingColor } =
     BUTTON_VARIANTS[variant || 'secondary'];
+
+  if (disabled && !loading && disabledColors) {
+    return {
+      color: BUTTON_DISABLED_COLORS.color,
+      iconColor: BUTTON_DISABLED_COLORS.iconColor,
+      sharedFrameStyles: {
+        bg: bg === '$transparent' ? bg : BUTTON_DISABLED_COLORS.bg,
+        borderWidth: '$px',
+        borderColor: '$transparent',
+      },
+    };
+  }
 
   const sharedFrameStyles = {
     bg,
@@ -105,7 +173,7 @@ export const getSharedButtonStyles = ({
           },
         }
       : {
-          opacity: 0.5,
+          opacity: 0.4,
         }),
   };
 
@@ -122,19 +190,16 @@ const useSizeStyles = (size: IButtonProps['size']) =>
       small: {
         py: '$1',
         px: '$2.5',
-        borderRadius: getTokenValue('$size.2'),
         textVariant: '$bodyMdMedium',
       },
       medium: {
         py: '$1.5',
         px: '$3.5',
-        borderRadius: getTokenValue('$size.2'),
         textVariant: '$bodyLgMedium',
       },
       large: {
         py: '$3',
         px: '$5',
-        borderRadius: getTokenValue('$size.3'),
         textVariant: '$bodyLgMedium',
       },
     };
@@ -142,18 +207,25 @@ const useSizeStyles = (size: IButtonProps['size']) =>
   }, [size]);
 
 export const ButtonFrame = styled(ThemeableStack, {
-  tag: 'button',
+  // `type="button"` is load-bearing: inside a <form>, a <button> without a type
+  // is a submit button. The first one becomes the form's default button, so a
+  // key press in a text field would activate that button (pasting into the
+  // address field, opening a picker) and submit instead of doing nothing. Only
+  // `Form`'s hidden submit button may opt into `type="submit"`.
+  // The accessible label is supplied by ButtonFrame children at render time.
+  // eslint-disable-next-line jsx-a11y/control-has-associated-label
+  render: <button type="button" />,
   role: 'button',
   flexDirection: 'row',
   justifyContent: 'center',
   alignItems: 'center',
+  borderRadius: '$full',
 });
 
 function ButtonIcon({
-  variant,
   size,
   ...props
-}: Pick<IButtonProps, 'variant' | 'size'> & Omit<IIconProps, 'size'>) {
+}: Pick<IButtonProps, 'size'> & Omit<IIconProps, 'size'>) {
   return <Icon size={size === 'small' ? '$4.5' : '$5'} {...props} />;
 }
 
@@ -175,91 +247,175 @@ type ISharedFrameStylesProps = {
   borderColor: string;
 };
 
-const ButtonComponent = ButtonFrame.styleable<IButtonProps>((props, ref) => {
-  const {
-    size = 'medium',
-    icon,
-    iconAfter,
-    disabled,
-    loading,
-    children,
-    color: outerColor,
-    iconColor: outerIconColor,
-    variant = 'secondary',
-    ...rest
-  } = useProps(props, {});
+const ButtonComponent = ButtonFrame.styleable<IButtonProps, any, any>(
+  (props: IButtonProps, ref: any) => {
+    const {
+      size = 'medium',
+      icon,
+      iconAfter,
+      disabled,
+      loading,
+      onPressLoadingEnabled,
+      children,
+      color: outerColor,
+      iconColor: outerIconColor,
+      textAlign,
+      variant = 'secondary',
+      childrenAsText = true,
+      textEllipsis,
+      onPress: onPressProp,
+      ...rest
+    } = useProps(props, {});
 
-  const { py, px, borderRadius, textVariant } = useSizeStyles(size);
+    const { py, px, textVariant } = useSizeStyles(size);
+    const [internalLoading, setInternalLoading] = useState(false);
+    const inGlassHeader = useInGlassHeader();
 
-  const { sharedFrameStyles, iconColor, color } = getSharedButtonStyles({
-    variant,
-    disabled,
-    loading,
-  }) as {
-    sharedFrameStyles: ISharedFrameStylesProps;
-    iconColor: ColorTokens;
-    color: ColorTokens;
-  };
+    const isLoading = loading || internalLoading;
 
-  const { onPress, onLongPress } = useSharedPress(rest);
+    const { sharedFrameStyles, iconColor, color } = getSharedButtonStyles({
+      variant,
+      disabled,
+      loading: isLoading,
+      // Custom content or colors from the caller can't take the disabled
+      // colors, so those buttons still fade. An element child draws its own
+      // color, so only plain text counts as text here. A caller that sets
+      // the opacity decides how its disabled button looks.
+      disabledColors:
+        childrenAsText &&
+        Children.toArray(children).every(
+          (child) => typeof child === 'string' || typeof child === 'number',
+        ) &&
+        !outerColor &&
+        !outerIconColor &&
+        rest.bg === undefined &&
+        rest.backgroundColor === undefined &&
+        rest.opacity === undefined,
+    }) as {
+      sharedFrameStyles: ISharedFrameStylesProps;
+      iconColor: ColorTokens;
+      color: ColorTokens;
+    };
 
-  return (
-    <ButtonFrame
-      ref={ref}
-      my={variant === 'tertiary' ? -5 : '$0'}
-      mx={variant === 'tertiary' ? -9 : '$0'}
-      py={variant === 'tertiary' ? '$1' : py}
-      px={variant === 'tertiary' ? '$2' : px}
-      borderRadius={borderRadius}
-      borderCurve="continuous"
-      disabled={!!disabled || !!loading}
-      aria-disabled={!!disabled || !!loading}
-      {...sharedFrameStyles}
-      hoverStyle={{
+    // Effective label color: caller override wins over the variant default.
+    const buttonTextColor = outerColor || color;
+
+    const { onLongPress, onPress } = useSharedPress({
+      ...rest,
+      onPress: onPressProp,
+    });
+
+    const mergedHoverStyle = useMemo(
+      () => ({
         ...sharedFrameStyles.hoverStyle,
         ...props.hoverStyle,
-      }}
-      focusVisibleStyle={{
+      }),
+      [sharedFrameStyles.hoverStyle, props.hoverStyle],
+    );
+
+    const mergedFocusVisibleStyle = useMemo(
+      () => ({
         ...sharedFrameStyles.focusVisibleStyle,
         ...props.focusVisibleStyle,
-      }}
-      pressStyle={{
+      }),
+      [sharedFrameStyles.focusVisibleStyle, props.focusVisibleStyle],
+    );
+
+    const mergedPressStyle = useMemo(
+      () => ({
         ...sharedFrameStyles.pressStyle,
         ...props.pressStyle,
-      }}
-      {...rest}
-      onPress={onPress}
-      onLongPress={onLongPress}
-    >
-      {icon && !loading ? (
-        <ButtonIcon
-          name={icon}
-          variant={variant}
-          size={size}
-          mr="$2"
-          color={outerIconColor || iconColor}
-        />
-      ) : null}
-      {loading ? (
-        <Spinner size="small" mr="$2" color={outerIconColor || iconColor} />
-      ) : null}
-      <SizableText
-        size={textVariant as FontSizeTokens}
-        color={outerColor || color}
+      }),
+      [sharedFrameStyles.pressStyle, props.pressStyle],
+    );
+
+    const handlePressWithLoading = useMemo(() => {
+      if (!onPressLoadingEnabled || !onPress) {
+        return onPress;
+      }
+
+      return async (event: any) => {
+        try {
+          setInternalLoading(true);
+          // eslint-disable-next-line @typescript-eslint/await-thenable
+          await onPress(event);
+          setInternalLoading(false);
+        } catch (error) {
+          setInternalLoading(false);
+          throw error;
+        }
+      };
+    }, [onPressLoadingEnabled, onPress]);
+
+    return (
+      <ButtonFrame
+        ref={ref}
+        my={variant === 'tertiary' ? -5 : '$0'}
+        mx={variant === 'tertiary' ? -9 : '$0'}
+        py={variant === 'tertiary' ? '$1' : py}
+        px={variant === 'tertiary' ? '$2' : px}
+        borderCurve="continuous"
+        disabled={!!disabled || !!isLoading}
+        aria-disabled={!!disabled || !!isLoading}
+        {...sharedFrameStyles}
+        hoverStyle={mergedHoverStyle}
+        focusVisibleStyle={mergedFocusVisibleStyle}
+        pressStyle={mergedPressStyle}
+        {...rest}
+        {...(inGlassHeader && {
+          // Bare-ify on the glass capsule, plus horizontal padding so the pill
+          // has room around the label (see GLASS_HEADER_BAREIFY_RESET).
+          ...GLASS_HEADER_BAREIFY_RESET,
+          py: '$1',
+          px: '$3',
+        })}
+        onPress={handlePressWithLoading}
+        onLongPress={onLongPress}
       >
-        {children}
-      </SizableText>
-      {iconAfter ? (
-        <ButtonIcon
-          name={iconAfter}
-          variant={variant}
-          size={size}
-          ml="$2"
-          color={outerIconColor || iconColor}
-        />
-      ) : null}
-    </ButtonFrame>
-  );
-});
+        {icon && !isLoading ? (
+          <ButtonIcon
+            name={icon}
+            size={size}
+            mr="$2"
+            color={outerIconColor || iconColor}
+          />
+        ) : null}
+        {isLoading ? (
+          <Spinner size="small" mr="$2" color={outerIconColor || iconColor} />
+        ) : null}
+        {childrenAsText ? (
+          <SizableText
+            // Fix text truncation issues and Chinese punctuation display by allowing text to wrap onto multiple lines
+            // https://www.cnblogs.com/fresh-bright/p/13685644.html
+            //
+            textBreakStrategy="simple"
+            size={textVariant as FontSizeTokens}
+            // Raise the subdued tertiary default to high-contrast $text on the
+            // glass capsule (semantic / caller-set colors are preserved).
+            color={
+              inGlassHeader && buttonTextColor === '$textSubdued'
+                ? '$text'
+                : buttonTextColor
+            }
+            textAlign={textAlign}
+            ellipsis={textEllipsis}
+          >
+            {children}
+          </SizableText>
+        ) : (
+          children
+        )}
+        {iconAfter ? (
+          <ButtonIcon
+            name={iconAfter}
+            size={size}
+            ml="$2"
+            color={outerIconColor || iconColor}
+          />
+        ) : null}
+      </ButtonFrame>
+    );
+  },
+);
 
 export const Button = withStaticProperties(ButtonComponent, {});

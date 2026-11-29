@@ -12,13 +12,15 @@ import {
   isUndefined,
 } from 'lodash';
 
-// import { getFiatEndpoint } from '@onekeyhq/engine/src/endpoint';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import { memoizee } from '@onekeyhq/shared/src/utils/cacheUtils';
 
 import {
   IMPL_ADA,
   IMPL_ALGO,
   IMPL_ALPH,
   IMPL_APTOS,
+  IMPL_BFC,
   IMPL_BTC,
   IMPL_CFX,
   IMPL_COSMOS,
@@ -27,17 +29,18 @@ import {
   IMPL_LIGHTNING,
   IMPL_LIGHTNING_TESTNET,
   IMPL_NEAR,
+  IMPL_NEO,
   IMPL_NOSTR,
   IMPL_SCDO,
   IMPL_SOL,
-  IMPL_STC,
+  IMPL_STARKNET,
+  IMPL_STELLAR,
   IMPL_SUI,
   IMPL_TBTC,
   IMPL_TON,
   IMPL_TRON,
 } from '../engine/engineConsts';
 import { NotAutoPrintError } from '../errors';
-// import debugLogger from '../logger/debugLogger';
 import errorUtils from '../errors/utils/errorUtils';
 import platformEnv from '../platformEnv';
 
@@ -47,11 +50,11 @@ import type { Method } from 'axios';
 
 export function throwCrossError(msg: string, ...args: any) {
   if (platformEnv.isNative) {
-    // `throw new Error()` won't print error object in iOS/Android,
+    // `throw new OneKeyLocalError()` won't print error object in iOS/Android,
     //    so we print it manually by `console.error()`
     console.error(msg, ...args);
   }
-  throw new Error(msg);
+  throw new OneKeyLocalError(msg);
 }
 
 export function isSerializable(obj: any) {
@@ -111,34 +114,28 @@ export function warningIfNotRunInBackground({
       // iOS safari get wrong error.stack
       return;
     }
+    if (globalThis.$onekeyIsInBackground === true) {
+      return;
+    }
     try {
       throw new NotAutoPrintError();
     } catch (error) {
       const err = error as Error;
       errorUtils.autoPrintErrorIgnore(err);
 
-      if (
-        err.stack &&
-        !err.stack.includes('backgroundApiInit') &&
-        !err.stack.includes('BackgroundApiBase') &&
-        !err.stack.includes('BackgroundApi') &&
-        !err.stack.includes('background.bundle.js') &&
-        !err.stack.includes('background.')
-      ) {
-        const msg = `${name} should run in background`;
+      const msg = `${name} should run in background`;
 
-        console.error(
-          '######',
-          msg,
-          '>>>>>>',
-          target,
-          '<<<<<<',
-          err.stack,
-          '@@@@@@',
-        );
+      console.error(
+        '######',
+        msg,
+        '>>>>>>',
+        target,
+        '<<<<<<',
+        err.stack,
+        '@@@@@@',
+      );
 
-        throw new Error(msg);
-      }
+      throw new OneKeyLocalError(msg);
     }
   }
 }
@@ -184,10 +181,12 @@ export function makeTimeoutPromise<T, TParams = undefined>({
   asyncFunc,
   timeout, // ms
   timeoutRejectError,
+  onTimeout,
 }: {
   asyncFunc: (params: TParams) => Promise<T>;
   timeout: number;
   timeoutRejectError: OneKeyError | Error;
+  onTimeout?: (params: TParams) => void;
 }) {
   return (params: TParams) =>
     new Promise<T>((resolve, reject) => {
@@ -198,6 +197,7 @@ export function makeTimeoutPromise<T, TParams = undefined>({
         }
         isCompleted = true;
         clearTimeout(timer);
+        onTimeout?.(params);
         reject(timeoutRejectError);
         // console.log('makeTimeoutPromise timeout result >>>>> ', timeoutResult);
       }, timeout);
@@ -247,9 +247,6 @@ export async function waitForDataLoaded({
   while (true) {
     let isAllLoaded = true;
 
-    if (logName && __DEV__) {
-      console.log(`waitForDataLoaded: ${logName}`);
-    }
     await Promise.all(
       getDataArrFunc.map(async (getData) => {
         const d = await getData();
@@ -274,11 +271,14 @@ export async function waitForDataLoaded({
     if (isAllLoaded || timeoutReject) {
       break;
     }
+    if (logName && __DEV__) {
+      console.log(`waitForDataLoaded: ${logName}`);
+    }
     await waitAsync(wait);
   }
   clearTimeout(timer);
   if (timeoutReject) {
-    throw new Error(`waitForDataLoaded: ${logName ?? ''} timeout`);
+    throw new OneKeyLocalError(`waitForDataLoaded: ${logName ?? ''} timeout`);
   }
 }
 
@@ -300,6 +300,7 @@ export const scopeNetworks: Record<
   'algo': [IMPL_ALGO],
   'alephium': [IMPL_ALPH],
   'sui': [IMPL_SUI],
+  'bfc': [IMPL_BFC],
   'ton': [IMPL_TON],
   'scdo': [IMPL_SCDO],
   'cardano': [IMPL_ADA],
@@ -307,9 +308,11 @@ export const scopeNetworks: Record<
   'polkadot': [IMPL_DOT],
   'webln': [IMPL_LIGHTNING, IMPL_LIGHTNING_TESTNET],
   'nostr': [IMPL_NOSTR],
+  'neo': [IMPL_NEO],
+  'stellar': [IMPL_STELLAR],
+  'starknet': [IMPL_STARKNET],
   '$hardware_sdk': undefined,
   '$private': undefined,
-  '$privateExternalAccount': [IMPL_BTC, IMPL_TBTC],
   '$walletConnect': undefined,
 };
 
@@ -330,6 +333,9 @@ export const ENABLED_DAPP_SCOPE: IInjectedProviderNamesStrings[] = [
   IInjectedProviderNames.cosmos,
   IInjectedProviderNames.polkadot,
   IInjectedProviderNames.webln,
+  IInjectedProviderNames.bfc,
+  IInjectedProviderNames.neo,
+  IInjectedProviderNames.starknet,
 ];
 
 export function getNetworkImplsFromDappScope(
@@ -337,6 +343,18 @@ export function getNetworkImplsFromDappScope(
 ) {
   return scopeNetworks[scope];
 }
+
+export const getScopeFromImpl = memoizee(
+  ({ impl }: { impl: string }): IInjectedProviderNamesStrings[] => {
+    const scopes: IInjectedProviderNamesStrings[] = [];
+    Object.entries(scopeNetworks).forEach(([scope, impls]) => {
+      if (impls?.includes(impl)) {
+        scopes.push(scope as IInjectedProviderNamesStrings);
+      }
+    });
+    return scopes;
+  },
+);
 
 export const GLOBAL_STATES_SYNC_BROADCAST_METHOD_NAME =
   'globaStatesSyncBroadcast';
@@ -352,19 +370,21 @@ export type IGlobalEventBusSyncBroadcastParams = {
   $$isFromBgEventBusSyncBroadcast: true;
   type: string;
   payload: any;
+  /** appEventBus nodeId of the originating runtime; used to skip self-echo. */
+  originNodeId?: string;
 };
 
 export const REPLACE_WHOLE_STATE = 'REPLACE_WHOLE_STATE';
 
 export async function fetchData<T>(
-  path: string,
+  _path: string,
   // eslint-disable-next-line default-param-last, @typescript-eslint/default-param-last, @typescript-eslint/no-unused-vars
   query: Record<string, unknown> = {},
-  fallback: T,
+  _fallback: T,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   method: Method = 'GET',
 ): Promise<T> {
-  throw new Error('fetchData not support yet');
+  throw new OneKeyLocalError('fetchData not support yet');
   // const endpoint = getFiatEndpoint();
   // const isPostBody = ['post', 'put'].includes(method.toLowerCase());
   // const apiUrl = `${endpoint}${path}${
@@ -398,10 +418,10 @@ export function getBackgroundServiceApi({
     if (serviceName.includes('@')) {
       const [nameSpace, name] = serviceName.split('@');
       if (!nameSpace) {
-        throw new Error(`service nameSpace not found: ${nameSpace}`);
+        throw new OneKeyLocalError(`service nameSpace not found: ${nameSpace}`);
       }
       if (!backgroundApi[nameSpace]) {
-        throw new Error(`service nameSpace not found: ${nameSpace}`);
+        throw new OneKeyLocalError(`service nameSpace not found: ${nameSpace}`);
       }
       serviceApi = backgroundApi[nameSpace][name];
     } else {
@@ -409,7 +429,7 @@ export function getBackgroundServiceApi({
     }
 
     if (!serviceApi) {
-      throw new Error(`serviceApi not found: ${serviceName}`);
+      throw new OneKeyLocalError(`serviceApi not found: ${serviceName}`);
     }
   }
   return serviceApi;

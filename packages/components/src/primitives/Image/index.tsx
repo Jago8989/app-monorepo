@@ -1,72 +1,21 @@
-import type { PropsWithChildren } from 'react';
-import { useMemo, useState } from 'react';
+import { withStaticProperties } from '@onekeyhq/components/src/shared/tamagui';
 
-import { Circle, withStaticProperties } from 'tamagui';
-
-import { Stack } from '../Stack';
-
-import { ImageContext } from './context';
+import { clearDiskCache, clearMemoryCache } from './cacheControl';
 import { ImageFallback, ImageSkeleton } from './ImageFallback';
 import { ImageLoading } from './ImageLoading';
-import { preloadImage, preloadImages } from './ImageNet';
-import { ImageSource } from './ImageSource';
+import { ImageV2 } from './ImageV2';
+import { ImageWithFallbackSources } from './ImageWithFallbackSources';
+import { preloadImage, preloadImages } from './preload';
 
-import type { IImageProps, IImageSourceProps } from './type';
-
-function ImageContainer({ children }: PropsWithChildren) {
-  const [loading, setLoading] = useState(true);
-  const [loadedSuccessfully, setLoadedSuccessfully] = useState(false);
-  const value = useMemo(
-    () => ({
-      loading,
-      setLoading,
-      loadedSuccessfully,
-      setLoadedSuccessfully,
-    }),
-    [loadedSuccessfully, loading],
-  );
-  return (
-    <ImageContext.Provider value={value}>{children}</ImageContext.Provider>
-  );
-}
-
-function BasicImage({
-  children,
-  size,
-  width,
-  height,
-  circular,
-  ...props
-}: IImageProps) {
-  const imageHeight = height || size;
-  const imageWidth = width || size;
-  const Container = circular ? Circle : Stack;
-  return children ? (
-    <Container
-      position="relative"
-      width={imageWidth}
-      height={imageHeight}
-      overflow="hidden"
-      {...props}
-    >
-      <ImageContainer>{children}</ImageContainer>
-    </Container>
-  ) : (
-    <ImageSource
-      width={imageWidth}
-      height={imageHeight}
-      {...(props as IImageSourceProps)}
-    />
-  );
-}
-
-export const Image = withStaticProperties(BasicImage, {
-  Source: ImageSource,
+export const Image = withStaticProperties(ImageV2, {
   Fallback: ImageFallback,
   Skeleton: ImageSkeleton,
   Loading: ImageLoading,
+  WithFallbackSources: ImageWithFallbackSources,
   preloadImage,
   preloadImages,
+  clearDiskCache,
+  clearMemoryCache,
 });
 
 export type {
@@ -75,4 +24,8 @@ export type {
   IImageProps,
   IImageSkeletonProps,
   IImageLoadingProps,
+  IImageLoadingStrategy,
+  IPreloadImageSource,
+  IPreloadImageOptions,
 } from './type';
+export type { IImageWithFallbackSourcesProps } from './ImageWithFallbackSources';

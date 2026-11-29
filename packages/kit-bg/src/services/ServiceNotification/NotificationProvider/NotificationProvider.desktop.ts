@@ -13,16 +13,17 @@ import {
 
 import NotificationProviderBase from './NotificationProviderBase';
 
-import type { INotificationProviderBaseOptions } from './NotificationProviderBase';
+import type { INotificationProviderBaseParams } from './NotificationProviderBase';
 
 export default class NotificationProvider extends NotificationProviderBase {
-  constructor(options: INotificationProviderBaseOptions) {
-    super(options);
+  constructor(params: INotificationProviderBaseParams) {
+    super(params);
     this.initWebSocketProvider();
   }
 
   override async getPermission(): Promise<INotificationPermissionDetail> {
-    const mainProcessPermission = window.desktopApi.getNotificationPermission();
+    const mainProcessPermission =
+      await globalThis.desktopApiProxy.notification.getNotificationPermission();
     const permission: NotificationPermission = Notification.permission;
     console.log('Desktop -- Notification.permission', permission);
 
@@ -50,7 +51,7 @@ export default class NotificationProvider extends NotificationProviderBase {
   }
 
   override async openPermissionSettings(): Promise<void> {
-    window.desktopApi.openPreferences('notification');
+    await globalThis.desktopApiProxy.notification.openPermissionSettings();
   }
 
   override async showNotification(
@@ -62,7 +63,7 @@ export default class NotificationProvider extends NotificationProviderBase {
 
     if (params.showByElectronMainProcess) {
       // use main process Electron Notification
-      window.desktopApi.showNotification({
+      void globalThis.desktopApiProxy.notification.showNotification({
         notificationId,
         title,
         description,
@@ -121,7 +122,7 @@ export default class NotificationProvider extends NotificationProviderBase {
     if (desktopNotification) {
       try {
         desktopNotification.close();
-      } catch (error) {
+      } catch (_error) {
         // ignore
       }
       defaultLogger.notification.common.removeNotification({
@@ -136,11 +137,11 @@ export default class NotificationProvider extends NotificationProviderBase {
   }
 
   override async setBadge(params: INotificationSetBadgeParams): Promise<void> {
-    window.desktopApi.setBadge(params);
+    void globalThis.desktopApiProxy.notification.setBadge(params);
   }
 
   override async showAndFocusApp(): Promise<void> {
-    window.desktopApi.restore();
+    void globalThis.desktopApiProxy.system.restore();
   }
 
   override async clearNotificationCache(): Promise<void> {

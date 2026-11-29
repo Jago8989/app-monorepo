@@ -1,57 +1,88 @@
-import { type FC, useCallback } from 'react';
+import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { IconButton } from '@onekeyhq/components';
-import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
-import useScanQrCode from '@onekeyhq/kit/src/views/ScanQrCode/hooks/useScanQrCode';
+import { Button, IconButton } from '@onekeyhq/components';
+import useScanQrCodeLazy from '@onekeyhq/kit/src/views/ScanQrCode/hooks/useScanQrCodeLazy';
+import type {
+  IChainValue,
+  IQRCodeHandlerParseResult,
+} from '@onekeyhq/kit-bg/src/services/ServiceScanQRCode/utils/parseQRCode/type';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import type { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 import { EInputAddressChangeType } from '@onekeyhq/shared/types/address';
+import {
+  EQRCodeHandlerNames,
+  EQRCodeHandlerType,
+} from '@onekeyhq/shared/types/qrCode';
 
 import type { IAddressPluginProps } from '../types';
 
-const ScanPluginContent: FC<IAddressPluginProps> = ({
+export type IScanPluginProps = IAddressPluginProps & {
+  networkId: string;
+  onScanResult?: (result: IQRCodeHandlerParseResult<IChainValue>) => void;
+  display?: 'icon' | 'button';
+};
+
+export function ScanPlugin({
   onChange,
-  onInputTypeChange,
   testID,
-}) => {
-  const { start } = useScanQrCode();
+  disabled,
+  onScanResult,
+  networkId,
+  display = 'icon',
+}: IScanPluginProps) {
+  const { start } = useScanQrCodeLazy();
   const intl = useIntl();
   const onPress = useCallback(async () => {
-    const address = await start({
-      handlers: [],
-      autoHandleResult: false,
+    const result = (await start({
+      handlers: [
+        EQRCodeHandlerNames.bitcoin,
+        EQRCodeHandlerNames.ethereum,
+        EQRCodeHandlerNames.solana,
+        EQRCodeHandlerNames.walletconnect,
+        EQRCodeHandlerNames.sui,
+        EQRCodeHandlerNames.lightningNetwork,
+      ],
+      autoExecuteParsedAction: false,
+    })) as IQRCodeHandlerParseResult<IChainValue>;
+    console.log('scaned result', result);
+    onChange?.({
+      text:
+        result.type === EQRCodeHandlerType.UNKNOWN ||
+        result?.data?.network?.id !== networkId
+          ? result.raw
+          : result?.data?.address,
+      inputType: EInputAddressChangeType.Scan,
     });
-    onChange?.(address?.raw);
-    onInputTypeChange?.(EInputAddressChangeType.Scan);
-  }, [onChange, onInputTypeChange, start]);
+
+    setTimeout(() => {
+      onScanResult?.(result);
+    }, 120);
+  }, [networkId, onChange, onScanResult, start]);
+
+  if (display === 'button') {
+    return (
+      <Button
+        size="small"
+        variant="secondary"
+        icon="ScanSolid"
+        disabled={disabled}
+        onPress={disabled ? undefined : onPress}
+        testID={testID}
+      >
+        {intl.formatMessage({ id: ETranslations.send_to_scan_tooltip })}
+      </Button>
+    );
+  }
+
   return (
     <IconButton
       title={intl.formatMessage({ id: ETranslations.send_to_scan_tooltip })}
       variant="tertiary"
       icon="ScanSolid"
-      onPress={onPress}
+      onPress={disabled ? undefined : onPress}
       testID={testID}
+      disabled={disabled}
     />
   );
-};
-
-type IScanPluginProps = IAddressPluginProps & {
-  sceneName: EAccountSelectorSceneName;
-};
-
-export const ScanPlugin: FC<IScanPluginProps> = ({
-  onChange,
-  testID,
-  sceneName,
-}) => (
-  <AccountSelectorProviderMirror
-    config={{
-      sceneName,
-    }}
-    enabledNum={[0]}
-  >
-    <ScanPluginContent onChange={onChange} testID={testID} />
-  </AccountSelectorProviderMirror>
-);
+}

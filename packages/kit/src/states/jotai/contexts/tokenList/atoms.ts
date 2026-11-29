@@ -1,8 +1,6 @@
-import type {
-  IAccountToken,
-  IToken,
-  ITokenFiat,
-} from '@onekeyhq/shared/types/token';
+import type { IListStructure } from '@onekeyhq/kit-bg/src/states/jotai/contexts/tokenList/cellsPure/types';
+import type { IAccountToken, ITokenFiat } from '@onekeyhq/shared/types/token';
+import { ETokenListSortType } from '@onekeyhq/shared/types/token';
 
 import { createJotaiContext } from '../../utils/createJotaiContext';
 
@@ -11,11 +9,16 @@ const {
   withProvider: withTokenListProvider,
   contextAtom,
   contextAtomMethod,
+  useContextData: useTokenListContextData,
 } = createJotaiContext();
 export {
   ProviderJotaiContextTokenList,
   contextAtomMethod,
   withTokenListProvider,
+  // Exposes the per-store handle for the cell seam (cells/projection.ts,
+  // cells/useTokenFiat.ts). Other consumers should keep using the typed
+  // `use*Atom` hooks.
+  useTokenListContextData,
 };
 
 export const { atom: searchTokenStateAtom, use: useSearchTokenStateAtom } =
@@ -25,24 +28,6 @@ export const { atom: searchTokenStateAtom, use: useSearchTokenStateAtom } =
     isSearching: false,
   });
 
-export const {
-  atom: tokenSelectorSearchTokenStateAtom,
-  use: useTokenSelectorSearchTokenStateAtom,
-} = contextAtom<{
-  isSearching: boolean;
-}>({
-  isSearching: false,
-});
-
-export const {
-  atom: tokenSelectorSearchTokenListAtom,
-  use: useTokenSelectorSearchTokenListAtom,
-} = contextAtom<{
-  tokens: IAccountToken[];
-}>({
-  tokens: [],
-});
-
 export const { atom: searchTokenListAtom, use: useSearchTokenListAtom } =
   contextAtom<{
     tokens: IAccountToken[];
@@ -50,74 +35,63 @@ export const { atom: searchTokenListAtom, use: useSearchTokenListAtom } =
     tokens: [],
   });
 
-export const { atom: allTokenListAtom, use: useAllTokenListAtom } =
-  contextAtom<{
-    tokens: IAccountToken[];
-    keys: string;
-  }>({
-    tokens: [],
-    keys: '',
-  });
-
-export const { atom: allTokenListMapAtom, use: useAllTokenListMapAtom } =
-  contextAtom<{
-    [key: string]: ITokenFiat;
-  }>({});
-
-export const { atom: tokenListAtom, use: useTokenListAtom } = contextAtom<{
-  tokens: IAccountToken[];
-  keys: string;
-}>({
+export const {
+  atom: activeAccountTokenListAtom,
+  use: useActiveAccountTokenListAtom,
+} = contextAtom<{ tokens: IAccountToken[]; keys: string }>({
   tokens: [],
   keys: '',
 });
 
-export const { atom: riskyTokenListAtom, use: useRiskyTokenListAtom } =
-  contextAtom<{
-    riskyTokens: IAccountToken[];
-    keys: string;
-  }>({
-    riskyTokens: [],
-    keys: '',
-  });
-
-export const {
-  atom: smallBalanceTokenListAtom,
-  use: useSmallBalanceTokenListAtom,
-} = contextAtom<{ smallBalanceTokens: IAccountToken[]; keys: string }>({
-  smallBalanceTokens: [],
-  keys: '',
-});
-
-export const { atom: tokenListMapAtom, use: useTokenListMapAtom } =
-  contextAtom<{
-    [key: string]: ITokenFiat;
-  }>({});
-
-export const { atom: riskyTokenListMapAtom, use: useRiskyTokenListMapAtom } =
-  contextAtom<{
-    [key: string]: ITokenFiat;
-  }>({});
-
-export const {
-  atom: smallBalanceTokenListMapAtom,
-  use: useSmallBalanceTokenListMapAtom,
-} = contextAtom<{
-  [key: string]: ITokenFiat;
-}>({});
-
-export const {
-  atom: smallBalanceTokensFiatValueAtom,
-  use: useSmallBalanceTokensFiatValueAtom,
-} = contextAtom<string>('0');
-
 export const { atom: searchKeyAtom, use: useSearchKeyAtom } =
   contextAtom<string>('');
 
-export const {
-  atom: tokenSelectorSearchKeyAtom,
-  use: useTokenSelectorSearchKeyAtom,
-} = contextAtom<string>('');
+/**
+ * TokenList cells — structure atom (spec §3, Phase-1 Slice 1).
+ *
+ * Lives in the existing per-store contextAtom store. Holds ONLY the ids +
+ * aggregate membership + owner/generation; per-key fiat/meta VALUES live in
+ * the cells registered in `storeProjection` (cells/projection.ts). Price ticks
+ * write cells and do NOT touch this atom — that low frequency is the premise
+ * of "only the changed leaf re-renders" (spec §4.1, §5).
+ *
+ * Written exclusively via `applyStructureSnapshot` (cells/projection.ts); never
+ * set directly by components (spec §4.1).
+ */
+export const { atom: listStructureAtom, use: useListStructureAtom } =
+  contextAtom<IListStructure>({
+    orderedIds: [],
+    smallBalanceIds: [],
+    nonZeroIds: [],
+    fundedIds: [],
+    aggMembership: {},
+    ownerKey: '',
+    generation: -1,
+    smallBalanceFiatValue: '0',
+    ownedAggregateTokenListMap: {},
+  });
+
+/**
+ * TokenList cells — risky frame projection atom (design 2026-06-16 §R0).
+ *
+ * The UI receive shell (`useTokenListCellsProducer`) lands the BG risky frame
+ * (PUSH + PULL) here, version-guarded + identity-checked, as a FULL idempotent
+ * snapshot. `TokenListFooter` reads it (R1 migrated the footer off the deleted
+ * legacy risky whole-map atoms onto this single frame). The
+ * risky set is risk-blind in the home structure/valuation frames, so it rides a
+ * dedicated channel with its OWN monotonic version. `ownerKey` is the applied
+ * owner so a reader can confirm the snapshot belongs to its scoped owner.
+ */
+export const { atom: riskyListFrameAtom, use: useRiskyListFrameAtom } =
+  contextAtom<{
+    riskyTokens: IAccountToken[];
+    riskyMap: { [key: string]: ITokenFiat };
+    ownerKey: string;
+  }>({
+    riskyTokens: [],
+    riskyMap: {},
+    ownerKey: '',
+  });
 
 export const { atom: tokenListStateAtom, use: useTokenListStateAtom } =
   contextAtom<{
@@ -130,6 +104,30 @@ export const { atom: tokenListStateAtom, use: useTokenListStateAtom } =
     initialized: false,
   });
 
+export const {
+  atom: portfolioSyncUiStateAtom,
+  use: usePortfolioSyncUiStateAtom,
+} = contextAtom<{
+  disabled: boolean;
+  visible: boolean;
+  loading?: boolean;
+  request?: () => void;
+}>({
+  disabled: false,
+  visible: false,
+});
+
+export const {
+  atom: activeAccountTokenListStateAtom,
+  use: useActiveAccountTokenListStateAtom,
+} = contextAtom<{
+  isRefreshing: boolean;
+  initialized: boolean;
+}>({
+  isRefreshing: false,
+  initialized: false,
+});
+
 export const { atom: createAccountStateAtom, use: useCreateAccountStateAtom } =
   contextAtom<{
     token: IAccountToken | null;
@@ -137,4 +135,24 @@ export const { atom: createAccountStateAtom, use: useCreateAccountStateAtom } =
   }>({
     token: null,
     isCreating: false,
+  });
+
+export const {
+  atom: processingTokenStateAtom,
+  use: useProcessingTokenStateAtom,
+} = contextAtom<{
+  token: IAccountToken | null;
+  isProcessing: boolean;
+}>({
+  token: null,
+  isProcessing: false,
+});
+
+export const { atom: tokenListSortAtom, use: useTokenListSortAtom } =
+  contextAtom<{
+    sortType: ETokenListSortType;
+    sortDirection: 'desc' | 'asc';
+  }>({
+    sortType: ETokenListSortType.Value,
+    sortDirection: 'desc',
   });

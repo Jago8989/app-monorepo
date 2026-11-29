@@ -24,6 +24,8 @@ const accountDeriveInfo: IAccountDeriveInfoMapBase = {
 
 const settings: IVaultSettings = {
   ...settingsBtc,
+  // Clear inherited [ledger] — Ledger does not support DOGE.
+  supportedThirdPartyVendors: undefined,
   accountDeriveInfo,
   impl: IMPL_DOGE,
   coinTypeDefault: COINTYPE_DOGE,
@@ -36,6 +38,10 @@ const settings: IVaultSettings = {
   dappInteractionEnabled: false,
   mergeDeriveAssetsEnabled: false,
   qrAccountEnabled: false,
+  replaceTxEnabled: false,
+
+  createAllDeriveTypeAccountsByDefault: false,
+  enabledInternalSignAndVerify: false,
 };
 
 export default Object.freeze(settings);

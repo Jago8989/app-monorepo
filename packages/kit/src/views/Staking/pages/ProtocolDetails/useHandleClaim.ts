@@ -2,11 +2,16 @@ import { useCallback } from 'react';
 
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import { EModalStakingRoutes } from '@onekeyhq/shared/src/routes';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+import { EModalRoutes, EModalStakingRoutes } from '@onekeyhq/shared/src/routes';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
 import type {
-  IStakeProtocolDetails,
+  IEarnClaimType,
+  IEarnTokenInfo,
+  IProtocolInfo,
   IStakingInfo,
 } from '@onekeyhq/shared/types/staking';
+import { EClaimType } from '@onekeyhq/shared/types/staking';
 
 import { useUniversalClaim } from '../../hooks/useUniversalHooks';
 
@@ -24,21 +29,52 @@ export const useHandleClaim = ({
   });
   return useCallback(
     async ({
-      details,
+      claimType,
+      protocolInfo,
+      tokenInfo,
       symbol,
-      provider,
+      claimAmount,
+      claimTokenAddress,
+      claimRequestType,
       isReward,
       stakingInfo,
       onSuccess,
+      portfolioSymbol,
+      portfolioRewardSymbol,
     }: {
+      claimType: EClaimType;
+      protocolInfo?: IProtocolInfo;
+      tokenInfo?: IEarnTokenInfo;
       symbol: string;
-      provider: string;
+      claimAmount: string;
+      claimTokenAddress?: string;
+      claimRequestType?: IEarnClaimType;
       isReward?: boolean;
-      details?: IStakeProtocolDetails;
+      isMorphoClaim?: boolean;
       stakingInfo?: IStakingInfo;
       onSuccess?: () => void;
+      portfolioSymbol?: string;
+      portfolioRewardSymbol?: string;
     }) => {
-      if (!details || !accountId) return;
+      if (!accountId) return;
+      const provider = protocolInfo?.provider || '';
+      const vault = protocolInfo?.vault || '';
+      const claimTokenAddressForRequest = earnUtils.isMorphoProvider({
+        providerName: provider,
+      })
+        ? claimTokenAddress
+        : undefined;
+      let effectiveClaimRequestType = claimRequestType;
+      if (!effectiveClaimRequestType) {
+        if (claimType === EClaimType.ClaimAirdrop) {
+          effectiveClaimRequestType = 'airdrop';
+        } else if (
+          claimType === EClaimType.Claim &&
+          earnUtils.isNativeProvider({ providerName: provider })
+        ) {
+          effectiveClaimRequestType = 'normal';
+        }
+      }
       const stakingConfig =
         await backgroundApiProxy.serviceStaking.getStakingConfigs({
           networkId,
@@ -46,47 +82,111 @@ export const useHandleClaim = ({
           provider,
         });
       if (!stakingConfig) {
-        throw new Error('Staking config not found');
+        throw new OneKeyLocalError('Staking config not found');
       }
       if (isReward) {
         await handleUniversalClaim({
-          amount: details.rewards ?? '0',
+          amount: claimAmount,
           symbol,
           provider,
           stakingInfo,
-        });
-        return;
-      }
-      if (stakingConfig.claimWithTx) {
-        appNavigation.push(EModalStakingRoutes.ClaimOptions, {
-          accountId,
-          networkId,
-          details,
-          symbol,
-          provider,
+          claimTokenAddress: claimTokenAddressForRequest,
+          claimType: effectiveClaimRequestType,
+          portfolioSymbol:
+            portfolioSymbol || tokenInfo?.token?.symbol || undefined,
+          portfolioRewardSymbol,
+          vault,
         });
         return;
       }
       if (
-        provider.toLowerCase() === 'everstake' &&
+        earnUtils.isEverstakeProvider({ providerName: provider }) &&
         symbol.toLowerCase() === 'apt'
       ) {
-        appNavigation.push(EModalStakingRoutes.Claim, {
-          accountId,
-          networkId,
-          details,
+        appNavigation.pushModal(EModalRoutes.StakingModal, {
+          screen: EModalStakingRoutes.Claim,
+          params: {
+            accountId,
+            networkId,
+            protocolInfo,
+            tokenInfo,
+            onSuccess,
+            amount: stakingConfig.claimWithAmount ? claimAmount : undefined,
+          },
+        });
+        return;
+      }
+
+      if (claimType === EClaimType.ClaimOrder) {
+        appNavigation.pushModal(EModalRoutes.StakingModal, {
+          screen: EModalStakingRoutes.ClaimOptions,
+          params: {
+            accountId,
+            networkId,
+            protocolInfo,
+            tokenInfo,
+            symbol,
+            provider,
+            onSuccess,
+          },
+        });
+        return;
+      }
+      if (
+        (claimType === EClaimType.Claim ||
+          claimType === EClaimType.ClaimAirdrop) &&
+        claimAmount &&
+        Number(claimAmount) > 0
+      ) {
+        await handleUniversalClaim({
+          amount: claimAmount,
+          symbol,
+          provider,
+          claimTokenAddress: claimTokenAddressForRequest,
+          claimType: effectiveClaimRequestType,
+          stakingInfo,
+          protocolVault: vault,
+          vault,
+          portfolioSymbol:
+            portfolioSymbol || tokenInfo?.token?.symbol || undefined,
+          portfolioRewardSymbol,
+          // Every other branch hands onSuccess on; these two dropped it, so a
+          // caller that passed one was never told the claim landed.
           onSuccess,
-          amount: stakingConfig.claimWithAmount ? details.claimable : undefined,
+        });
+        return;
+      }
+
+      if (stakingConfig.claimWithTx) {
+        appNavigation.pushModal(EModalRoutes.StakingModal, {
+          screen: EModalStakingRoutes.ClaimOptions,
+          params: {
+            accountId,
+            networkId,
+            protocolInfo,
+            tokenInfo,
+            symbol,
+            provider,
+            onSuccess,
+          },
         });
         return;
       }
       await handleUniversalClaim({
-        amount: details.claimable ?? '0',
+        amount: claimAmount,
         symbol,
         provider,
+        claimTokenAddress: claimTokenAddressForRequest,
+        claimType: effectiveClaimRequestType,
         stakingInfo,
+        protocolVault: vault,
+        vault,
+        portfolioSymbol:
+          portfolioSymbol || tokenInfo?.token?.symbol || undefined,
+        portfolioRewardSymbol,
+        onSuccess,
       });
     },
-    [appNavigation, accountId, networkId, handleUniversalClaim],
+    [accountId, networkId, handleUniversalClaim, appNavigation],
   );
 };

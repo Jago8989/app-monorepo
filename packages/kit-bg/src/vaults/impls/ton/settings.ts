@@ -1,3 +1,5 @@
+import { EDeviceType } from '@onekeyfe/hd-shared';
+
 import {
   EAddressEncodings,
   ECoreApiExportedSecretKeyType,
@@ -7,6 +9,7 @@ import {
   IMPL_TON,
   INDEX_PLACEHOLDER,
 } from '@onekeyhq/shared/src/engine/engineConsts';
+import { NEO_DEVICE_TYPE } from '@onekeyhq/shared/src/utils/hardwareDeviceTypes';
 
 import { EDBAccountType } from '../../../dbs/local/consts';
 
@@ -35,6 +38,7 @@ const settings: IVaultSettings = {
   impl: IMPL_TON,
   coinTypeDefault: COINTYPE_TON,
   accountType: EDBAccountType.SIMPLE,
+  accountDeriveMode: 'walletContract',
 
   importedAccountEnabled: true,
   hardwareAccountEnabled: true,
@@ -52,14 +56,26 @@ const settings: IVaultSettings = {
   replaceTxEnabled: false,
   estimatedFeePollingInterval: 30,
 
+  customRpcEnabled: true,
+
   supportExportedSecretKeys: [
     ECoreApiExportedSecretKeyType.privateKey,
     ECoreApiExportedSecretKeyType.mnemonic,
   ],
 
+  supportedDeviceTypes: [
+    EDeviceType.Touch,
+    EDeviceType.Pro,
+    EDeviceType.Pro2,
+    NEO_DEVICE_TYPE,
+    EDeviceType.Classic1s,
+    EDeviceType.ClassicPure,
+  ],
+
   withMemo: true,
   memoMaxLength: 123,
   useRemoteTxId: true,
+  fixConfirmedTxEnabled: true,
 
   accountDeriveInfo,
   networkInfo: {

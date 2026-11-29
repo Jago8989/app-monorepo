@@ -1,11 +1,12 @@
 import type { ComponentProps } from 'react';
+import { useCallback } from 'react';
 
 import { useIntl } from 'react-intl';
 
 import {
   Button,
+  Divider,
   NumberSizeableText,
-  Progress,
   SizableText,
   XStack,
   YStack,
@@ -15,24 +16,31 @@ import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms'
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import type { IStakeProtocolDetails } from '@onekeyhq/shared/types/staking';
 
+import { StakingTestIDs } from '../../testIDs';
+
+import { AlertSection } from './AlertSection';
+
 type IStakedValueInfoProps = {
   value: number;
   stakedNumber: number;
   availableNumber: number;
   tokenSymbol: string;
+  shouldRegisterBeforeStake: boolean;
+  provider: string;
   stakeButtonProps?: ComponentProps<typeof Button>;
   withdrawButtonProps?: ComponentProps<typeof Button>;
+  registerButtonProps?: ComponentProps<typeof Button>;
 };
 
 function StakedValueInfo({
   value = 0,
   stakedNumber = 0,
-  availableNumber = 0,
   tokenSymbol,
+  shouldRegisterBeforeStake,
   stakeButtonProps,
   withdrawButtonProps,
+  registerButtonProps,
 }: IStakedValueInfoProps) {
-  const totalNumber = stakedNumber + availableNumber;
   const intl = useIntl();
   const media = useMedia();
   const [
@@ -40,69 +48,74 @@ function StakedValueInfo({
       currencyInfo: { symbol: currency },
     },
   ] = useSettingsPersistAtom();
+  const renderActionButtons = useCallback(() => {
+    if (!media.gtMd) {
+      return null;
+    }
+    if (shouldRegisterBeforeStake) {
+      return (
+        <XStack gap="$2">
+          <Button
+            {...registerButtonProps}
+            testID={StakingTestIDs.stakedValueRegisterBtn}
+          >
+            {intl.formatMessage({ id: ETranslations.earn_register })}
+          </Button>
+        </XStack>
+      );
+    }
+    return (
+      <XStack gap="$2">
+        <Button
+          {...withdrawButtonProps}
+          testID={StakingTestIDs.stakedValueWithdrawBtn}
+        >
+          {intl.formatMessage({ id: ETranslations.global_withdraw })}
+        </Button>
+        <Button
+          {...stakeButtonProps}
+          testID={StakingTestIDs.stakedValueStakeBtn}
+        >
+          {intl.formatMessage({ id: ETranslations.earn_deposit })}
+        </Button>
+      </XStack>
+    );
+  }, [
+    intl,
+    media.gtMd,
+    withdrawButtonProps,
+    stakeButtonProps,
+    shouldRegisterBeforeStake,
+    registerButtonProps,
+  ]);
   return (
-    <YStack gap="$6">
-      <YStack gap="$2">
-        <SizableText size="$headingLg">
+    <YStack gap="$8" testID={StakingTestIDs.stakedValue}>
+      <YStack>
+        <SizableText size="$headingLg" pt="$2">
           {intl.formatMessage({ id: ETranslations.earn_staked_value })}
         </SizableText>
-        <XStack gap="$2">
+        <XStack gap="$2" pt="$2" pb="$1">
           <NumberSizeableText
             flex={1}
             size="$heading4xl"
             color={value === 0 ? '$textDisabled' : '$text'}
             formatter="value"
             formatterOptions={{ currency }}
+            testID={StakingTestIDs.stakedValueAmount}
           >
             {value || 0}
           </NumberSizeableText>
-          {media.gtMd ? (
-            <XStack gap="$2">
-              <Button {...withdrawButtonProps}>
-                {intl.formatMessage({ id: ETranslations.global_withdraw })}
-              </Button>
-              <Button {...stakeButtonProps}>
-                {intl.formatMessage({ id: ETranslations.earn_stake })}
-              </Button>
-            </XStack>
-          ) : null}
+          {renderActionButtons()}
         </XStack>
-      </YStack>
-      <YStack gap="$1.5">
-        <YStack my="$1.5">
-          <Progress
-            colors={['$bgSuccessStrong', '$bgInverse']}
-            size="medium"
-            gap={2}
-            value={totalNumber === 0 ? 0 : (stakedNumber / totalNumber) * 100}
-          />
-        </YStack>
-        <XStack justifyContent="space-between">
-          <YStack gap="$0.5">
-            <SizableText size="$bodyMd" color="$textSubdued">
-              {intl.formatMessage({ id: ETranslations.earn_staked })}
-            </SizableText>
-            <NumberSizeableText
-              size="$bodyLgMedium"
-              formatter="balance"
-              formatterOptions={{ tokenSymbol }}
-            >
-              {stakedNumber || 0}
-            </NumberSizeableText>
-          </YStack>
-          <YStack gap="$0.5">
-            <SizableText size="$bodyMd" color="$textSuccess" textAlign="right">
-              {intl.formatMessage({ id: ETranslations.global_available })}
-            </SizableText>
-            <NumberSizeableText
-              size="$bodyLgMedium"
-              formatter="balance"
-              formatterOptions={{ tokenSymbol }}
-            >
-              {availableNumber || 0}
-            </NumberSizeableText>
-          </YStack>
-        </XStack>
+        <NumberSizeableText
+          size="$bodyLgMedium"
+          formatter="balance"
+          color="$textSubdued"
+          formatterOptions={{ tokenSymbol }}
+          testID={StakingTestIDs.stakedValueTokenAmount}
+        >
+          {stakedNumber || 0}
+        </NumberSizeableText>
       </YStack>
     </YStack>
   );
@@ -110,12 +123,18 @@ function StakedValueInfo({
 
 export const StakedValueSection = ({
   details,
+  shouldRegisterBeforeStake,
   stakeButtonProps,
   withdrawButtonProps,
+  registerButtonProps,
+  alerts = [],
 }: {
   details?: IStakeProtocolDetails;
+  shouldRegisterBeforeStake: boolean;
   stakeButtonProps?: ComponentProps<typeof Button>;
   withdrawButtonProps?: ComponentProps<typeof Button>;
+  registerButtonProps?: ComponentProps<typeof Button>;
+  alerts?: string[];
 }) => {
   if (!details) {
     return null;
@@ -124,13 +143,20 @@ export const StakedValueSection = ({
     value: Number(details.stakedFiatValue),
     stakedNumber: Number(details.staked),
     availableNumber: Number(details.available),
+    provider: details.provider.name,
     tokenSymbol: details.token.info.symbol,
+    shouldRegisterBeforeStake,
   };
   return (
-    <StakedValueInfo
-      {...props}
-      stakeButtonProps={stakeButtonProps}
-      withdrawButtonProps={withdrawButtonProps}
-    />
+    <>
+      <StakedValueInfo
+        {...props}
+        stakeButtonProps={stakeButtonProps}
+        withdrawButtonProps={withdrawButtonProps}
+        registerButtonProps={registerButtonProps}
+      />
+      <AlertSection alerts={alerts} />
+      <Divider />
+    </>
   );
 };

@@ -1,11 +1,11 @@
-import type { ComponentProps } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import type { ComponentProps, ComponentType } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
+import type { IXStackProps } from '@onekeyhq/components';
 import {
   Icon,
-  Image,
   SizableText,
   Skeleton,
   View,
@@ -20,14 +20,17 @@ import type {
   IDBWallet,
 } from '@onekeyhq/kit-bg/src/dbs/local/types';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { EShortcutEvents } from '@onekeyhq/shared/src/shortcuts/shortcuts.enum';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 import type { INetworkAccount } from '@onekeyhq/shared/types/account';
 
+import { useShortcutsOnRouteFocused } from '../../../hooks/useShortcutsOnRouteFocused';
 import { useAccountSelectorSyncLoadingAtom } from '../../../states/jotai/contexts/accountSelector';
 import {
   useAccountSelectorTrigger,
   useMockAccountSelectorLoading,
 } from '../hooks/useAccountSelectorTrigger';
+import { AccountSelectorTestIDs } from '../testIDs';
 
 const InterAccountAvatar = ({
   isLoading,
@@ -81,7 +84,12 @@ const InterWalletAndAccountName = ({
         /
       </SizableText>
       <XStack maxWidth="$40">
-        <SizableText size="$bodyMd" color="$textSubdued" numberOfLines={1}>
+        <SizableText
+          size="$bodyMd"
+          color="$textSubdued"
+          numberOfLines={1}
+          testID={AccountSelectorTestIDs.dappAccountName}
+        >
           {accountName}
         </SizableText>
       </XStack>
@@ -96,7 +104,10 @@ const InterAddressText = ({
   isLoading?: boolean;
   addressText: string;
 }) => {
-  if (isLoading) {
+  if (
+    isLoading ||
+    accountUtils.isAllNetworkMockAddress({ address: addressText })
+  ) {
     return (
       <XStack alignItems="center" h="$5">
         <Skeleton w={196} h={14} />
@@ -104,7 +115,13 @@ const InterAddressText = ({
     );
   }
   return (
-    <SizableText flex={1} size="$bodyMdMedium" numberOfLines={1} color="$text">
+    <SizableText
+      flex={1}
+      size="$bodyMdMedium"
+      numberOfLines={1}
+      color="$text"
+      testID={AccountSelectorTestIDs.dappAccountAddress}
+    >
       {addressText}
     </SizableText>
   );
@@ -136,9 +153,13 @@ export const AccountSelectorTriggerDappConnectionCmp = ({
 
   let addressText = '';
   if (account?.address) {
-    addressText = accountUtils.shortenAddress({
+    addressText = accountUtils.isAllNetworkMockAddress({
       address: account.address || '',
-    });
+    })
+      ? account.address
+      : accountUtils.shortenAddress({
+          address: account.address || '',
+        });
   } else if (!account?.address && account?.addressDetail.isValid) {
     addressText = '';
   } else {
@@ -203,64 +224,73 @@ export const AccountSelectorTriggerDappConnectionCmp = ({
   );
 };
 
-export const AccountSelectorTriggerDappConnection = XStack.styleable<{
+interface IAccountSelectorTriggerDappConnectionProps extends IXStackProps {
   num: number;
-  compressionUiMode?: boolean;
   beforeShowTrigger?: () => Promise<void>;
   loadingDuration?: number;
-}>(
-  (
-    {
-      num,
-      compressionUiMode,
-      disabled,
-      beforeShowTrigger,
-      loadingDuration,
-      ...rest
+  // Hide HD wallets that are not backed up yet in the account picker.
+  hideNonBackedUpWallet?: boolean;
+}
+
+export const AccountSelectorTriggerDappConnection: ComponentType<IAccountSelectorTriggerDappConnectionProps> =
+  XStack.styleable<IAccountSelectorTriggerDappConnectionProps, any, any>(
+    (
+      {
+        num,
+        disabled,
+        beforeShowTrigger,
+        loadingDuration,
+        hideNonBackedUpWallet,
+        ...rest
+      }: IAccountSelectorTriggerDappConnectionProps,
+      _: any,
+    ) => {
+      const { isLoading: mockIsLoading } =
+        useMockAccountSelectorLoading(loadingDuration);
+      const [syncLoading] = useAccountSelectorSyncLoadingAtom();
+      const isLoading = syncLoading?.[num]?.isLoading || mockIsLoading;
+
+      const {
+        activeAccount: { account, wallet, indexedAccount },
+        showAccountSelector,
+      } = useAccountSelectorTrigger({
+        num,
+        linkNetwork: true,
+        hideNonBackedUpWallet,
+      });
+
+      const triggerDisabled = isLoading || disabled;
+
+      const handlePress = useCallback(async () => {
+        await beforeShowTrigger?.();
+        showAccountSelector();
+      }, [beforeShowTrigger, showAccountSelector]);
+
+      return (
+        <AccountSelectorTriggerDappConnectionCmp
+          account={account}
+          wallet={wallet}
+          indexedAccount={indexedAccount}
+          isLoading={isLoading}
+          triggerDisabled={triggerDisabled}
+          handlePress={handlePress}
+          {...rest}
+        />
+      );
     },
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    _: any,
-  ) => {
-    const { isLoading: mockIsLoading } =
-      useMockAccountSelectorLoading(loadingDuration);
-    const [syncLoading] = useAccountSelectorSyncLoadingAtom();
-    const isLoading = syncLoading?.[num]?.isLoading || mockIsLoading;
-
-    const {
-      activeAccount: { account, wallet, indexedAccount },
-      showAccountSelector,
-    } = useAccountSelectorTrigger({ num, linkNetwork: true });
-
-    const triggerDisabled = isLoading || disabled;
-
-    const handlePress = useCallback(async () => {
-      await beforeShowTrigger?.();
-      showAccountSelector();
-    }, [beforeShowTrigger, showAccountSelector]);
-
-    useEffect(() => {
-      console.log('AccountSelectorTriggerDappConnection', ':renderer=====>');
-    }, []);
-
-    return (
-      <AccountSelectorTriggerDappConnectionCmp
-        account={account}
-        wallet={wallet}
-        indexedAccount={indexedAccount}
-        isLoading={isLoading}
-        triggerDisabled={triggerDisabled}
-        handlePress={handlePress}
-        {...rest}
-      />
-    );
-  },
-);
+  );
 
 export function AccountSelectorTriggerBrowserSingle({ num }: { num: number }) {
   const {
     activeAccount: { account, indexedAccount, wallet },
     showAccountSelector,
-  } = useAccountSelectorTrigger({ num, linkNetwork: true });
+  } = useAccountSelectorTrigger({
+    num,
+    linkNetwork: true,
+    // This trigger re-points a live dApp session; un-backed-up HD wallets must
+    // not be selectable here either (OK-63750).
+    hideNonBackedUpWallet: true,
+  });
 
   const media = useMedia();
   const intl = useIntl();
@@ -275,10 +305,52 @@ export function AccountSelectorTriggerBrowserSingle({ num }: { num: number }) {
         id: ETranslations.wallet_no_address,
       });
 
+  useShortcutsOnRouteFocused(EShortcutEvents.AccountSelector, handlePress);
+
+  const [showSkeleton, setShowSkeleton] = useState(true);
+  const isFirstLoad = useRef(true);
+
+  useEffect(() => {
+    if (account?.name) {
+      const timer = setTimeout(() => {
+        setShowSkeleton(false);
+        isFirstLoad.current = false;
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+    if (isFirstLoad.current) {
+      setShowSkeleton(true);
+    }
+  }, [account?.name]);
+
+  if (showSkeleton && isFirstLoad.current) {
+    return (
+      <>
+        {media.gtMd ? (
+          <Skeleton.Group show>
+            <XStack gap="$2" alignItems="center">
+              <Skeleton w="$6" h="$6" borderRadius="$2" />
+              <YStack>
+                <Skeleton.BodySm />
+                <Skeleton.BodyMd />
+              </YStack>
+            </XStack>
+          </Skeleton.Group>
+        ) : (
+          <Skeleton w="$6" h="$6" borderRadius="$2" />
+        )}
+      </>
+    );
+  }
+
   return (
     <XStack
       role="button"
       p="$1.5"
+      mx="$-1.5"
+      $gtMd={{
+        py: '$0.5',
+      }}
       borderRadius="$2"
       alignItems="center"
       hoverStyle={{
@@ -319,22 +391,32 @@ export function AccountSelectorTriggerBrowserSingle({ num }: { num: number }) {
   );
 }
 
-export function AccountSelectorTriggerAddressSingle({ num }: { num: number }) {
+export function AccountSelectorTriggerAddressSingle({
+  num,
+  onPress,
+}: {
+  num: number;
+  onPress: () => void;
+}) {
   const intl = useIntl();
   const {
     activeAccount: { account, network },
-    showAccountSelector,
   } = useAccountSelectorTrigger({ num, linkNetwork: true });
-
-  const handlePress = useCallback(async () => {
-    showAccountSelector();
-  }, [showAccountSelector]);
 
   const [showNoAddress, setShowNoAddress] = useState(false);
 
-  const addressText = accountUtils.shortenAddress({
-    address: account?.address || '',
-  });
+  let addressText = '';
+  if (
+    accountUtils.isAllNetworkMockAddress({ address: account?.address || '' })
+  ) {
+    addressText = '';
+  } else if (!account?.address && account?.addressDetail.isValid) {
+    addressText = account?.name || '';
+  } else {
+    addressText = accountUtils.shortenAddress({
+      address: account?.address || '',
+    });
+  }
 
   useEffect(() => {
     if (!addressText) {
@@ -369,7 +451,7 @@ export function AccountSelectorTriggerAddressSingle({ num }: { num: number }) {
       }}
       onPress={(event) => {
         event.stopPropagation();
-        void handlePress();
+        onPress?.();
       }}
       userSelect="none"
     >
@@ -377,6 +459,7 @@ export function AccountSelectorTriggerAddressSingle({ num }: { num: number }) {
         logoURI={network?.logoURI ?? ''}
         isCustomNetwork={network?.isCustomNetwork}
         networkName={network?.name}
+        isAllNetworks={network?.isAllNetworks}
         size="$4"
       />
       <SizableText

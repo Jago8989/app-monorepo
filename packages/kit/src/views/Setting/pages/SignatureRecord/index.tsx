@@ -2,24 +2,33 @@ import { memo, useCallback, useContext, useMemo, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { Page, SearchBar, Stack, Tab, XStack } from '@onekeyhq/components';
+import {
+  Page,
+  SearchBar,
+  Stack,
+  Tab,
+  Tabs,
+  XStack,
+} from '@onekeyhq/components';
+import { TabBar } from '@onekeyhq/components/src/composite/TabBar';
 import { NetworkAvatar } from '@onekeyhq/kit/src/components/NetworkAvatar';
 import useConfigurableChainSelector from '@onekeyhq/kit/src/views/ChainSelector/hooks/useChainSelector';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+
+import { SettingTestIDs } from '../../testIDs';
+import { SETTINGS_PAGE_CONTENT_PADDING_X } from '../Tab/settingsSurface';
 
 import { ConnectedSites } from './ConnectedSites';
 import { SignatureContext } from './Context';
 import { SignText } from './SignText';
 import { Transactions } from './Transactions';
 
-const contentContainerStyle = { paddingTop: 10 };
-
 const ListHeaderComponent = () => {
   const intl = useIntl();
   const { searchContent, setSearchContent } = useContext(SignatureContext);
   return (
-    <Stack px="$4" w="100%">
+    <Stack px={SETTINGS_PAGE_CONTENT_PADDING_X} w="100%" bg="$bgApp" pt="$2.5">
       <SearchBar
         value={searchContent}
         onChangeText={setSearchContent}
@@ -81,6 +90,7 @@ const PageView = () => {
   const onPress = useCallback(() => {
     onShowChainSelector({
       defaultNetworkId: networkId,
+      excludeAllNetworkItem: false,
       onSelect(network) {
         setNetworkId?.(network.id);
       },
@@ -91,28 +101,8 @@ const PageView = () => {
     [onPress, networkId],
   );
 
-  const tabConfig = useMemo(
-    () => [
-      {
-        title: intl.formatMessage({ id: ETranslations.settings_transactions }),
-        page: Transactions,
-      },
-      {
-        title: intl.formatMessage({ id: ETranslations.settings_sign_text }),
-        page: SignText,
-      },
-      {
-        title: intl.formatMessage({
-          id: ETranslations.explore_dapp_connections,
-        }),
-        page: ConnectedSites,
-      },
-    ],
-    [intl],
-  );
-
   return (
-    <Page>
+    <Page testID={SettingTestIDs.signatureRecordPage}>
       <Page.Header
         title={intl.formatMessage({
           id: ETranslations.settings_signature_record,
@@ -121,12 +111,33 @@ const PageView = () => {
       />
       <SignatureContext.Provider value={values}>
         <Page.Body>
-          <Tab.Page
-            ListHeaderComponent={<ListHeaderComponent />}
-            data={tabConfig}
-            contentContainerStyle={contentContainerStyle}
-            initialScrollIndex={0}
-          />
+          <Tabs.Container
+            renderHeader={() => <ListHeaderComponent />}
+            containerStyle={{ flex: 1 }}
+            renderTabBar={(props) => <TabBar {...props} />}
+          >
+            <Tab
+              name={intl.formatMessage({
+                id: ETranslations.settings_transactions,
+              })}
+            >
+              <Transactions />
+            </Tab>
+            <Tab
+              name={intl.formatMessage({
+                id: ETranslations.settings_sign_text,
+              })}
+            >
+              <SignText />
+            </Tab>
+            <Tab
+              name={intl.formatMessage({
+                id: ETranslations.explore_dapp_connections,
+              })}
+            >
+              <ConnectedSites />
+            </Tab>
+          </Tabs.Container>
         </Page.Body>
       </SignatureContext.Provider>
     </Page>

@@ -1,858 +1,844 @@
-import type { PropsWithChildren } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import BigNumber from 'bignumber.js';
-import { useIntl } from 'react-intl';
-import { StyleSheet } from 'react-native';
 
-import type {
-  IImageSourceProps,
-  IKeyOfIcons,
-  ISizableTextProps,
-  IYStackProps,
-} from '@onekeyhq/components';
 import {
-  Badge,
-  Banner,
-  Button,
-  Icon,
-  IconButton,
-  Image,
-  NumberSizeableText,
-  Page,
-  Popover,
-  ScrollView,
-  SizableText,
-  Skeleton,
+  RefreshControl,
   XStack,
   YStack,
   useMedia,
+  useThemeName,
 } from '@onekeyhq/components';
-import {
-  EJotaiContextStoreNames,
-  useSettingsPersistAtom,
-} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type { ITabContainerRef } from '@onekeyhq/components';
+import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
+import { EJotaiContextStoreNames } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { appEventBus } from '@onekeyhq/shared/src/eventBus/appEventBus';
+import { EAppEventBusNames } from '@onekeyhq/shared/src/eventBus/appEventBusNames';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import { getPrimaryColor } from '@onekeyhq/shared/src/modules3rdParty/react-native-image-colors';
-import { EModalRoutes, EModalStakingRoutes } from '@onekeyhq/shared/src/routes';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import {
+  type ETabEarnRoutes,
+  ETabRoutes,
+  type ITabEarnParamList,
+} from '@onekeyhq/shared/src/routes';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 import type {
-  IEarnAccount,
-  IEarnAccountToken,
-} from '@onekeyhq/shared/types/staking';
+  IEarnAvailableAsset,
+  IEarnBannerTheme,
+  IEarnPageBannerListItem,
+} from '@onekeyhq/shared/types/earn';
+import { EAvailableAssetsTypeEnum } from '@onekeyhq/shared/types/earn';
+import { EEarnLabels } from '@onekeyhq/shared/types/staking';
 
-import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '../../components/AccountSelector';
-import { ListItem } from '../../components/ListItem';
+import { LazyPageContainer } from '../../components/LazyPageContainer';
 import { TabPageHeader } from '../../components/TabPageHeader';
 import useAppNavigation from '../../hooks/useAppNavigation';
+import { useAppRoute } from '../../hooks/useAppRoute';
+import useListenTabFocusState from '../../hooks/useListenTabFocusState';
 import { usePromiseResult } from '../../hooks/usePromiseResult';
-import { useActiveAccount } from '../../states/jotai/contexts/accountSelector';
-import { useEarnActions, useEarnAtom } from '../../states/jotai/contexts/earn';
+import { useEarnActions } from '../../states/jotai/contexts/earn';
+import { BorrowNavigation } from '../Borrow/borrowUtils';
+import { BorrowHome } from '../Borrow/pages/BorrowHome';
+import { isBorrowTag } from '../Staking/utils/utils';
 
-import { EARN_PAGE_MAX_WIDTH, EARN_RIGHT_PANEL_WIDTH } from './EarnConfig';
+import { EarnBlockedOverview } from './components/EarnBlockedOverview';
+import { EarnHomeTabs } from './components/EarnHomeTabs';
+import { EarnMainTabs } from './components/EarnMainTabs';
+import { EarnMobileHomeContent } from './components/EarnMobileHomeContent';
+import { EarnPageContainer } from './components/EarnPageContainer';
+import { Overview } from './components/Overview';
+import {
+  type IEarnPageBannerLoadStatus,
+  getEarnFocusState,
+  getNextEarnPageBannerLoadStatus,
+} from './EarnHome.utils';
 import { EarnProviderMirror } from './EarnProviderMirror';
+import { EarnNavigation } from './earnUtils';
+import { useBlockRegion } from './hooks/useBlockRegion';
+import { useEarnHideSmallAssets } from './hooks/useEarnHideSmallAssets';
+import { useEarnPortfolio } from './hooks/useEarnPortfolio';
+import { useFAQListInfo } from './hooks/useFAQListInfo';
+import {
+  STAKING_TX_SETTLE_DELAY_MS,
+  useEarnPendingTxsSharedMeta,
+  useStakingPendingTxsByInfo,
+} from './hooks/useStakingPendingTxs';
 
-interface ITokenAccount extends IEarnAccountToken {
-  account: IEarnAccount;
-}
+import type { IEarnBorrowPagerViewRef } from './components/EarnBorrowPagerView';
+import type { IStakePendingTx } from './hooks/useStakingPendingTxs';
 
-const buildAprText = (apr: string) => (apr.endsWith('%') ? `${apr} APR` : apr);
-const getNumberColor = (
-  value: string | number,
-  defaultColor: ISizableTextProps['color'] = '$textSuccess',
-): ISizableTextProps['color'] =>
-  (typeof value === 'string' ? Number(value) : value) === 0
-    ? '$textDisabled'
-    : defaultColor;
+const BORROW_PENDING_REFRESH_DELAY = timerUtils.getTimeDurationMs({
+  seconds: 3,
+});
 
-const toTokenProviderListPage = async (
-  navigation: ReturnType<typeof useAppNavigation>,
-  {
-    networkId,
-    accountId,
-    indexedAccountId,
-    symbol,
-  }: {
-    networkId: string;
-    accountId: string;
-    indexedAccountId?: string;
-    symbol: string;
-  },
-) => {
-  defaultLogger.staking.page.selectAsset({ tokenSymbol: symbol });
-  navigation.pushModal(EModalRoutes.StakingModal, {
-    screen: EModalStakingRoutes.AssetProtocolList,
-    params: {
-      networkId,
-      accountId,
-      indexedAccountId,
-      symbol,
-    },
-  });
+type IEarnModeSwitchType = 'default' | 'tap' | 'swipe';
+
+type IEarnPageBannerState = {
+  theme: IEarnBannerTheme;
+  list: IEarnPageBannerListItem[];
+  status: IEarnPageBannerLoadStatus;
 };
 
-function RecommendedSkeletonItem({ ...rest }: IYStackProps) {
-  return (
-    <YStack
-      gap="$4"
-      px="$4"
-      py="$3.5"
-      borderRadius="$3"
-      bg="$bg"
-      borderWidth={StyleSheet.hairlineWidth}
-      borderColor="$borderSubdued"
-      borderCurve="continuous"
-      {...rest}
-    >
-      <XStack gap="$3" alignItems="center">
-        <Skeleton width="$8" height="$8" radius="round" />
-        <YStack py="$1">
-          <Skeleton w={56} h={16} borderRadius="$2" />
-        </YStack>
-      </XStack>
-      <YStack gap="$1">
-        <YStack py="$1">
-          <Skeleton w={80} h={20} borderRadius="$2" />
-        </YStack>
-        <YStack py="$1">
-          <Skeleton w={120} h={12} borderRadius="$2" />
-        </YStack>
-      </YStack>
-    </YStack>
-  );
-}
+function BasicEarnHome({
+  showHeader,
+  showContent,
+  isVisible,
+  bannerAutoPlayEnabled = true,
+  overrideDefaultTab,
+  tabsRef,
+  useSwipePager,
+}: {
+  showHeader?: boolean;
+  /** Owns data fetching: only the committed tab requests. */
+  showContent?: boolean;
+  /**
+   * Owns painting. The outer pager reveals the neighboring page as soon as the
+   * finger moves, but showContent only flips once the swipe commits, so the
+   * body stayed display:none for the whole gesture and the user swiped onto a
+   * blank page (OK-60300). Deliberately separate from showContent so following
+   * the swipe never triggers a request for a tab the user is only passing over.
+   */
+  isVisible?: boolean;
+  bannerAutoPlayEnabled?: boolean;
+  overrideDefaultTab?: 'assets' | 'portfolio' | 'faqs';
+  tabsRef?: React.RefObject<ITabContainerRef | null>;
+  useSwipePager?: boolean;
+  earnBorrowPagerRef?: React.RefObject<IEarnBorrowPagerViewRef | null>;
+}) {
+  const route = useAppRoute<ITabEarnParamList, ETabEarnRoutes.EarnHome>();
+  const actions = useEarnActions();
 
-function RecommendedItem({
-  token,
-  ...rest
-}: { token?: ITokenAccount } & IYStackProps) {
-  const intl = useIntl();
-  const accountInfo = useActiveAccount({ num: 0 });
-  const navigation = useAppNavigation();
-  const [decorationColor, setDecorationColor] = useState<string | null>(null);
+  const { isFetchingBlockResult, refreshBlockResult, blockResult } =
+    useBlockRegion();
+
+  const { faqList, isFaqLoading, refetchFAQ } = useFAQListInfo();
+  const [isEarnTabFocused, setIsEarnTabFocused] = useState(false);
+  const [isEarnDataActive, setIsEarnDataActive] = useState(false);
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const wasFocusedRef = useRef(false);
+  const wasHiddenByModalRef = useRef(false);
+  const shouldLogEnterEarnRef = useRef(false);
+  const themeName = useThemeName();
+  const earnBannerTheme: IEarnBannerTheme =
+    themeName === 'dark' ? 'dark' : 'light';
+  const [earnPageBannerState, setEarnPageBannerState] =
+    useState<IEarnPageBannerState>(() => ({
+      theme: earnBannerTheme,
+      list: [],
+      status: 'loading',
+    }));
+  if (earnPageBannerState.theme !== earnBannerTheme) {
+    setEarnPageBannerState({
+      theme: earnBannerTheme,
+      list: [],
+      status: 'loading',
+    });
+  }
+  const earnPageBannerStateRef = useRef(earnPageBannerState);
+  earnPageBannerStateRef.current = earnPageBannerState;
+  const earnPageBannerList = earnPageBannerState.list;
+  // usePromiseResult guards its own setResult against stale responses with a
+  // nonce, but that guard runs after the method body returns — a setState made
+  // inside the body is not covered by it. This hook has three triggers that do
+  // not cancel each other (the showContent dep, revalidateOnFocus, and the
+  // manual refetch in refreshEarnData), so two requests can be in flight at
+  // once and the result would otherwise be decided by whichever resolves last.
+  const bannerRequestSeqRef = useRef(0);
+
+  const { run: refetchEarnPageBannerList } = usePromiseResult(
+    async () => {
+      if (!platformEnv.isNative || showContent === false) {
+        return;
+      }
+      const requestTheme = earnBannerTheme;
+      const requestSeq = (bannerRequestSeqRef.current += 1);
+      setEarnPageBannerState((currentState) => {
+        if (currentState.theme !== requestTheme) {
+          return {
+            theme: requestTheme,
+            list: [],
+            status: 'loading',
+          };
+        }
+        const status = getNextEarnPageBannerLoadStatus({
+          currentStatus: currentState.status,
+          event: 'requestStarted',
+        });
+        return status === currentState.status
+          ? currentState
+          : { ...currentState, status };
+      });
+      const networkResultPromise = backgroundApiProxy.serviceStaking
+        .getEarnPageBannerList({
+          theme: requestTheme,
+        })
+        .then((list) => ({ list }))
+        .catch(() => ({ list: undefined }));
+      const currentBannerState = earnPageBannerStateRef.current;
+      let hasResolvedLayout =
+        currentBannerState.theme === requestTheme &&
+        currentBannerState.status === 'resolved';
+      let visibleList = hasResolvedLayout ? currentBannerState.list : [];
+      if (!hasResolvedLayout) {
+        try {
+          const cachedState =
+            await backgroundApiProxy.serviceStaking.getEarnPageBannerListFromCache(
+              {
+                theme: requestTheme,
+              },
+            );
+          visibleList = cachedState.list;
+          hasResolvedLayout = cachedState.isCacheHit;
+        } catch {
+          // Cache failures must not block the authoritative network request.
+        }
+        if (requestSeq !== bannerRequestSeqRef.current) {
+          return;
+        }
+        if (hasResolvedLayout) {
+          setEarnPageBannerState({
+            theme: requestTheme,
+            list: visibleList,
+            status: getNextEarnPageBannerLoadStatus({
+              currentStatus: currentBannerState.status,
+              event: 'requestResolved',
+            }),
+          });
+        }
+      }
+
+      const { list } = await networkResultPromise;
+      if (requestSeq !== bannerRequestSeqRef.current) {
+        return;
+      }
+      if (list) {
+        const preservesLayout =
+          !hasResolvedLayout ||
+          Boolean(visibleList.length) === Boolean(list.length);
+        if (!preservesLayout) {
+          return;
+        }
+        setEarnPageBannerState({
+          theme: requestTheme,
+          list,
+          status: getNextEarnPageBannerLoadStatus({
+            currentStatus: currentBannerState.status,
+            event: 'requestResolved',
+          }),
+        });
+      } else {
+        setEarnPageBannerState((currentState) => {
+          if (currentState.theme !== requestTheme) {
+            return currentState;
+          }
+          const status = getNextEarnPageBannerLoadStatus({
+            currentStatus: currentState.status,
+            event: 'requestFailed',
+          });
+          return status === currentState.status
+            ? currentState
+            : { ...currentState, status };
+        });
+      }
+
+      // Preserve the last successful layout. A first-load failure exits the
+      // Skeleton but remains retryable, so a later successful request can still
+      // show banners.
+    },
+    [earnBannerTheme, showContent],
+    {
+      revalidateOnFocus: true,
+    },
+  );
 
   useEffect(() => {
-    const url = token?.logoURI;
-    if (url) {
-      void getPrimaryColor(url, '$bgSubdued').then(setDecorationColor);
+    if (!platformEnv.isNative || !tabsRef) {
+      return undefined;
     }
-  }, [token?.logoURI]);
 
-  const onPress = useCallback(async () => {
-    const {
-      activeAccount: { account, indexedAccount },
-    } = accountInfo;
-    if (account && token) {
-      await toTokenProviderListPage(navigation, {
-        indexedAccountId: indexedAccount?.id,
-        accountId: account?.id ?? '',
-        networkId: token.account.networkId,
-        symbol: token.symbol,
-      });
-    }
-  }, [accountInfo, navigation, token]);
-
-  if (!token) {
-    return <YStack width="$40" flexGrow={1} />;
-  }
-
-  return (
-    <YStack
-      role="button"
-      flex={1}
-      px="$4"
-      py="$3.5"
-      borderRadius="$3"
-      borderCurve="continuous"
-      // bg={decorationColor || '$bgSubdued'} // $bgSubdued is the default color. Will cause a blink.
-      bg={decorationColor}
-      borderWidth={StyleSheet.hairlineWidth}
-      borderColor="$borderSubdued"
-      animation="quick"
-      hoverStyle={{
-        scale: 1.05,
-      }}
-      pressStyle={{
-        scale: 0.95,
-      }}
-      onPress={onPress}
-      userSelect="none"
-      {...rest}
-    >
-      <XStack gap="$3" alignItems="center">
-        <YStack>
-          <Image size="$8">
-            <Image.Source
-              source={{
-                uri: token.logoURI,
-              }}
-            />
-            <Image.Fallback
-              alignItems="center"
-              justifyContent="center"
-              bg="$bgStrong"
-              delayMs={1000}
-            >
-              <Icon size="$5" name="CoinOutline" color="$iconDisabled" />
-            </Image.Fallback>
-          </Image>
-        </YStack>
-        <SizableText size="$bodyLgMedium">
-          {token.symbol.toUpperCase()}
-        </SizableText>
-      </XStack>
-      <SizableText size="$headingXl" pt="$4" pb="$1">
-        {buildAprText(token.apr)}
-      </SizableText>
-      <SizableText size="$bodyMd" color="$textSubdued">
-        {`${intl.formatMessage({ id: ETranslations.global_available })}: `}
-        <NumberSizeableText
-          size="$bodyMd"
-          color="$textSubdued"
-          formatter="balance"
-          formatterOptions={{ tokenSymbol: token.symbol.toUpperCase() }}
-        >
-          {token.balanceParsed}
-        </NumberSizeableText>
-      </SizableText>
-    </YStack>
-  );
-}
-
-function RecommendedContainer({
-  profit,
-  children,
-}: PropsWithChildren<{ profit: BigNumber }>) {
-  const [settings] = useSettingsPersistAtom();
-  const intl = useIntl();
-  return (
-    <YStack gap="$3">
-      {/* since the children have been used negative margin, so we should use zIndex to make sure the trigger of popover is on top of the children */}
-      <YStack gap="$1" zIndex={10}>
-        <SizableText size="$headingLg">
-          {intl.formatMessage({ id: ETranslations.earn_recommended })}
-        </SizableText>
-        <XStack gap="$1.5">
-          <SizableText size="$bodyMd" color="$textSubdued">
-            {`${intl.formatMessage({
-              id: ETranslations.earn_missing_rewards,
-            })}: `}
-            <NumberSizeableText
-              size="$bodyMdMedium"
-              color="$textSuccess"
-              formatter="balance"
-              formatterOptions={{
-                currency: settings.currencyInfo.symbol,
-              }}
-            >
-              {profit.toFixed()}
-            </NumberSizeableText>
-          </SizableText>
-          <Popover
-            placement="bottom-start"
-            title={intl.formatMessage({
-              id: ETranslations.earn_missing_rewards,
-            })}
-            renderContent={
-              <SizableText px="$5" py="$4">
-                {intl.formatMessage({
-                  id: ETranslations.earn_missing_rewards_tooltip,
-                })}
-              </SizableText>
-            }
-            renderTrigger={
-              <IconButton
-                variant="tertiary"
-                size="small"
-                icon="InfoCircleOutline"
-              />
-            }
-          />
-        </XStack>
-      </YStack>
-      {children}
-    </YStack>
-  );
-}
-
-function Recommended({
-  isFetchingAccounts = false,
-}: {
-  isFetchingAccounts: boolean;
-}) {
-  const {
-    activeAccount: { account, network },
-  } = useActiveAccount({ num: 0 });
-  const actions = useEarnActions();
-  const totalFiatMapKey = useMemo(
-    () => actions.current.buildEarnAccountsKey(account?.id, network?.id),
-    [account?.id, actions, network?.id],
-  );
-  const [{ earnAccount }] = useEarnAtom();
-  const { tokens, profit } = useMemo(() => {
-    const accountTokens: ITokenAccount[] = [];
-    let totalProfit = new BigNumber(0);
-    const list = earnAccount?.[totalFiatMapKey]?.accounts || [];
-    list?.forEach((accountItem) => {
-      accountItem.tokens.forEach((token) => {
-        totalProfit = totalProfit.plus(token.profit || 0);
-        accountTokens.push({
-          ...token,
-          account: accountItem,
-        });
-      });
-    });
-    return {
-      tokens: accountTokens,
-      profit: totalProfit,
+    tabsRef.current = {
+      jumpToTab: () => undefined,
+      setIndex: () => undefined,
+      getFocusedTab: () => 'assets',
+      getCurrentIndex: () => 0,
+      syncCurrentPage: () => undefined,
     };
-  }, [earnAccount, totalFiatMapKey]);
-  if (isFetchingAccounts && tokens.length < 1) {
-    return (
-      <RecommendedContainer profit={profit}>
-        <XStack m="$-5" p="$3.5">
-          {Array.from({ length: 2 }).map((_, index) => (
-            <YStack
-              key={index}
-              p="$1.5"
-              flexBasis="50%"
-              $gtLg={{
-                flexBasis: '33.33%',
-              }}
-            >
-              <RecommendedSkeletonItem />
-            </YStack>
-          ))}
-        </XStack>
-      </RecommendedContainer>
-    );
-  }
-  if (tokens.length) {
-    return (
-      <RecommendedContainer profit={profit}>
-        <XStack m="$-5" p="$3.5" flexWrap="wrap">
-          {tokens.map((token) => (
-            <YStack
-              key={token.symbol}
-              p="$1.5"
-              flexBasis="50%"
-              $gtLg={{
-                flexBasis: '33.33%',
-              }}
-            >
-              <RecommendedItem token={token} />
-            </YStack>
-          ))}
-        </XStack>
-      </RecommendedContainer>
-    );
-  }
-  return null;
-}
 
-function Overview({ isFetchingAccounts }: { isFetchingAccounts: boolean }) {
-  const {
-    activeAccount: { account, network },
-  } = useActiveAccount({ num: 0 });
-  const actions = useEarnActions();
-  const totalFiatMapKey = useMemo(
-    () => actions.current.buildEarnAccountsKey(account?.id, network?.id),
-    [account?.id, actions, network?.id],
-  );
-  const [{ earnAccount }] = useEarnAtom();
-  const [settings] = useSettingsPersistAtom();
-  const totalFiatValue = useMemo(
-    () => earnAccount?.[totalFiatMapKey]?.totalFiatValue || '0',
-    [earnAccount, totalFiatMapKey],
-  );
-  const earnings24h = useMemo(
-    () => earnAccount?.[totalFiatMapKey]?.earnings24h || '0',
-    [earnAccount, totalFiatMapKey],
-  );
-  const navigation = useAppNavigation();
-  const onPress = useCallback(() => {
-    navigation.pushModal(EModalRoutes.StakingModal, {
-      screen: EModalStakingRoutes.InvestmentDetails,
-    });
-  }, [navigation]);
-  const intl = useIntl();
-  return (
-    <YStack
-      gap="$1"
-      $gtLg={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        flex: 1,
-        gap: '$8',
-        p: '$8',
-        bg: '$bg',
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: '$borderSubdued',
-        borderRadius: '$3',
-        borderCurve: 'continuous',
-        elevation: 0.5,
-      }}
-    >
-      {/* total value */}
-      <YStack gap="$1.5" flexShrink={1}>
-        <SizableText
-          size="$bodyLgMedium"
-          $gtLg={{
-            pl: '$0.5',
-          }}
-        >
-          {intl.formatMessage({ id: ETranslations.earn_total_staked_value })}
-        </SizableText>
-        <NumberSizeableText
-          size="$heading5xl"
-          formatter="price"
-          color={getNumberColor(totalFiatValue, '$text')}
-          formatterOptions={{ currency: settings.currencyInfo.symbol }}
-          numberOfLines={1}
-        >
-          {totalFiatValue}
-        </NumberSizeableText>
-      </YStack>
-      {/* 24h earnings */}
-      <XStack
-        gap="$1.5"
-        flexShrink={1}
-        $gtLg={{
-          flexDirection: 'column-reverse',
-        }}
-      >
-        <NumberSizeableText
-          formatter="price"
-          formatterOptions={{
-            currency: settings.currencyInfo.symbol,
-            showPlusMinusSigns: Number(earnings24h) !== 0,
-          }}
-          size="$bodyLgMedium"
-          color={getNumberColor(earnings24h)}
-          numberOfLines={1}
-          $gtLg={{
-            size: '$heading5xl',
-          }}
-        >
-          {earnings24h}
-        </NumberSizeableText>
-        <XStack gap="$1.5" alignItems="center">
-          <SizableText
-            size="$bodyLg"
-            color="$textSubdued"
-            $gtLg={{
-              pl: '$0.5',
-              color: '$text',
-              size: '$bodyLgMedium',
-            }}
-          >
-            {intl.formatMessage({ id: ETranslations.earn_24h_earnings })}
-          </SizableText>
-          <Popover
-            placement="bottom-start"
-            renderTrigger={
-              <IconButton
-                variant="tertiary"
-                size="small"
-                icon="InfoCircleOutline"
-              />
-            }
-            title={intl.formatMessage({
-              id: ETranslations.earn_24h_earnings,
-            })}
-            renderContent={
-              <SizableText px="$5" py="$4">
-                {intl.formatMessage({
-                  id: ETranslations.earn_24h_earnings_tooltip,
-                })}
-              </SizableText>
-            }
-          />
-        </XStack>
-      </XStack>
+    return () => {
+      tabsRef.current = null;
+    };
+  }, [tabsRef]);
+  // On native, Discovery hosts Earn as a sub-tab, so isEarnDataActive is
+  // true whenever the Discovery top-level tab is focused — even when the
+  // user is on the Browser or Market sub-tab. Also gate on showContent so
+  // the per-asset portfolio fan-out only fires when Earn is actually visible.
+  const portfolioData = useEarnPortfolio({
+    isActive: isEarnDataActive && showContent !== false,
+  });
+  const { refresh: refreshEarnDataRaw, isLoading: portfolioLoading } =
+    portfolioData;
 
-      {/* details button */}
-      {isFetchingAccounts ? null : (
-        <Button
-          onPress={onPress}
-          variant="tertiary"
-          iconAfter="ChevronRightOutline"
-          position="absolute"
-          top={0}
-          right={0}
-          $gtLg={{
-            right: '$8',
-            top: '$8',
-          }}
-        >
-          {intl.formatMessage({ id: ETranslations.global_details })}
-        </Button>
-      )}
-    </YStack>
-  );
-}
-function AvailableAssets() {
-  const {
-    activeAccount: { account, indexedAccount },
-  } = useActiveAccount({ num: 0 });
-  const [{ availableAssets: assets = [] }] = useEarnAtom();
-  const navigation = useAppNavigation();
-  const intl = useIntl();
-  const media = useMedia();
+  const hasPortfolioRows = portfolioData.investments.length > 0;
+  const isOverviewRefreshing =
+    !(platformEnv.isNative && !showContent) &&
+    (isManualRefreshing || !!portfolioLoading);
+  const { hideSmallAssets } = useEarnHideSmallAssets();
 
-  if (assets.length) {
-    return (
-      <YStack gap="$3">
-        <YStack gap="$1">
-          <SizableText size="$headingLg">
-            {intl.formatMessage({ id: ETranslations.earn_available_assets })}
-          </SizableText>
-          <SizableText size="$bodyMd" color="$textSubdued">
-            {intl.formatMessage({
-              id: ETranslations.earn_available_assets_desc,
-            })}
-          </SizableText>
-        </YStack>
-        <YStack
-          mx="$-5"
-          $gtLg={{
-            mx: 0,
-            overflow: 'hidden',
-            bg: '$bg',
-            borderRadius: '$3',
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: '$borderSubdued',
-            borderCurve: 'continuous',
-          }}
-        >
-          {assets.map(
-            ({ name, logoURI, apr, networkId, symbol, tags = [] }, index) => (
-              <ListItem
-                userSelect="none"
-                key={name}
-                onPress={async () => {
-                  await toTokenProviderListPage(navigation, {
-                    networkId,
-                    accountId: account?.id ?? '',
-                    indexedAccountId: indexedAccount?.id,
-                    symbol,
-                  });
-                }}
-                avatarProps={{
-                  src: logoURI,
-                  fallbackProps: {
-                    borderRadius: '$full',
-                  },
-                  ...(media.gtLg
-                    ? {
-                        size: '$8',
-                      }
-                    : {}),
-                }}
-                {...(media.gtLg
-                  ? {
-                      drillIn: true,
-                      mx: '$0',
-                      px: '$4',
-                      borderRadius: '$0',
-                    }
-                  : {})}
-                {...(index !== 0 && media.gtLg
-                  ? {
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: '$borderSubdued',
-                    }
-                  : {})}
-              >
-                <ListItem.Text
-                  flexGrow={1}
-                  flexBasis={0}
-                  primary={
-                    <XStack gap="$2" alignItems="center">
-                      <SizableText size="$bodyLgMedium">{name}</SizableText>
-                      <XStack gap="$1">
-                        {tags.map((tag) => (
-                          <Badge
-                            key={tag}
-                            badgeType="critical"
-                            badgeSize="sm"
-                            userSelect="none"
-                          >
-                            <Badge.Text>{tag}</Badge.Text>
-                          </Badge>
-                        ))}
-                      </XStack>
-                    </XStack>
-                  }
-                />
-                <ListItem.Text
-                  $gtLg={{
-                    flexGrow: 1,
-                    flexBasis: 0,
-                  }}
-                  primary={buildAprText(apr)}
-                />
-              </ListItem>
-            ),
-          )}
-        </YStack>
-      </YStack>
-    );
-  }
-  return null;
-}
-
-function BasicEarnHome() {
-  const {
-    activeAccount: { account, network, indexedAccount },
-  } = useActiveAccount({ num: 0 });
-  const intl = useIntl();
-  const media = useMedia();
-  const actions = useEarnActions();
-  const { isLoading: isFetchingAccounts, result } = usePromiseResult(
-    async () => {
-      const totalFiatMapKey = actions.current.buildEarnAccountsKey(
-        account?.id,
-        network?.id,
-      );
-      let assets = actions.current.getAvailableAssets();
-      if (assets.length === 0) {
-        assets = await backgroundApiProxy.serviceStaking.getAvailableAssets();
-        actions.current.updateAvailableAssets(assets);
-      } else {
-        setTimeout(() => {
-          void backgroundApiProxy.serviceStaking
-            .getAvailableAssets()
-            .then(actions.current.updateAvailableAssets);
-        });
-      }
-      const earnAccountData = actions.current.getEarnAccount(totalFiatMapKey);
-      const fetchAndUpdateAction = async () => {
-        const earnAccount =
-          await backgroundApiProxy.serviceStaking.fetchAllNetworkAssets({
-            assets,
-            accountId: account?.id ?? '',
-            networkId: network?.id ?? '',
-          });
-        actions.current.updateEarnAccounts({
-          key: totalFiatMapKey,
-          earnAccount,
-        });
-      };
-      if (earnAccountData) {
-        setTimeout(() => {
-          void fetchAndUpdateAction();
-        });
-      } else {
-        await fetchAndUpdateAction();
-      }
-      return { loaded: true };
-    },
-    [actions, account?.id, network?.id],
-    {
-      watchLoading: true,
-      pollingInterval: timerUtils.getTimeDurationMs({ minute: 3 }),
-    },
-  );
-
-  const INTRODUCTION_ITEMS: {
-    icon: IKeyOfIcons;
-    title: string;
-    description: string;
-  }[] = [
-    {
-      icon: 'HandCoinsOutline',
-      title: intl.formatMessage({
-        id: ETranslations.earn_feature_1_title,
-      }),
-      description: intl.formatMessage({
-        id: ETranslations.earn_feature_1_desc,
-      }),
-    },
-    {
-      icon: 'LockOutline',
-      title: intl.formatMessage({
-        id: ETranslations.earn_feature_2_title,
-      }),
-      description: intl.formatMessage({
-        id: ETranslations.earn_feature_2_desc,
-      }),
-    },
-    {
-      icon: 'ChartColumnar3Outline',
-      title: intl.formatMessage({
-        id: ETranslations.earn_feature_3_title,
-      }),
-      description: intl.formatMessage({
-        id: ETranslations.earn_feature_3_desc,
-      }),
-    },
-  ];
-
-  const navigation = useAppNavigation();
-
-  const onBannerPress = useCallback(async () => {
-    if (account) {
-      navigation.pushModal(EModalRoutes.StakingModal, {
-        screen: EModalStakingRoutes.ProtocolDetails,
-        params: {
-          accountId: account?.id ?? '',
-          networkId: 'btc--0',
-          indexedAccountId: indexedAccount?.id,
-          symbol: 'BTC',
-          provider: 'babylon',
-        },
-      });
+  // Calculate filtered total fiat value when hiding small assets
+  const filteredTotalFiatValue = useMemo(() => {
+    if (!hideSmallAssets) {
+      return undefined; // Use default from Overview
     }
-  }, [account, indexedAccount?.id, navigation]);
 
-  const bannerData = useMemo(
-    () => [
-      {
-        'title': intl.formatMessage({
-          id: ETranslations.earn_banner_stake_in_babylon_ecosystem,
-        }),
-        'bannerId': '6f6ffc0e-8c7a-4d86-ad83-fe5629975916',
-        'imgSource': require('@onekeyhq/kit/assets/bg-mobile.png'),
-        titleTextProps: {
-          color: '$textInverseLight',
-          size: '$headingMd',
-          numberOfLines: 2,
-          maxWidth: 140,
-        } as ISizableTextProps,
-        $gtLg: {
-          'imgSource': require('@onekeyhq/kit/assets/bg-desktop.png'),
-          imgResizeMode: 'contain' as IImageSourceProps['resizeMode'],
-        },
-      },
+    const { investments } = portfolioData;
+    const total = investments.reduce((sum, inv) => {
+      // Filter assets with fiatValueUsd < 0.01
+      const valueUsd = Number(inv.totalFiatValueUsd ?? 0);
+      if (valueUsd >= 0.01) {
+        return sum.plus(new BigNumber(inv.totalFiatValue ?? 0));
+      }
+      return sum;
+    }, new BigNumber(0));
+
+    return total.toFixed();
+  }, [hideSmallAssets, portfolioData]);
+
+  // Calculate filtered 24h earnings when hiding small assets (same logic)
+  const filteredEarnings24h = useMemo(() => {
+    if (!hideSmallAssets) {
+      return undefined;
+    }
+
+    const { investments } = portfolioData;
+    const total = investments.reduce((sum, inv) => {
+      const valueUsd = Number(inv.totalFiatValueUsd ?? 0);
+      if (valueUsd >= 0.01) {
+        return sum.plus(new BigNumber(inv.earnings24hFiatValue ?? 0));
+      }
+      return sum;
+    }, new BigNumber(0));
+
+    return total.toFixed();
+  }, [hideSmallAssets, portfolioData]);
+
+  const displayTotalFiatValue = useMemo(() => {
+    if (filteredTotalFiatValue !== undefined || !hasPortfolioRows) {
+      return filteredTotalFiatValue;
+    }
+
+    // Keep the last account-scoped aggregate stable while individual
+    // investments refresh. A first load without this cache remains progressive.
+    if (portfolioData.cachedOverviewTotalFiatValue !== undefined) {
+      return portfolioData.cachedOverviewTotalFiatValue || '0';
+    }
+
+    return portfolioData.investments
+      .reduce((sum, inv) => {
+        if (inv.assets.length === 0 && inv.airdropAssets.length > 0) {
+          return sum;
+        }
+        return sum.plus(new BigNumber(inv.totalFiatValue || '0'));
+      }, new BigNumber(0))
+      .toFixed();
+  }, [
+    filteredTotalFiatValue,
+    hasPortfolioRows,
+    portfolioData.cachedOverviewTotalFiatValue,
+    portfolioData.investments,
+  ]);
+
+  const displayEarnings24h = useMemo(() => {
+    if (filteredEarnings24h !== undefined || !hasPortfolioRows) {
+      return filteredEarnings24h;
+    }
+
+    if (portfolioData.cachedOverviewEarnings24h !== undefined) {
+      return portfolioData.cachedOverviewEarnings24h || '0';
+    }
+
+    return portfolioData.investments
+      .reduce((sum, inv) => {
+        if (inv.assets.length === 0 && inv.airdropAssets.length > 0) {
+          return sum;
+        }
+        return sum.plus(new BigNumber(inv.earnings24hFiatValue || '0'));
+      }, new BigNumber(0))
+      .toFixed();
+  }, [
+    filteredEarnings24h,
+    hasPortfolioRows,
+    portfolioData.cachedOverviewEarnings24h,
+    portfolioData.investments,
+  ]);
+
+  const prefetchEarnAvailableAssets = useCallback(async () => {
+    const types = [
+      EAvailableAssetsTypeEnum.SimpleEarn,
+      EAvailableAssetsTypeEnum.FixedRate,
+      EAvailableAssetsTypeEnum.Staking,
+    ] as const;
+
+    await Promise.all(
+      types.map(async (type) => {
+        actions.current.setLoadingState(`availableAssets-${type}`, true);
+        let assets: IEarnAvailableAsset[] = [];
+        try {
+          assets = await backgroundApiProxy.serviceStaking.getAvailableAssets({
+            type,
+          });
+        } catch {
+          assets = [];
+        }
+        // Store before clearing the flag, and per type rather than after
+        // Promise.all: AvailableAssetsFlatList only shows its skeleton while
+        // `loading && assets.length === 0` and otherwise renders nothing for an
+        // empty section, so clearing the flag first left every section that had
+        // already resolved blank until the slowest sibling landed — the home
+        // looked like it dropped its sections and popped them back in
+        // (PR 12791 review). Releasing each type as it arrives also lets a fast
+        // section paint without waiting on the others.
+        actions.current.updateAvailableAssetsByType(type, assets);
+        actions.current.setLoadingState(`availableAssets-${type}`, false);
+      }),
+    );
+  }, [actions]);
+
+  const refreshEarnData = useCallback(
+    async ({ silent }: { silent?: boolean } = {}) => {
+      if (!silent) {
+        setIsManualRefreshing(true);
+      }
+
+      try {
+        await backgroundApiProxy.serviceStaking.clearAvailableAssetsCache();
+        await Promise.all([
+          prefetchEarnAvailableAssets(),
+          refetchFAQ(),
+          refetchEarnPageBannerList(),
+        ]);
+        actions.current.triggerRefresh();
+        await refreshEarnDataRaw();
+      } finally {
+        if (!silent) {
+          setIsManualRefreshing(false);
+        }
+      }
+    },
+    [
+      actions,
+      prefetchEarnAvailableAssets,
+      refetchEarnPageBannerList,
+      refetchFAQ,
+      refreshEarnDataRaw,
     ],
-    [intl],
   );
 
-  return (
-    <Page fullPage>
-      <TabPageHeader
-        sceneName={EAccountSelectorSceneName.home}
-        showHeaderRight={false}
+  const pendingTxsFilter = useCallback((tx: IStakePendingTx) => {
+    // Pendle redeem/unstake is recorded as Sell, but it should still trigger
+    // the same earn portfolio refresh flow once the pending tx settles.
+    return [EEarnLabels.Stake, EEarnLabels.Withdraw, EEarnLabels.Sell].includes(
+      tx.stakingInfo.label,
+    );
+  }, []);
+
+  const [borrowNetworkIds, setBorrowNetworkIds] = useState<string[]>([]);
+
+  // Resolve the (earn ∪ borrow) network meta ONCE for both hook instances
+  // below. Without this, EarnHome paid 6 BgTransport RPCs per dep change
+  // (3 per instance: network-account map + account-meta batch + polling
+  // intervals batch). The shared resolver collapses it to 3.
+  const sharedPendingTxsMeta = useEarnPendingTxsSharedMeta({
+    extraNetworkIds: borrowNetworkIds,
+  });
+
+  const refreshAfterPendingTxs = useCallback(
+    () => refreshEarnData({ silent: true }),
+    [refreshEarnData],
+  );
+  // Refresh once the pending transactions have cleared, after the same settle
+  // delay the detail page uses. Fired at once, the refresh landed while the
+  // node could still be a block behind and cached the pre-transaction balance
+  // for the positions page (OK-63659).
+  // Native Explore renders Earn next to Browser and Market inside one focused
+  // route, so route focus alone would keep polling every Earn network while a
+  // dapp page is on screen.
+  const isPendingTxsActive = showContent !== false;
+  useStakingPendingTxsByInfo({
+    filter: pendingTxsFilter,
+    precomputed: sharedPendingTxsMeta,
+    onRefresh: refreshAfterPendingTxs,
+    onRefreshDelayMs: STAKING_TX_SETTLE_DELAY_MS,
+    isActive: isPendingTxsActive,
+  });
+
+  const borrowRefreshHandlerRef = useRef<(() => Promise<void>) | null>(null);
+
+  const handleRegisterBorrowRefresh = useCallback(
+    (handler: (() => Promise<void>) | null) => {
+      borrowRefreshHandlerRef.current = handler;
+    },
+    [],
+  );
+
+  const handleBorrowNetworksChange = useCallback((nextNetworkIds: string[]) => {
+    setBorrowNetworkIds((prev) => {
+      if (
+        prev.length === nextNetworkIds.length &&
+        prev.every((id, index) => id === nextNetworkIds[index])
+      ) {
+        return prev;
+      }
+      return nextNetworkIds;
+    });
+  }, []);
+
+  const handleBorrowPendingRefresh = useCallback(() => {
+    void borrowRefreshHandlerRef.current?.();
+  }, []);
+
+  const borrowPendingTagMatcher = useCallback(
+    (tag: string) => isBorrowTag(tag) || tag === EEarnLabels.Borrow,
+    [],
+  );
+
+  const { filteredTxs: borrowPendingTxs = [] } = useStakingPendingTxsByInfo({
+    networkIds: borrowNetworkIds,
+    tagMatcher: borrowPendingTagMatcher,
+    onRefresh: handleBorrowPendingRefresh,
+    onRefreshDelayMs: BORROW_PENDING_REFRESH_DELAY,
+    precomputed: sharedPendingTxsMeta,
+    isActive: isPendingTxsActive,
+  });
+  const prevBorrowPendingIdsRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const nextIds = borrowPendingTxs.map((tx) => tx.id).join(',');
+    if (prevBorrowPendingIdsRef.current !== nextIds) {
+      prevBorrowPendingIdsRef.current = nextIds;
+    }
+  }, [borrowPendingTxs]);
+
+  const navigation = useAppNavigation();
+
+  const defaultTab = overrideDefaultTab || route.params?.tab;
+  const defaultMode = platformEnv.isNative
+    ? 'earn'
+    : route.params?.mode || 'earn';
+  const isEarnMode = defaultMode === 'earn';
+  const isBorrowMode = defaultMode === 'borrow';
+  const isEarnContentActive =
+    isEarnDataActive && showContent !== false && isEarnMode;
+  const isAssetsTabActive = defaultTab === undefined || defaultTab === 'assets';
+  const earnModeSwitchTypeRef = useRef<IEarnModeSwitchType>('default');
+  const hasLoggedEarnModeSwitchRef = useRef(false);
+  const defaultModeRef = useRef(defaultMode);
+  defaultModeRef.current = defaultMode;
+  const isAssetsTabActiveRef = useRef(isAssetsTabActive);
+  isAssetsTabActiveRef.current = isAssetsTabActive;
+
+  const handleModeChange = useCallback(
+    (mode: 'earn' | 'borrow', switchType: IEarnModeSwitchType = 'tap') => {
+      earnModeSwitchTypeRef.current = switchType;
+      // Use setParams to update mode without navigation - prevents remount flash
+      navigation.setParams({ mode, tab: route.params?.tab });
+    },
+    [navigation, route.params?.tab],
+  );
+
+  useEffect(() => {
+    if (!showContent || !isEarnTabFocused) {
+      return;
+    }
+
+    const switchType = hasLoggedEarnModeSwitchRef.current
+      ? earnModeSwitchTypeRef.current
+      : 'default';
+
+    const shouldLogEnterEarn = shouldLogEnterEarnRef.current;
+    shouldLogEnterEarnRef.current = false;
+    if (shouldLogEnterEarn && defaultMode === 'earn') {
+      defaultLogger.staking.page.enterEarn();
+    }
+    hasLoggedEarnModeSwitchRef.current = true;
+    defaultLogger.staking.page.earnModeSwitch({
+      mode: defaultMode,
+      switchType,
+    });
+    earnModeSwitchTypeRef.current = 'default';
+  }, [defaultMode, isEarnTabFocused, showContent]);
+
+  useEffect(() => {
+    if (platformEnv.isNative) {
+      return undefined;
+    }
+
+    const handleSwitchEarnMode = ({
+      mode,
+      switchType,
+    }: {
+      mode: 'earn' | 'borrow';
+      switchType?: IEarnModeSwitchType;
+    }) => {
+      if (mode !== defaultMode) {
+        handleModeChange(mode, switchType ?? 'default');
+      }
+    };
+    appEventBus.on(EAppEventBusNames.SwitchEarnMode, handleSwitchEarnMode);
+    return () => {
+      appEventBus.off(EAppEventBusNames.SwitchEarnMode, handleSwitchEarnMode);
+    };
+  }, [defaultMode, handleModeChange]);
+
+  const media = useMedia();
+  const earnFocusTabRoutes = useMemo(
+    () =>
+      platformEnv.isNative
+        ? [ETabRoutes.Earn, ETabRoutes.Discovery]
+        : [ETabRoutes.Earn],
+    [],
+  );
+
+  const handleListenTabFocusState = useCallback(
+    (isFocus: boolean, isHideByModal: boolean) => {
+      const { isVisibleFocus, isDataActive } = getEarnFocusState({
+        isFocus,
+        isHideByModal,
+      });
+      const wasFocused = wasFocusedRef.current;
+      const wasHiddenByModal = wasHiddenByModalRef.current;
+      wasHiddenByModalRef.current = isFocus && isHideByModal;
+      wasFocusedRef.current = isVisibleFocus;
+      // Closing a modal restores focus, but is not a fresh Earn entry.
+      if (isVisibleFocus && !wasFocused && !wasHiddenByModal) {
+        shouldLogEnterEarnRef.current = true;
+      }
+      setIsEarnTabFocused(isVisibleFocus);
+      setIsEarnDataActive(isDataActive);
+      if (
+        !isVisibleFocus ||
+        showContent === false ||
+        defaultModeRef.current !== 'earn'
+      ) {
+        return;
+      }
+
+      void refetchFAQ();
+
+      if (!isAssetsTabActiveRef.current) {
+        return;
+      }
+
+      void prefetchEarnAvailableAssets();
+
+      const simpleKey = `availableAssets-${EAvailableAssetsTypeEnum.SimpleEarn}`;
+      const fixedKey = `availableAssets-${EAvailableAssetsTypeEnum.FixedRate}`;
+      const stakingKey = `availableAssets-${EAvailableAssetsTypeEnum.Staking}`;
+
+      const keys = [simpleKey, fixedKey, stakingKey];
+
+      const hasIncompleteData = keys.some((key) =>
+        actions.current.isDataIncomplete(key),
+      );
+
+      if (hasIncompleteData) {
+        keys.forEach((key) => {
+          actions.current.setLoadingState(key, false);
+        });
+        actions.current.triggerRefresh();
+      }
+    },
+    [actions, prefetchEarnAvailableAssets, refetchFAQ, showContent],
+  );
+
+  useListenTabFocusState(earnFocusTabRoutes, handleListenTabFocusState);
+
+  // Compensating swipe for hosts with no outer pager. Gating happens at the
+  // call site, not here — see the prop below.
+  const handleHeaderHorizontalSwipe = useCallback(
+    (direction: 'left' | 'right') => {
+      if (direction === 'left') {
+        appEventBus.emit(EAppEventBusNames.SwitchDiscoveryTabInNative, {
+          tab: ETranslations.global_browser,
+          switchType: 'swipe',
+        });
+      }
+    },
+    [],
+  );
+
+  const handleOpenBorrowHome = useCallback(() => {
+    BorrowNavigation.pushToBorrowHome(navigation);
+  }, [navigation]);
+
+  const handleOpenPortfolio = useCallback(() => {
+    EarnNavigation.pushToEarnPositions(navigation);
+  }, [navigation]);
+
+  // Home-top shortcut entries (OK-58562)
+  const handleOpenTokens = useCallback(() => {
+    EarnNavigation.pushToEarnTokens(navigation);
+  }, [navigation]);
+
+  const handleOpenAllProtocols = useCallback(() => {
+    EarnNavigation.pushToEarnAllProtocols(navigation);
+  }, [navigation]);
+
+  // const [tabPageHeight, setTabPageHeight] = useState(
+  //   platformEnv.isNativeIOS ? 143 : 92,
+  // );
+  // const handleTabPageLayout = useCallback((e: LayoutChangeEvent) => {
+  //   const height = e.nativeEvent.layout.height - 20;
+  //   setTabPageHeight(height);
+  // }, []);
+
+  if (blockResult?.blockData) {
+    return (
+      <EarnBlockedOverview
+        showHeader={showHeader}
+        showContent={showContent}
+        refresh={refreshBlockResult}
+        refreshing={!!isFetchingBlockResult}
+        illustration="Universal"
+        title={blockResult.blockData.title.text}
+        description={blockResult.blockData.description.text}
       />
-      <Page.Body>
-        <ScrollView contentContainerStyle={{ py: '$5' }}>
-          {/* container */}
-          <YStack w="100%" maxWidth={EARN_PAGE_MAX_WIDTH} mx="auto" gap="$4">
-            {/* overview and banner */}
-            <YStack
-              px="$5"
-              gap="$8"
-              $gtLg={{
-                flexDirection: 'row',
-              }}
-            >
-              <Overview
-                isFetchingAccounts={Boolean(
-                  result === undefined || !!isFetchingAccounts,
-                )}
-              />
-              <YStack
-                minHeight="$36"
-                $md={{
-                  minHeight: '$28',
-                }}
-                borderRadius="$3"
-                width="100%"
-                borderCurve="continuous"
-                $gtLg={{
-                  w: EARN_RIGHT_PANEL_WIDTH,
-                }}
-              >
-                <Banner
-                  height="$36"
-                  $md={{
-                    height: '$28',
-                  }}
-                  data={bannerData}
-                  onItemPress={onBannerPress}
-                  isLoading={false}
-                  itemTitleContainerStyle={{
-                    top: 0,
-                    bottom: 0,
-                    right: 0,
-                    left: 20,
-                    justifyContent: 'center',
-                  }}
-                />
-              </YStack>
-            </YStack>
-            {/* Recommended, available assets and introduction */}
-            <YStack
-              px="$5"
-              gap="$8"
-              $gtLg={{
-                flexDirection: 'row',
-                alignItems: 'flex-start',
-              }}
-            >
-              <YStack
-                pt="$3.5"
-                gap="$8"
-                $gtLg={{
-                  flex: 1,
-                }}
-              >
-                <Recommended isFetchingAccounts={!!isFetchingAccounts} />
-                <AvailableAssets />
-              </YStack>
-              {media.gtLg ? (
-                <YStack
-                  gap="$6"
-                  p="$4"
-                  borderWidth={StyleSheet.hairlineWidth}
-                  borderColor="$transparent"
-                  borderRadius="$3"
-                  borderCurve="continuous"
-                  bg="$bgSubdued"
-                  $gtMd={{
-                    w: EARN_RIGHT_PANEL_WIDTH,
-                  }}
-                >
-                  <SizableText size="$headingSm">
-                    {intl.formatMessage({
-                      id: ETranslations.earn_feature_list_title,
-                    })}
-                  </SizableText>
-                  {INTRODUCTION_ITEMS.map((item, index) => (
-                    <YStack key={index} gap="$3" alignItems="flex-start">
-                      <YStack
-                        p="$2"
-                        bg="$bgStrong"
-                        borderRadius="$3"
-                        borderCurve="continuous"
-                      >
-                        <Icon name={item.icon} color="$iconSubdued" />
-                      </YStack>
-                      <YStack gap="$1.5">
-                        <SizableText size="$bodyMdMedium">
-                          {item.title}
-                        </SizableText>
-                        <SizableText size="$bodyMd" color="$textSubdued">
-                          {item.description}
-                        </SizableText>
-                      </YStack>
-                    </YStack>
-                  ))}
-                </YStack>
-              ) : null}
-            </YStack>
+    );
+  }
+
+  if (platformEnv.isNative) {
+    return (
+      <YStack flex={1}>
+        <EarnMobileHomeContent
+          bannerList={earnPageBannerList}
+          isBannerLoading={earnPageBannerState.status === 'loading'}
+          faqList={faqList || []}
+          isFaqLoading={isFaqLoading}
+          isActive={isEarnContentActive}
+          bannerAutoPlayEnabled={bannerAutoPlayEnabled}
+          showContent={(isVisible ?? showContent) !== false}
+          keepHiddenLayout={Boolean(platformEnv.isNativeIOS && useSwipePager)}
+          isRefreshing={isOverviewRefreshing}
+          isPullRefreshing={isManualRefreshing}
+          displayTotalFiatValue={displayTotalFiatValue}
+          displayEarnings24h={displayEarnings24h}
+          onRefresh={refreshEarnData}
+          onOpenBorrow={handleOpenBorrowHome}
+          onOpenPortfolio={handleOpenPortfolio}
+          onOpenTokens={handleOpenTokens}
+          onOpenProtocols={handleOpenAllProtocols}
+          // OK-60606: withholding the handler is what matters, not making it
+          // a no-op. HeaderScrollGestureWrapper only builds its horizontal pan
+          // when a handler exists, and that pan is Race'd rather than
+          // Simultaneous with the native gesture (simultaneousWithNativeGesture
+          // defaults to false) and cancels child touches — so it claims the
+          // drag and blocks the pager underneath. With a handler present but
+          // inert, the header swallowed swipes in both directions; with it
+          // absent, horizontal drags fall through to OuterTabPagerView, which
+          // already reaches Market and Browser on its own. Hosts without an
+          // outer pager still get the compensating switch.
+          onHeaderHorizontalSwipe={
+            useSwipePager ? undefined : handleHeaderHorizontalSwipe
+          }
+        />
+
+        {showHeader && showContent && (useSwipePager || media.md) ? (
+          <YStack
+            position="absolute"
+            top={-20}
+            left={0}
+            bg="$bgApp"
+            pt="$5"
+            width="100%"
+          >
+            <TabPageHeader
+              sceneName={EAccountSelectorSceneName.home}
+              tabRoute={ETabRoutes.Earn}
+            />
           </YStack>
-        </ScrollView>
-      </Page.Body>
-    </Page>
+        ) : null}
+      </YStack>
+    );
+  }
+
+  return (
+    <LazyPageContainer>
+      <EarnPageContainer
+        showTabPageHeader={media.gtMd}
+        sceneName={EAccountSelectorSceneName.home}
+        tabRoute={ETabRoutes.Earn}
+        contentContainerStyle={{
+          py: 0,
+        }}
+        refreshControl={
+          <RefreshControl
+            refreshing={isManualRefreshing}
+            onRefresh={refreshEarnData}
+          />
+        }
+      >
+        <EarnHomeTabs
+          defaultMode={defaultMode}
+          onModeChange={handleModeChange}
+          earn={
+            <YStack
+              {...(platformEnv.isDesktop ? undefined : { flex: 1 })}
+              gap={20}
+            >
+              <YStack>
+                <XStack px="$pagePadding">
+                  <Overview
+                    onRefresh={refreshEarnData}
+                    isLoading={isOverviewRefreshing}
+                    displayTotalFiatValue={displayTotalFiatValue}
+                    displayEarnings24h={displayEarnings24h}
+                  />
+                </XStack>
+              </YStack>
+              <EarnMainTabs
+                faqList={faqList || []}
+                isFaqLoading={isFaqLoading}
+                defaultTab={defaultTab}
+                portfolioData={portfolioData}
+                isActive={isEarnContentActive}
+              />
+            </YStack>
+          }
+          borrow={
+            <BorrowHome
+              isActive={isBorrowMode}
+              pendingTxs={borrowPendingTxs}
+              onRegisterBorrowRefresh={handleRegisterBorrowRefresh}
+              onBorrowNetworksChange={handleBorrowNetworksChange}
+            />
+          }
+        />
+      </EarnPageContainer>
+    </LazyPageContainer>
   );
 }
 
-export default function EarnHome() {
+export function EarnHomeWithProvider({
+  showHeader = true,
+  showContent = true,
+  isVisible,
+  bannerAutoPlayEnabled = true,
+  defaultTab,
+  tabsRef,
+  useSwipePager,
+  earnBorrowPagerRef,
+}: {
+  showHeader?: boolean;
+  showContent?: boolean;
+  isVisible?: boolean;
+  bannerAutoPlayEnabled?: boolean;
+  defaultTab?: 'assets' | 'portfolio' | 'faqs';
+  tabsRef?: React.RefObject<ITabContainerRef | null>;
+  useSwipePager?: boolean;
+  earnBorrowPagerRef?: React.RefObject<IEarnBorrowPagerViewRef | null>;
+}) {
   return (
     <AccountSelectorProviderMirror
       config={{
@@ -862,8 +848,21 @@ export default function EarnHome() {
       enabledNum={[0]}
     >
       <EarnProviderMirror storeName={EJotaiContextStoreNames.earn}>
-        <BasicEarnHome />
+        <BasicEarnHome
+          showHeader={showHeader}
+          showContent={showContent}
+          isVisible={isVisible}
+          bannerAutoPlayEnabled={bannerAutoPlayEnabled}
+          overrideDefaultTab={defaultTab}
+          tabsRef={tabsRef}
+          useSwipePager={useSwipePager}
+          earnBorrowPagerRef={earnBorrowPagerRef}
+        />
       </EarnProviderMirror>
     </AccountSelectorProviderMirror>
   );
+}
+
+export default function EarnHome() {
+  return platformEnv.isNative ? null : <EarnHomeWithProvider />;
 }

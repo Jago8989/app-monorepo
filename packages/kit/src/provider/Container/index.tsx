@@ -1,114 +1,181 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 
 import { RootSiblingParent } from 'react-native-root-siblings';
 
-import LazyLoad from '@onekeyhq/shared/src/lazyLoad';
-import type { IJPushRemotePushMessageInfo } from '@onekeyhq/shared/types/notification';
+import { ESplitViewType, SplitViewContext } from '@onekeyhq/components';
+import appGlobals from '@onekeyhq/shared/src/appGlobals';
+import { setSplitViewLayoutDisabled } from '@onekeyhq/shared/src/modules/DualScreenInfo';
+import { debugLandingLog } from '@onekeyhq/shared/src/performance/init';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
-import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
 import useAppNavigation from '../../hooks/useAppNavigation';
+import { useShouldUseSplitView } from '../../hooks/useShouldUseSplitView';
+import { useColdStart } from '../../routes/config/coldStartOnboardingState';
 import { JotaiContextRootProvidersAutoMount } from '../../states/jotai/utils/JotaiContextStoreMirrorTracker';
 import { Bootstrap } from '../Bootstrap';
 
-import { AppStateLockContainer } from './AppStateLockContainer';
+import { AirGapQrcodeDialogContainer } from './AirGapQrcodeDialogContainer';
+import { AppLockBoundary } from './AppLockBoundary';
 import { CloudBackupContainer } from './CloudBackupContainer';
+import { ColdStartByNotification } from './ColdStartByNotification';
+import { CreateAddressContainer } from './CreateAddressContainer';
+import { DeviceStageContainerLazy } from './DeviceStageContainer/Lazy';
+import { DialogLoadingContainer } from './DialogLoadingContainer';
+import { DiskFullWarningDialogContainer } from './DiskFullWarningDialogContainer';
 import { ErrorToastContainer } from './ErrorToastContainer';
-import { FlipperPluginsContainer } from './FlipperPluginsContainer';
 import { ForceFirmwareUpdateContainer } from './ForceFirmwareUpdateContainer';
 import { FullWindowOverlayContainer } from './FullWindowOverlayContainer';
+import { GlobalErrorHandlerContainer } from './GlobalErrorHandlerContainer';
 import { GlobalWalletConnectModalContainer } from './GlobalWalletConnectModalContainer';
-import { HardwareUiStateContainer } from './HardwareUiStateContainer';
-import { KeyboardContainer } from './KeyboardContainer';
+import { HardwareUiStateContainerLazy } from './HardwareUiStateContainer/Lazy';
+import InAppNotification from './InAppNotification';
+import { IntercomNotificationContainer } from './IntercomNotificationContainer';
+import { KeylessWebAutoConnectHashCleanupContainer } from './KeylessWebAutoConnectHashCleanupContainer';
+import { LinuxUdevGuideDialogContainer } from './LinuxUdevGuideDialogContainer/LinuxUdevGuideDialogContainer';
+import { LocalDbDowngradeDialogContainer } from './LocalDbDowngradeDialogContainer';
+import { LocalSecretEnvelopeErrorDialogContainer } from './LocalSecretEnvelopeErrorDialogContainer';
+import { MarketWidgetSync } from './MarketWidgetSync';
 import { NavigationContainer } from './NavigationContainer';
-import { PortalBodyContainer } from './PortalBodyContainer';
-import { QrcodeDialogContainer } from './QrcodeDialogContainer';
+import PageTrackerContainer from './PageTrackerContainer';
+import { PerpsUnifoldDepositTerminalDeliveryContainer } from './PerpsUnifoldDepositTerminalDeliveryContainer';
+import { PrevCheckBeforeSendingContainer } from './PrevCheckBeforeSendingContainer';
+import { PrimeGlobalEffectLazy } from './PrimeGlobalEffectLazy';
+import { PrimeLoginContainerLazy } from './PrimeLoginContainer';
+import { RookieShareContainerLazy } from './RookieShareContainer/Lazy';
+import { SplitViewPerpTabSync } from './SplitViewPerpTabSync';
+import { TableSplitViewContainer } from './TableSplitViewContainer';
+import { ThirdPartyHardwareUiStateContainerLazy } from './ThirdPartyHardwareUiStateContainer/Lazy';
+import { VerifyTxContainer } from './VerifyTxContainer';
+import { WalletBackupPreCheckContainerLazy } from './WalletBackupPreCheckContainerLazy';
+import { WebPerformanceMonitorContainer } from './WebPerformanceMonitor';
 
-const PageTrackerContainer = LazyLoad(
-  () => import('./PageTrackerContainer'),
-  100,
+// Lazy on purpose: this host is the startup graph's only sync importer of
+// wcPayDialogStore, so deferring it keeps the whole pay entry off the main
+// startup graph. The store holds state (not events): a payment link that lands
+// before the host is resident is picked up on its first render.
+const WalletConnectPayDialogContainerLazy = lazy(() =>
+  import('./WalletConnectPayDialogContainer').then((m) => ({
+    default: m.WalletConnectPayDialogContainer,
+  })),
+);
+
+// Lazy, and never mounted in the web dApp, which holds no keys and states the
+// terms where wallets are connected: the dialog stays off the startup graph.
+const TermsConsentContainerLazy = lazy(() =>
+  import('./TermsConsentContainer').then((m) => ({
+    default: m.TermsConsentContainer,
+  })),
 );
 
 function GlobalRootAppNavigationUpdate() {
   const navigation = useAppNavigation();
-  global.$rootAppNavigation = navigation;
+  appGlobals.$rootAppNavigation = navigation;
   return null;
 }
 
-export function ColdStartByNotification() {
-  useEffect(() => {
-    const options: IJPushRemotePushMessageInfo | null =
-      ColdStartByNotification.launchNotification as IJPushRemotePushMessageInfo | null;
-    if (options) {
-      console.log(
-        'coldStart ColdStartByNotification launchNotification',
-        options,
-      );
-      options.msgId =
-        options?.params?.msgId ||
-        options?.msgId ||
-        options?._j_msgid?.toString() ||
-        '';
-      console.log(
-        'coldStart ColdStartByNotification launchNotification FIXED',
-        options,
-      );
-      const title = options.aps?.alert?.title || '';
-      const content = options.aps?.alert?.body || '';
-      const icon = options?.image;
-      const badge = options.aps?.badge?.toString() || '';
+function DetailRouter() {
+  const coldStart = useColdStart();
+  return (
+    <NavigationContainer
+      seedColdStartOnboarding={
+        coldStart?.state.phase === 'waiting-for-onboarding'
+      }
+    >
+      <InAppNotification />
+      <GlobalRootAppNavigationUpdate />
+      <JotaiContextRootProvidersAutoMount />
+      <IntercomNotificationContainer />
+      <Bootstrap />
+      <MarketWidgetSync />
+      <FullWindowOverlayContainer />
+      <AirGapQrcodeDialogContainer />
+      <CreateAddressContainer />
+      <PrevCheckBeforeSendingContainer />
+      <WalletBackupPreCheckContainerLazy />
+      <VerifyTxContainer />
+      <HardwareUiStateContainerLazy />
+      <ThirdPartyHardwareUiStateContainerLazy />
+      <DeviceStageContainerLazy />
+      <PrimeLoginContainerLazy />
+      <KeylessWebAutoConnectHashCleanupContainer />
+      <DialogLoadingContainer />
+      <DiskFullWarningDialogContainer />
+      <LinuxUdevGuideDialogContainer />
+      <LocalDbDowngradeDialogContainer />
+      <LocalSecretEnvelopeErrorDialogContainer />
+      {platformEnv.isWebDappMode ? null : (
+        <Suspense fallback={null}>
+          <TermsConsentContainerLazy />
+        </Suspense>
+      )}
+      <CloudBackupContainer />
 
-      void backgroundApiProxy.serviceNotification.handleColdStartByNotification(
-        {
-          notificationId: options.msgId,
-          params: {
-            notificationId: options.msgId,
-            title,
-            description: content,
-            icon,
-            remotePushMessageInfo: {
-              pushSource: 'jpush',
-              title,
-              content,
-              badge,
-              extras: {
-                ...options,
-              },
-            },
-          },
-        },
-      );
-    }
-  }, []);
-  return null;
+      {/* <PortalBodyContainer /> */}
+      <PageTrackerContainer />
+      <ErrorToastContainer />
+      <PerpsUnifoldDepositTerminalDeliveryContainer />
+      <GlobalErrorHandlerContainer />
+      <ForceFirmwareUpdateContainer />
+      <ColdStartByNotification />
+      <PrimeGlobalEffectLazy />
+      <WebPerformanceMonitorContainer />
+      <RookieShareContainerLazy />
+      <Suspense fallback={null}>
+        <WalletConnectPayDialogContainerLazy />
+      </Suspense>
+    </NavigationContainer>
+  );
 }
-ColdStartByNotification.launchNotification = null;
+
+function MainRouter() {
+  return <NavigationContainer />;
+}
+
+const splitMainViewContext = { viewType: ESplitViewType.MAIN };
+const splitSubViewContext = { viewType: ESplitViewType.SUB };
 
 export function Container() {
+  if (process.env.NODE_ENV !== 'production') {
+    debugLandingLog('Container render');
+  }
+  const shouldUseSplitView = useShouldUseSplitView();
+
+  // Tell the dual-screen width helper whether the app is rendering as a single
+  // logical pane. Without this, a foldable Android in spanning mode would
+  // always halve the tab-container width even after the user disabled the
+  // split-view setting — leaving Wallet/Home content stuck on the left half.
+  useEffect(() => {
+    setSplitViewLayoutDisabled(!shouldUseSplitView);
+  }, [shouldUseSplitView]);
+
+  if (shouldUseSplitView) {
+    return (
+      <RootSiblingParent>
+        <AppLockBoundary>
+          <GlobalWalletConnectModalContainer />
+          <TableSplitViewContainer
+            mainRouter={
+              <SplitViewContext.Provider value={splitMainViewContext}>
+                <MainRouter />
+              </SplitViewContext.Provider>
+            }
+            detailRouter={
+              <SplitViewContext.Provider value={splitSubViewContext}>
+                <DetailRouter />
+              </SplitViewContext.Provider>
+            }
+          />
+          <SplitViewPerpTabSync />
+        </AppLockBoundary>
+      </RootSiblingParent>
+    );
+  }
   return (
     <RootSiblingParent>
-      <AppStateLockContainer>
-        <KeyboardContainer />
-        <NavigationContainer>
-          <GlobalRootAppNavigationUpdate />
-          <JotaiContextRootProvidersAutoMount />
-          <Bootstrap />
-          <QrcodeDialogContainer />
-          <HardwareUiStateContainer />
-          <CloudBackupContainer />
-          <FullWindowOverlayContainer />
-          <PortalBodyContainer />
-          <PageTrackerContainer />
-          <ErrorToastContainer />
-          <ForceFirmwareUpdateContainer />
-          {process.env.NODE_ENV !== 'production' ? (
-            <>
-              <FlipperPluginsContainer />
-            </>
-          ) : null}
-          <ColdStartByNotification />
-        </NavigationContainer>
+      <AppLockBoundary>
         <GlobalWalletConnectModalContainer />
-      </AppStateLockContainer>
+        <DetailRouter />
+      </AppLockBoundary>
     </RootSiblingParent>
   );
 }

@@ -3,14 +3,17 @@ import { useCallback, useState } from 'react';
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
 
-import { Page, Toast, useForm } from '@onekeyhq/components';
+import { Page, Toast } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useDappApproveAction from '@onekeyhq/kit/src/hooks/useDappApproveAction';
 import useDappQuery from '@onekeyhq/kit/src/hooks/useDappQuery';
 import DappOpenModalPage from '@onekeyhq/kit/src/views/DAppConnection/pages/DappOpenModalPage';
 import { OneKeyError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import { EDAppModalPageStatus } from '@onekeyhq/shared/types/dappConnection';
+import { ELightningUnit } from '@onekeyhq/shared/types/lightning';
 import type { IRequestInvoiceArgs } from '@onekeyhq/shared/types/lightning/webln';
 
 import { DAppAccountListStandAloneItem } from '../../../DAppConnection/components/DAppAccountList';
@@ -37,6 +40,7 @@ function WeblnMakeInvoiceModal() {
   });
 
   const [isLoading, setIsLoading] = useState(false);
+  const [lnUnit, setLnUnit] = useState<ELightningUnit>(ELightningUnit.SATS);
 
   const makeInvoiceParams = $sourceInfo?.data.params as IRequestInvoiceArgs;
 
@@ -60,10 +64,18 @@ function WeblnMakeInvoiceModal() {
   const onConfirm = useCallback(
     async (close?: (extra?: { flag?: string }) => void) => {
       if (isLoading) return;
+      const isValid = await useFormReturn.trigger();
+      if (!isValid) {
+        return;
+      }
+
       if (!networkId || !accountId) return;
       setIsLoading(true);
       const values = useFormReturn.getValues();
-      const amount = values.amount || '0';
+      const amount =
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertBtcToSats(values.amount ?? 0)
+          : (values.amount ?? 0);
       try {
         const invoice = await backgroundApiProxy.serviceLightning.createInvoice(
           {
@@ -96,7 +108,7 @@ function WeblnMakeInvoiceModal() {
         setIsLoading(false);
       }
     },
-    [networkId, accountId, isLoading, dappApprove, useFormReturn],
+    [networkId, accountId, isLoading, dappApprove, useFormReturn, lnUnit],
   );
 
   return (
@@ -127,6 +139,8 @@ function WeblnMakeInvoiceModal() {
               ).toNumber()}
               amountReadOnly={Number(makeInvoiceParams.amount) > 0}
               memo={makeInvoiceParams.defaultMemo}
+              lnUnit={lnUnit}
+              setLnUnit={setLnUnit}
             />
           </DAppRequestLayout>
         </Page.Body>

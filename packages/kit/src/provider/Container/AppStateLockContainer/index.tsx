@@ -1,32 +1,94 @@
 import type { PropsWithChildren } from 'react';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { AnimatePresence } from '@onekeyhq/components';
+import { AnimatePresence, Spinner, YStack } from '@onekeyhq/components';
+import { ANIMATE_ONLY_OPACITY } from '@onekeyhq/components/src/utils/animationConstants';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
-import { useAppIsLockedAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { useAppIsLockedAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms/passwordLock';
+import LazyLoad from '@onekeyhq/shared/src/lazyLoad';
+import { IS_LOW_END_DEVICE } from '@onekeyhq/shared/src/performance/deviceMemory';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
-import extUtils, { EXT_HTML_FILES } from '@onekeyhq/shared/src/utils/extUtils';
-
-import PasswordVerifyContainer from '../../../components/Password/container/PasswordVerifyContainer';
+import {
+  isUnlockTransition,
+  shouldDeferColdStartLockRender,
+} from '@onekeyhq/shared/src/utils/coldStartLockDecision';
 
 import AppStateLock from './components/AppStateLock';
 import { AppStateUpdater } from './components/AppStateUpdater';
 
-import type { LayoutChangeEvent } from 'react-native';
+import type { ViewInstance } from 'react-native';
+
+const passwordVerifyFallback = (
+  <YStack h={46} justifyContent="center" alignItems="center">
+    <Spinner size="large" />
+  </YStack>
+);
+
+const PasswordVerifyContainer = LazyLoad(
+  () =>
+    import('../../../components/Password/container/PasswordVerifyContainer'),
+  undefined,
+  passwordVerifyFallback,
+);
+
+const isLockContainerTampered = (
+  el: HTMLElement,
+  lockedRef: React.MutableRefObject<boolean>,
+): boolean => {
+  // Skip tamper check when unlocking to avoid false positives
+  // during AnimatePresence exit animation (opacity transitions to 0)
+  if (!lockedRef.current) {
+    return false;
+  }
+  const style = globalThis.getComputedStyle(el);
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    parseFloat(style.opacity) < 0.1 ||
+    style.pointerEvents === 'none' ||
+    el.offsetWidth === 0 ||
+    el.offsetHeight === 0
+  ) {
+    return true;
+  }
+  return false;
+};
+
+// Max retries before force reload when lock container ref is not assigned (~6s)
+const MAX_NULL_REF_RETRIES = 20;
 
 const useWebLockCheck = (isLocked: boolean) => {
-  const lockContainerRef = useRef<HTMLElement | null>();
+  const lockContainerRef = useRef<HTMLElement | null>(null);
   const lockedRef = useRef(isLocked);
+  const nullRefRetryCountRef = useRef(0);
   if (lockedRef.current !== isLocked) {
     lockedRef.current = isLocked;
   }
   const checkIsLockContainerExist = useCallback(() => {
-    if (lockContainerRef?.current && lockedRef.current) {
-      if (!document.body.contains(lockContainerRef.current)) {
-        window.location.reload();
-      }
-      setTimeout(checkIsLockContainerExist, 300);
+    if (!lockedRef.current) {
+      nullRefRetryCountRef.current = 0;
+      return;
     }
+    if (
+      !lockContainerRef.current ||
+      !document.body.contains(lockContainerRef.current) ||
+      isLockContainerTampered(lockContainerRef.current, lockedRef)
+    ) {
+      if (!lockContainerRef.current) {
+        nullRefRetryCountRef.current += 1;
+        if (nullRefRetryCountRef.current > MAX_NULL_REF_RETRIES) {
+          globalThis.location.reload();
+          return;
+        }
+        // ref not yet assigned, keep polling until mounted
+        setTimeout(checkIsLockContainerExist, 300);
+        return;
+      }
+      globalThis.location.reload();
+      return;
+    }
+    nullRefRetryCountRef.current = 0;
+    setTimeout(checkIsLockContainerExist, 300);
   }, []);
   useEffect(() => {
     if (!platformEnv.isNative && isLocked) {
@@ -42,43 +104,111 @@ export function AppStateLockContainer({
   children,
 }: PropsWithChildren<unknown>) {
   const [isLocked] = useAppIsLockedAtom();
-  // Pre-rendering on the web platform not only does not improve the rendering speed of the lock screen interface,
-  // but also causes the input box to be unable to auto focus.
-  const [isPreloadChildren, setIsPreloadChildren] = useState(
-    // only works on native.
-    platformEnv.isRuntimeBrowser,
-  );
-  const showChildren = useCallback(() => {
-    setTimeout(() => {
-      setIsPreloadChildren(true);
-    }, 50);
-  }, []);
+
+  // Track whether this process has ever been unlocked. On low-end native devices
+  // we skip rendering the full app tree behind the lock screen ONLY for a
+  // cold-start lock (never unlocked yet) — so the single background JS thread
+  // is free to finish the 600k-iteration PBKDF2 `verifyPassword` before the OS
+  // (iOS jetsam / Android low-memory killer) kills the process. Once unlocked,
+  // we always render children again so an auto-lock-while-using never unmounts
+  // the user's current screen.
+  //
+  // The latch only flips on a real locked->unlocked transition (not on any
+  // `isLocked === false` render) so a transient/default `false` during early
+  // state hydration (e.g. the first cold start after upgrade) cannot
+  // permanently defeat the optimization on the riskiest boot.
+  const hasUnlockedOnceRef = useRef(false);
+  const prevLockedRef = useRef(isLocked);
+  if (isUnlockTransition(prevLockedRef.current, isLocked)) {
+    hasUnlockedOnceRef.current = true;
+  }
+  prevLockedRef.current = isLocked;
+  // Gated to native: low-RAM iOS (jetsam) and low-RAM Android (low-memory
+  // killer) both risk an OS process kill during the cold-start lock while the
+  // single background JS thread runs the heavy PBKDF2 verifyPassword. Web/desktop
+  // have no such cold-start memory-kill pressure, so they never defer — and the
+  // build-time `isNative` constant lets the whole call dead-code-eliminate there.
+  const deferColdStartChildren = platformEnv.isNative
+    ? shouldDeferColdStartLockRender({
+        isLowEndDevice: IS_LOW_END_DEVICE,
+        isLocked,
+        hasUnlockedOnce: hasUnlockedOnceRef.current,
+      })
+    : false;
+
   const handleUnlock = useCallback(async () => {
     await backgroundApiProxy.servicePassword.unLockApp();
   }, []);
-  const handleLayout = useCallback(
-    (e: LayoutChangeEvent) => {
-      const { height } = e.nativeEvent.layout;
-      if (height) {
-        showChildren();
-      }
-    },
-    [showChildren],
-  );
 
   const lockContainerRef = useWebLockCheck(isLocked);
+  const [lockElement, setLockElement] = useState<HTMLElement | null>(null);
+  const handleLockContainerRef = useCallback(
+    (node: ViewInstance | null) => {
+      const element = node as unknown as HTMLElement | null;
+      lockContainerRef.current = element;
+      if (!platformEnv.isNative) setLockElement(element);
+    },
+    [lockContainerRef],
+  );
 
-  const isShowChildren = !isLocked || isPreloadChildren;
+  // When locked, keep all document.body children that don't contain the lock
+  // screen inert. This also covers portals mounted after the lock screen, so
+  // their focus traps cannot take focus away from the password input.
+  useEffect(() => {
+    if (platformEnv.isNative || !isLocked) return;
+
+    const lockEl = lockElement;
+    if (!lockEl) return;
+
+    const inertElements = new Map<HTMLElement, boolean>();
+    const makeElementInert = (element: HTMLElement) => {
+      // The web update banner only offers refresh and dismiss while locked.
+      if (
+        !element.contains(lockEl) &&
+        !(platformEnv.isWeb && element.id === 'sw-update-banner')
+      ) {
+        if (!inertElements.has(element)) {
+          inertElements.set(element, element.inert);
+        }
+        element.inert = true;
+      }
+    };
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node instanceof HTMLElement) {
+            makeElementInert(node);
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true });
+
+    for (const child of Array.from(document.body.children)) {
+      if (child instanceof HTMLElement) {
+        makeElementInert(child);
+      }
+    }
+
+    return () => {
+      observer.disconnect();
+      for (const [el, wasInert] of inertElements) {
+        el.inert = wasInert;
+      }
+    };
+  }, [isLocked, lockElement]);
+
   return (
     <>
-      {isShowChildren ? children : null}
+      {deferColdStartChildren ? null : children}
       {!isLocked ? <AppStateUpdater /> : null}
       <AnimatePresence>
         {isLocked ? (
           <AppStateLock
-            lockContainerRef={lockContainerRef as any}
+            lockContainerRef={handleLockContainerRef}
             key="unlock-screen"
-            animation="quick"
+            transition="quick"
+            animateOnly={ANIMATE_ONLY_OPACITY}
             enterStyle={{
               opacity: 1,
             }}
@@ -86,18 +216,15 @@ export function AppStateLockContainer({
               opacity: 0,
             }}
             passwordVerifyContainer={
-              <Suspense>
-                <PasswordVerifyContainer
-                  name="lock"
-                  onLayout={handleLayout}
-                  onVerifyRes={async (data) => {
-                    // isExt support lock without password
-                    if (data || platformEnv.isExtension) {
-                      await handleUnlock();
-                    }
-                  }}
-                />
-              </Suspense>
+              <PasswordVerifyContainer
+                name="lock"
+                onVerifyRes={async (data) => {
+                  // isExt support lock without password
+                  if (data || platformEnv.isExtension) {
+                    await handleUnlock();
+                  }
+                }}
+              />
             }
           />
         ) : null}

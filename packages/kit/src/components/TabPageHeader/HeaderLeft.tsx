@@ -1,73 +1,252 @@
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useMemo } from 'react';
 
 import { useIntl } from 'react-intl';
+import { StyleSheet, TouchableOpacity } from 'react-native';
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+} from 'react-native-reanimated';
 
-import { NavBackButton, Page, SizableText } from '@onekeyhq/components';
+import {
+  DebugRenderTracker,
+  NavBackButton,
+  Page,
+  SizableText,
+  XStack,
+  fs,
+  rootNavigationRef,
+  useMedia,
+  useTheme,
+} from '@onekeyhq/components';
+import { BRAND_FONT_NATIVE_FAMILY } from '@onekeyhq/components/src/hocs/Provider/fonts/brandFont';
+import {
+  EAppEventBusNames,
+  appEventBus,
+} from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import { ETabRoutes } from '@onekeyhq/shared/src/routes';
-import { ESpotlightTour } from '@onekeyhq/shared/src/spotlight';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { ETabMarketRoutes, ETabRoutes } from '@onekeyhq/shared/src/routes';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 
-import useListenTabFocusState from '../../hooks/useListenTabFocusState';
-import {
-  AccountSelectorProviderMirror,
-  AccountSelectorTriggerHome,
-} from '../AccountSelector';
-import { useSpotlight } from '../Spotlight';
+import useAppNavigation from '../../hooks/useAppNavigation';
+import { urlAccountNavigation } from '../../views/Home/pages/urlAccount/urlAccountUtils';
+import { AccountSelectorProviderMirror } from '../AccountSelector/AccountSelectorProvider';
 
-export function HeaderLeft({
-  sceneName,
+import { WalletConnectionGroup } from './components';
+import { UrlAccountPageHeader } from './urlAccountPageHeader';
+
+import type { SharedValue } from 'react-native-reanimated';
+
+export function HeaderLeftCloseButton() {
+  return (
+    <Page.Close>
+      <NavBackButton />
+    </Page.Close>
+  );
+}
+const discoveryTabs = platformEnv.isNative
+  ? [ETranslations.global_earn, ETranslations.global_browser]
+  : [ETranslations.global_market, ETranslations.global_earn];
+
+// Static styles for animated text to match $headingXl token
+const animatedTextStyles = StyleSheet.create({
+  text: {
+    fontSize: fs(20),
+    fontWeight: '600',
+    lineHeight: fs(28),
+    fontFamily: BRAND_FONT_NATIVE_FAMILY.semibold,
+  },
+});
+
+function getDiscoveryHeaderTabTestID(translationId: ETranslations) {
+  return `discovery-header-tab-${translationId.split('.').at(-1)}`;
+}
+
+function SegmentText({
+  translationId,
+  selected,
 }: {
-  sceneName: EAccountSelectorSceneName;
+  translationId: (typeof discoveryTabs)[number];
+  selected: boolean;
 }) {
   const intl = useIntl();
-  const { tourTimes, tourVisited } = useSpotlight(
-    ESpotlightTour.switchDappAccount,
+  const handlePress = useCallback(() => {
+    appEventBus.emit(EAppEventBusNames.SwitchDiscoveryTabInNative, {
+      tab: translationId as
+        | ETranslations.global_market
+        | ETranslations.global_browser
+        | ETranslations.global_earn,
+      switchType: 'tap',
+    });
+  }, [translationId]);
+  return (
+    <TouchableOpacity
+      testID={getDiscoveryHeaderTabTestID(translationId)}
+      onPress={handlePress}
+      activeOpacity={1}
+    >
+      <SizableText
+        size="$headingXl"
+        color={selected ? '$text' : '$textSubdued'}
+        onPress={handlePress}
+      >
+        {intl.formatMessage({ id: translationId })}
+      </SizableText>
+    </TouchableOpacity>
   );
+}
 
-  const [isFocus, setIsFocus] = useState(false);
+function AnimatedSegmentText({
+  translationId,
+  index,
+  pageScrollPosition,
+}: {
+  translationId: (typeof discoveryTabs)[number];
+  index: number;
+  pageScrollPosition: SharedValue<number>;
+}) {
+  const intl = useIntl();
+  const theme = useTheme();
+  const activeColor = theme.text.val;
+  const inactiveColor = theme.textSubdued.val;
 
-  useListenTabFocusState(
-    ETabRoutes.Home,
-    async (focus: boolean, hideByModal: boolean) => {
-      setIsFocus(!hideByModal && focus);
-    },
+  const handlePress = useCallback(() => {
+    appEventBus.emit(EAppEventBusNames.SwitchDiscoveryTabInNative, {
+      tab: translationId as
+        | ETranslations.global_market
+        | ETranslations.global_browser
+        | ETranslations.global_earn,
+      switchType: 'tap',
+    });
+  }, [translationId]);
+
+  const animatedColorStyle = useAnimatedStyle(() => {
+    const color = interpolateColor(
+      pageScrollPosition.value,
+      [index - 1, index, index + 1],
+      [inactiveColor, activeColor, inactiveColor],
+    );
+    return { color };
+  });
+
+  return (
+    <TouchableOpacity
+      testID={getDiscoveryHeaderTabTestID(translationId)}
+      onPress={handlePress}
+      activeOpacity={1}
+    >
+      <Animated.Text
+        style={[animatedTextStyles.text, animatedColorStyle]}
+        numberOfLines={1}
+      >
+        {intl.formatMessage({ id: translationId })}
+      </Animated.Text>
+    </TouchableOpacity>
   );
-  const spotlightVisible = useMemo(
-    () => tourTimes === 1 && isFocus,
-    [isFocus, tourTimes],
+}
+
+export function DiscoveryHeaderSegment({
+  selectedHeaderTab,
+  pageScrollPosition,
+}: {
+  selectedHeaderTab?: ETranslations;
+  pageScrollPosition?: SharedValue<number>;
+}) {
+  if (pageScrollPosition) {
+    return (
+      <XStack gap="$4">
+        {discoveryTabs.map((tab, index) => (
+          <AnimatedSegmentText
+            key={tab}
+            translationId={tab}
+            index={index}
+            pageScrollPosition={pageScrollPosition}
+          />
+        ))}
+      </XStack>
+    );
+  }
+
+  return (
+    <XStack gap="$4">
+      {discoveryTabs.map((tab) => (
+        <SegmentText
+          key={tab}
+          translationId={tab}
+          selected={selectedHeaderTab === tab}
+        />
+      ))}
+    </XStack>
   );
+}
+
+export function HeaderLeft({
+  selectedHeaderTab,
+  sceneName,
+  tabRoute,
+  customHeaderLeftItems,
+  pageScrollPosition,
+}: {
+  selectedHeaderTab?: ETranslations;
+  sceneName: EAccountSelectorSceneName;
+  tabRoute: ETabRoutes;
+  customHeaderLeftItems?: ReactNode;
+  pageScrollPosition?: SharedValue<number>;
+}) {
+  const { gtMd: _gtMd } = useMedia();
+  const navigation = useAppNavigation();
+
   const items = useMemo(() => {
+    if (customHeaderLeftItems) {
+      return customHeaderLeftItems;
+    }
+
     if (sceneName === EAccountSelectorSceneName.homeUrlAccount) {
       return (
-        <Page.Close>
-          <NavBackButton />
-        </Page.Close>
+        <XStack gap="$1.5">
+          <NavBackButton
+            onPress={() => {
+              if (platformEnv.isWebDappMode) {
+                rootNavigationRef.current?.navigate(
+                  ETabRoutes.Market,
+                  {
+                    screen: ETabMarketRoutes.TabMarket,
+                  },
+                  {
+                    pop: true,
+                  },
+                );
+              } else {
+                urlAccountNavigation.goBack(navigation);
+              }
+            }}
+          />
+          {platformEnv.isNativeIOS ? <UrlAccountPageHeader /> : null}
+        </XStack>
       );
     }
 
-    const accountSelectorTrigger = (
-      <AccountSelectorTriggerHome
-        num={0}
-        key="accountSelectorTrigger"
-        spotlightProps={{
-          visible: spotlightVisible,
-          content: (
-            <SizableText size="$bodyMd">
-              {intl.formatMessage({
-                id: ETranslations.spotlight_account_alignment_desc,
-              })}
-            </SizableText>
-          ),
-          onConfirm: () => {
-            void tourVisited(2);
-          },
-          childrenPaddingVertical: 0,
-        }}
-      />
-    );
-    return accountSelectorTrigger;
-  }, [intl, sceneName, spotlightVisible, tourVisited]);
+    if (tabRoute === ETabRoutes.Discovery) {
+      return platformEnv.isNative ||
+        platformEnv.isExtensionUiPopup ||
+        platformEnv.isExtensionUiSidePanel ? (
+        <DiscoveryHeaderSegment
+          selectedHeaderTab={selectedHeaderTab}
+          pageScrollPosition={pageScrollPosition}
+        />
+      ) : null;
+    }
+
+    // For mobile and native platforms, keep the original layout
+    return <WalletConnectionGroup tabRoute={tabRoute} />;
+  }, [
+    customHeaderLeftItems,
+    navigation,
+    sceneName,
+    tabRoute,
+    selectedHeaderTab,
+    pageScrollPosition,
+  ]);
   return (
     <AccountSelectorProviderMirror
       enabledNum={[0]}
@@ -76,7 +255,9 @@ export function HeaderLeft({
         sceneUrl: '',
       }}
     >
-      {items}
+      <DebugRenderTracker name="TabPageHeader__HeaderLeft" position="top-right">
+        {items}
+      </DebugRenderTracker>
     </AccountSelectorProviderMirror>
   );
 }

@@ -4,18 +4,27 @@
   },
   "build": {
     "base": {
-      "node": "20.0.0",
+      "node": "24.13.0",
+      "env": {
+        "EAS_USE_CACHE": "1",
+        "ENABLE_NATIVE_BACKGROUND_THREAD": "true",
+        "SPLIT_BUNDLE": "1",
+        "SPLIT_BUNDLE_SEGMENTS": "true",
+        "UNION_BUILD": "true",
+        "NODE_OPTIONS": "--max-old-space-size=8192"
+      },
       "android": {
-        "image": "ubuntu-22.04-jdk-17-ndk-r25b",
-        "ndk": "25.1.8937393",
+        "image": "ubuntu-26.04-jdk-17-ndk-r27b-sdk-58",
+        "ndk": "27.1.12297006",
         "env": {
           "PLATFORM": "android"
         }
       },
       "ios": {
-        "image": "macos-sonoma-14.5-xcode-15.4",
-        "resourceClass": "large",
-        "env": { 
+        "scheme": "OneKeyWallet",
+        "image": "macos-tahoe-26.6-xcode-27.1",
+        "resourceClass": "medium",
+        "env": {
           "PLATFORM": "ios"
         }
       }
@@ -59,18 +68,63 @@
         "credentialsSource": "local"
       }
     },
-    "production-huawei": {
+    "qa-internal": {
       "extends": "base",
       "distribution": "store",
       "env": {
-        "ENVIRONMENT": "production"
+        "ENVIRONMENT": "production",
+        "ONEKEY_ALLOW_SKIP_GPG_VERIFICATION": "true"
       },
       "android": {
         "buildType": "apk",
         "gradleCommand": ":app:assembleProdRelease",
         "env": {
-          "ANDROID_CHANNEL": "huawei"
+          "ANDROID_CHANNEL": "direct"
         }
+      },
+      "ios": {
+        "enterpriseProvisioning": "adhoc",
+        "buildConfiguration": "Release",
+        "distribution": "internal",
+        "credentialsSource": "local"
+      }
+    },
+    "qa-internal-startup-profile": {
+      "extends": "qa-internal",
+      "env": {
+        "ONEKEY_STARTUP_PROFILE": "1"
+      }
+    },
+    "qa-internal-store": {
+      "extends": "base",
+      "distribution": "store",
+      "env": {
+        "ENVIRONMENT": "production",
+        "ONEKEY_ALLOW_SKIP_GPG_VERIFICATION": "true"
+      },
+      "android": {
+        "buildType": "app-bundle",
+        "gradleCommand": ":app:bundleGoogleRelease",
+        "env": {
+          "ANDROID_CHANNEL": "google"
+        }
+      },
+      "ios": {
+        "enterpriseProvisioning": "universal",
+        "buildConfiguration": "Release",
+        "credentialsSource": "local"
+      }
+    },
+    "simulator": {
+      "extends": "base",
+      "distribution": "internal",
+      "env": {
+        "ENVIRONMENT": "production",
+        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
+      },
+      "ios": {
+        "simulator": true,
+        "buildConfiguration": "Release"
       }
     }
   },
@@ -84,7 +138,18 @@
         "ascApiKeyPath": "./AscApiKey.p8"
       },
       "android": {
-        "serviceAccountKeyPath": "./pc-api-8644398719570171123-0-dcae07e2afab.json",
+        "track": "internal"
+      }
+    },
+    "qa-internal-store": {
+      "ios": {
+        "ascAppId": "1609559473",
+        "appleTeamId": "BVJ3FU5H2K",
+        "ascApiKeyIssuerId": "bbc48cd1-0ffa-4bb7-994d-fab6a5eff73e",
+        "ascApiKeyId": "KAV3B73J8L",
+        "ascApiKeyPath": "./AscApiKey.p8"
+      },
+      "android": {
         "track": "internal"
       }
     }

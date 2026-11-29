@@ -1,3 +1,5 @@
+import { EDeviceType } from '@onekeyfe/hd-shared';
+
 import {
   COINTYPE_ALPH,
   IMPL_ALPH,
@@ -29,7 +31,11 @@ const settings: IVaultSettings = {
   watchingAccountEnabled: true,
   softwareAccountDisabled: true,
 
-  supportedDeviceTypes: ['classic1s', 'pro'],
+  supportedDeviceTypes: [
+    EDeviceType.Classic1s,
+    EDeviceType.Pro,
+    EDeviceType.ClassicPure,
+  ],
 
   defaultFeePresetIndex: 0,
 
@@ -41,6 +47,12 @@ const settings: IVaultSettings = {
   editFeeEnabled: true,
   replaceTxEnabled: false,
   estimatedFeePollingInterval: 30,
+
+  // The node keeps 0.001 ALPH back for the change output of every transfer;
+  // see `fillTokensDetails` in ./Vault.ts.
+  hasFrozenBalance: true,
+
+  customRpcEnabled: true,
 
   accountDeriveInfo,
   networkInfo: {

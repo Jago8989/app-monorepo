@@ -1,17 +1,42 @@
-import type { IStakeProtocolDetails } from '../../types/staking';
+import type {
+  EAvailableAssetsTypeEnum,
+  IEarnAvailableAsset,
+} from '../../types/earn';
+import type {
+  EManagePositionType,
+  IBorrowAsset,
+  IEarnAlert,
+  IEarnTokenInfo,
+  IEarnTokenItem,
+  IEarnUtmParams,
+  IEarnWithdrawType,
+  IProtocolInfo,
+  IStakeProtocolDetails,
+} from '../../types/staking';
 
 export enum EModalStakingRoutes {
   InvestmentDetails = 'InvestmentDetails',
   Stake = 'Stake',
   Withdraw = 'Withdraw',
+  ManagePosition = 'ManagePosition',
+  BorrowManagePosition = 'BorrowManagePosition',
+  BorrowTokenSelect = 'BorrowTokenSelect',
+  BorrowReserveDetails = 'BorrowReserveDetails',
+  BorrowEModeSwitch = 'BorrowEModeSwitch',
+  BorrowEModeCategorySelect = 'BorrowEModeCategorySelect',
+  BorrowEModeNeedAction = 'BorrowEModeNeedAction',
   Claim = 'Claim',
   ProtocolDetails = 'ProtocolDetails',
+  ProtocolDetailsV2 = 'ProtocolDetailsV2',
+  ProtocolDetailsV2Share = 'ProtocolDetailsV2Share',
   AssetProtocolList = 'AssetProtocolList',
-  ApproveBaseStake = 'ApproveBaseStake',
   ClaimOptions = 'ClaimOptions',
   WithdrawOptions = 'WithdrawOptions',
   PortfolioDetails = 'PortfolioDetails',
   HistoryList = 'HistoryList',
+  BorrowHistoryList = 'BorrowHistoryList',
+  EarnTokenSelect = 'EarnTokenSelect',
+  EarnAssetSearch = 'EarnAssetSearch',
 }
 
 type IBaseRouteParams = {
@@ -20,52 +45,151 @@ type IBaseRouteParams = {
   indexedAccountId?: string;
 };
 
+interface IDetailPageInfoParams extends IBaseRouteParams {
+  protocolInfo?: IProtocolInfo;
+  tokenInfo?: IEarnTokenInfo;
+  symbol?: string;
+  provider?: string;
+}
+
+type IBorrowManagePositionRouteParams = IBaseRouteParams & {
+  provider: string;
+  marketAddress: string;
+  reserveAddress: string;
+  symbol: string;
+  logoURI?: string;
+  providerDisplayName?: string;
+  providerLogoURI?: string;
+  type?: EManagePositionType;
+};
+
+type IBorrowTokenSelectAction =
+  | {
+      navigateOnSelect: {
+        screen: EModalStakingRoutes.BorrowManagePosition;
+        params: Pick<
+          IBorrowManagePositionRouteParams,
+          'providerDisplayName' | 'providerLogoURI'
+        > & {
+          type: EManagePositionType;
+        };
+      };
+      onSelect?: never;
+      closeOnSelect?: never;
+    }
+  | {
+      navigateOnSelect?: never;
+      onSelect?: (asset: IBorrowAsset) => void;
+      /** Defaults to true. Set false when onSelect navigates onward itself, so
+       * the list stays underneath and Back returns to it. */
+      closeOnSelect?: boolean;
+    };
+
 export type IModalStakingParamList = {
   [EModalStakingRoutes.InvestmentDetails]: undefined;
   [EModalStakingRoutes.ProtocolDetails]: IBaseRouteParams & {
     symbol: string;
     provider: string;
     details?: IStakeProtocolDetails;
+    vault?: string;
   };
-  [EModalStakingRoutes.Stake]: IBaseRouteParams & {
+  [EModalStakingRoutes.ProtocolDetailsV2]: IBaseRouteParams & {
     symbol: string;
     provider: string;
-    details: IStakeProtocolDetails;
-    onSuccess?: () => void;
+    details?: IStakeProtocolDetails;
+    vault?: string;
   };
-  [EModalStakingRoutes.ApproveBaseStake]: IBaseRouteParams & {
+  [EModalStakingRoutes.ProtocolDetailsV2Share]: {
+    network: string; // network name, like 'ethereum', 'bitcoin'
     symbol: string;
     provider: string;
-    details: IStakeProtocolDetails;
+    vault?: string;
+    details?: IStakeProtocolDetails;
+    // note: does not contain accountId, etc. account information
+  };
+  [EModalStakingRoutes.ManagePosition]: {
+    networkId: string;
+    symbol: string;
+    provider: string;
+    details?: IStakeProtocolDetails;
+    vault?: string;
+    tab?: 'deposit' | 'withdraw';
+    tokenImageUri?: string;
+    enableProtocolSwitch?: boolean;
+    // Campaign attribution from the Earn link that opened the detail page;
+    // rides along into the stake / withdraw request.
+    utm?: IEarnUtmParams;
+    // Fires after a deposit/withdraw confirms, before this modal pops. The
+    // inline wide-layout ManagePositionPart takes the same callback as a prop;
+    // opened as a modal there is no other way back to the caller. Same shape as
+    // the onSuccess this file already carries on the Claim routes.
+    onStakeWithdrawSuccess?: () => void;
+  };
+  [EModalStakingRoutes.BorrowManagePosition]: IBorrowManagePositionRouteParams;
+  [EModalStakingRoutes.BorrowEModeSwitch]: IBaseRouteParams & {
+    provider: string;
+    marketAddress: string;
+    providerLogoURI?: string;
+  };
+  // Pass the scope so the picker can read live status while it is open.
+  [EModalStakingRoutes.BorrowEModeCategorySelect]: {
+    networkId: string;
+    provider: string;
+    marketAddress: string;
+    accountId: string;
+    selectedEModeId: number | null;
+    // The focused picker may have fresher status than the switch page.
+    onSelect: (eModeId: number, observedCurrentEModeId: number | null) => void;
+  };
+  [EModalStakingRoutes.BorrowEModeNeedAction]: IBaseRouteParams & {
+    provider: string;
+    marketAddress: string;
+    providerLogoURI?: string;
+    targetEModeId: number;
+    categoryLabel: string;
+  };
+  [EModalStakingRoutes.BorrowTokenSelect]: IBaseRouteParams & {
+    provider: string;
+    marketAddress: string;
+    action: 'supply' | 'borrow';
+    currentReserveAddress?: string;
+  } & IBorrowTokenSelectAction;
+  [EModalStakingRoutes.BorrowReserveDetails]: {
+    networkId: string;
+    provider: string;
+    marketAddress: string;
+    reserveAddress: string;
+    symbol: string;
+    logoURI?: string;
+    accountId?: string;
+    indexedAccountId?: string;
+  };
+  [EModalStakingRoutes.Stake]: IDetailPageInfoParams & {
     currentAllowance: string;
     onSuccess?: () => void;
   };
-  [EModalStakingRoutes.Withdraw]: IBaseRouteParams & {
+  [EModalStakingRoutes.Withdraw]: IDetailPageInfoParams & {
     rate?: string;
-    symbol: string;
-    provider: string;
-    details: IStakeProtocolDetails;
     identity?: string;
     amount?: string;
+    fromPage?: EModalStakingRoutes.WithdrawOptions;
     onSuccess?: () => void;
+    allowPartialWithdraw?: boolean;
+    withdrawType?: IEarnWithdrawType;
   };
-  [EModalStakingRoutes.Claim]: IBaseRouteParams & {
-    symbol: string;
-    provider: string;
-    details: IStakeProtocolDetails;
-    identity?: string;
+  [EModalStakingRoutes.Claim]: IDetailPageInfoParams & {
     amount?: string;
     onSuccess?: () => void;
+    identity?: string;
+    claimableAmount?: string;
   };
-  [EModalStakingRoutes.ClaimOptions]: IBaseRouteParams & {
-    symbol: string;
-    provider: string;
-    details: IStakeProtocolDetails;
+  [EModalStakingRoutes.ClaimOptions]: IDetailPageInfoParams & {
+    onSuccess?: () => void;
   };
-  [EModalStakingRoutes.WithdrawOptions]: IBaseRouteParams & {
-    symbol: string;
-    provider: string;
-    details: IStakeProtocolDetails;
+  [EModalStakingRoutes.WithdrawOptions]: IDetailPageInfoParams & {
+    onSuccess?: () => void;
+    isInModalContext?: boolean;
+    withdrawType?: IEarnWithdrawType;
   };
   [EModalStakingRoutes.AssetProtocolList]: IBaseRouteParams & {
     symbol: string;
@@ -79,5 +203,35 @@ export type IModalStakingParamList = {
     symbol: string;
     provider: string;
     stakeTag?: string;
+    protocolVault?: string;
+    filterType?: string;
+    title?: string;
+    alerts?: IEarnAlert[];
+  };
+  [EModalStakingRoutes.BorrowHistoryList]: IBaseRouteParams & {
+    provider: string;
+    marketAddress: string;
+    title?: string;
+    type?: string;
+  };
+  [EModalStakingRoutes.EarnTokenSelect]: {
+    networkId: string;
+    accountId: string;
+    provider: string;
+    symbol: string;
+    vault?: string;
+    action: 'stake' | 'unstake';
+    currentTokenAddress?: string;
+    onSelect?: (token: IEarnTokenItem) => void;
+  };
+  [EModalStakingRoutes.EarnAssetSearch]: {
+    availableAssetsByType: Partial<
+      Record<EAvailableAssetsTypeEnum, IEarnAvailableAsset[]>
+    >;
+    initialCategoryType?: EAvailableAssetsTypeEnum;
+    onAssetSelect?: (
+      asset: IEarnAvailableAsset,
+      categoryType: EAvailableAssetsTypeEnum,
+    ) => void;
   };
 };

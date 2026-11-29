@@ -8,7 +8,10 @@ import {
   YStack,
   useSafeAreaInsets,
 } from '@onekeyhq/components';
+import type { IDappSourceInfo } from '@onekeyhq/shared/types';
 import type { IHostSecurity } from '@onekeyhq/shared/types/discovery';
+
+import { DAppConnectionTestIDs } from '../../testIDs';
 
 import { DAppRiskyAlert } from './DAppRiskyAlert';
 import { DAppSignMessageAlert } from './DAppSignMessagAlert';
@@ -19,20 +22,24 @@ function DAppRequestLayout({
   subtitle,
   subtitleShown = true,
   origin,
+  sourceInfo,
   urlSecurityInfo,
   favicon,
   children,
   displaySignMessageAlert,
   signMessageAlertProps,
+  fullScreen = true,
 }: PropsWithChildren<{
   title: string;
   subtitle?: string;
   subtitleShown?: boolean;
   origin: string;
+  sourceInfo?: IDappSourceInfo;
   urlSecurityInfo?: IHostSecurity;
   favicon?: string; // for WalletConnect
   displaySignMessageAlert?: boolean;
   signMessageAlertProps?: IAlertProps;
+  fullScreen?: boolean;
 }>) {
   const { top } = useSafeAreaInsets();
 
@@ -61,8 +68,9 @@ function DAppRequestLayout({
 
   return (
     <Stack
+      testID={DAppConnectionTestIDs.RequestLayout}
       $md={{
-        mt: top,
+        mt: fullScreen ? top : undefined,
       }}
     >
       <DAppRiskyAlert origin={origin} urlSecurityInfo={urlSecurityInfo} />
@@ -72,12 +80,17 @@ function DAppRequestLayout({
       <Stack p="$5" gap="$8">
         <Stack gap="$2.5">
           <DAppSiteMark
+            sourceInfo={sourceInfo}
             origin={origin}
             urlSecurityInfo={urlSecurityInfo}
             favicon={favicon}
           />
           <YStack gap="$1">
-            <SizableText color="$text" size="$heading3xl">
+            <SizableText
+              testID={DAppConnectionTestIDs.RequestTitle}
+              color="$text"
+              size="$heading3xl"
+            >
               {title}
             </SizableText>
             {renderSubtitle()}

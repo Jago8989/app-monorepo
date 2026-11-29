@@ -2,28 +2,11 @@ import { useIntl } from 'react-intl';
 
 import { Empty, Skeleton, Stack } from '@onekeyhq/components';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
-import { useToOnBoardingPage } from '@onekeyhq/kit/src/views/Onboarding/pages';
+import { useToOnBoardingPage } from '@onekeyhq/kit/src/views/Onboarding/hooks/useToOnBoardingPage';
 import type { IAccountSelectorAccountsListSectionData } from '@onekeyhq/kit-bg/src/dbs/simple/entity/SimpleDbEntityAccountSelector';
 import { useAccountSelectorAccountsListIsLoadingAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-
-export function EmptyNoAccountsView({
-  section,
-}: {
-  section: IAccountSelectorAccountsListSectionData;
-}) {
-  return section.data.length === 0 && section.emptyText ? (
-    <ListItem
-      // No accounts
-      title={section.emptyText}
-      titleProps={{
-        size: '$bodyLg',
-        textAlign: 'left',
-        py: '$2',
-      }}
-    />
-  ) : null;
-}
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 function LoadingSkeletonView() {
   return (
@@ -47,14 +30,32 @@ function LoadingSkeletonView() {
   );
 }
 
-function EmptyNoWalletView() {
+export function EmptyNoAccountsView({
+  section,
+}: {
+  section: IAccountSelectorAccountsListSectionData;
+}) {
+  return section.data.length === 0 && section.emptyText ? (
+    <ListItem
+      // No accounts
+      title={section.emptyText}
+      titleProps={{
+        size: '$bodyLg',
+        textAlign: 'left',
+        py: '$2',
+      }}
+    />
+  ) : null;
+}
+
+export function EmptyNoWalletView() {
   const toOnBoardingPage = useToOnBoardingPage();
   const intl = useIntl();
 
   return (
     <Empty
       mt="$24"
-      icon="WalletOutline"
+      illustration="WalletAdd"
       title={intl.formatMessage({
         id: ETranslations.global_no_wallet,
       })}
@@ -63,21 +64,25 @@ function EmptyNoWalletView() {
       })}
       buttonProps={{
         children: intl.formatMessage({
-          id: ETranslations.global_create_wallet,
+          id: platformEnv.isWebDappMode
+            ? ETranslations.global_connect_wallet
+            : ETranslations.global_create_wallet,
         }),
         onPress: () => {
-          void toOnBoardingPage({
-            params: {
-              showCloseButton: true,
-            },
-          });
+          void toOnBoardingPage();
         },
       }}
     />
   );
 }
 
-export function EmptyView() {
+export function EmptyView({ hasResolved }: { hasResolved: boolean }) {
   const [isLoading] = useAccountSelectorAccountsListIsLoadingAtom();
-  return isLoading ? <LoadingSkeletonView /> : <EmptyNoWalletView />;
+  // hasResolved=false covers the gap before the first fetch lands AND the
+  // brief window where storage is still hydrating, so we don't flash
+  // EmptyNoWalletView for users who actually have wallets.
+  if (isLoading || !hasResolved) {
+    return <LoadingSkeletonView />;
+  }
+  return <EmptyNoWalletView />;
 }

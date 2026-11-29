@@ -1,113 +1,46 @@
-import type { IDialogShowProps } from '@onekeyhq/components/src/composite/Dialog/type';
-import { ELockDuration } from '@onekeyhq/shared/src/consts/appAutoLockConsts';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { isSupportWebAuth } from '@onekeyhq/shared/src/webAuth';
-import { EPasswordVerifyStatus } from '@onekeyhq/shared/types/password';
 
-import { biologyAuthUtils } from '../../../services/ServicePassword/biologyAuthUtils';
-import { EAtomNames } from '../atomNames';
-import { globalAtom, globalAtomComputed } from '../utils';
+import { runtimePersistenceAdapter } from '../../../runtime/RuntimeEnvironmentAdapter';
+import { globalAtomComputed } from '../utils';
 
-import { settingsPersistAtom } from './settings';
-import { v4migrationAtom } from './v4migration';
-
-import type { EPasswordPromptType } from '../../../services/ServicePassword/types';
 import type { AuthenticationType } from 'expo-local-authentication';
 
-export type IPasswordAtom = {
-  unLock: boolean;
-  // Is the application not locked manually by the user
-  manualLocking: boolean;
-  passwordVerifyStatus: {
-    value: EPasswordVerifyStatus;
-    message?: string;
-  };
-};
-export const { target: passwordAtom, use: usePasswordAtom } =
-  globalAtom<IPasswordAtom>({
-    persist: false,
-    name: EAtomNames.passwordAtom,
-    initialValue: {
-      unLock: false,
-      manualLocking: false,
-      passwordVerifyStatus: { value: EPasswordVerifyStatus.DEFAULT },
-    },
-  });
+export * from './passwordLock';
 
-// this atom is used to trigger password prompt not add other state
-export type IPasswordPromptPromiseTriggerAtom = {
-  passwordPromptPromiseTriggerData:
-    | {
-        idNumber: number;
-        type: EPasswordPromptType;
-        dialogProps?: IDialogShowProps;
-      }
-    | undefined;
-};
-export const {
-  target: passwordPromptPromiseTriggerAtom,
-  use: usePasswordPromptPromiseTriggerAtom,
-} = globalAtom<IPasswordPromptPromiseTriggerAtom>({
-  persist: false,
-  name: EAtomNames.passwordPromptPromiseTriggerAtom,
-  initialValue: {
-    passwordPromptPromiseTriggerData: undefined,
-  },
-});
-
-export type IPasswordPersistAtom = {
-  isPasswordSet: boolean;
-  webAuthCredentialId: string;
-  appLockDuration: number;
-  enableSystemIdleLock: boolean;
-};
-export const passwordAtomInitialValue: IPasswordPersistAtom = {
-  isPasswordSet: false,
-  webAuthCredentialId: '',
-  appLockDuration: 240,
-  enableSystemIdleLock: false,
-};
-export const { target: passwordPersistAtom, use: usePasswordPersistAtom } =
-  globalAtom<IPasswordPersistAtom>({
-    persist: true,
-    name: EAtomNames.passwordPersistAtom,
-    initialValue: passwordAtomInitialValue,
-  });
-
-export const { target: systemIdleLockSupport, use: useSystemIdleLockSupport } =
-  globalAtomComputed<Promise<boolean | undefined>>(async (get) => {
-    const platformSupport = platformEnv.isExtension || platformEnv.isDesktop;
-    const { appLockDuration } = get(passwordPersistAtom.atom());
-    return (
-      platformSupport &&
-      appLockDuration !== Number(ELockDuration.Never) &&
-      appLockDuration !== Number(ELockDuration.Always)
-    );
-  });
-
+// WebAuth support is a static device capability, so this atom must NOT depend on
+// any atom that changes at runtime. It used to read `webAuthCredentialId` from
+// passwordPersistAtom purely to derive an `isEnable` flag that no consumer ever
+// read. That dependency made every passwordPersistAtom write recompute this
+// async atom, so its value became a pending promise again and every reader
+// suspended while `isSupportWebAuth()` re-ran its WebAuthn probes (~150-300ms).
+// In the settings modal that suspension had no nearby boundary, so it reached
+// the lazy page's Suspense and React hid the whole, already-painted page behind
+// the loading spinner — the OK-53013 flicker. Callers that need the enabled
+// state read `webAuthCredentialId` from passwordPersistAtom directly.
 export const {
   target: passwordWebAuthInfoAtom,
   use: usePasswordWebAuthInfoAtom,
 } = globalAtomComputed<
   Promise<{
     isSupport: boolean;
-    isEnable: boolean;
   }>
->(async (get) => {
+>(async () => {
   // TODO: remove webAuth in Native App
-  // handling webAuthCredentialId in suspense causes the parent container to re-render and flicker.
   if (platformEnv.isNative) {
     return {
       isSupport: false,
-      isEnable: false,
     };
   }
-  const { webAuthCredentialId } = get(passwordPersistAtom.atom());
   const isSupport = await isSupportWebAuth();
-  const isEnable = isSupport && webAuthCredentialId?.length > 0;
-  return { isSupport, isEnable };
+
+  return { isSupport };
 });
 
+// Same rule as passwordWebAuthInfoAtom above: this read awaits a dynamic import
+// and two platform probes, so it must not depend on an atom that changes at
+// runtime. `isEnable` was the only reason it read settingsPersistAtom, and its
+// single consumer already has both halves on hand.
 export const {
   target: passwordBiologyAuthInfoAtom,
   use: usePasswordBiologyAuthInfoAtom,
@@ -115,37 +48,17 @@ export const {
   Promise<{
     authType: AuthenticationType[];
     isSupport: boolean;
-    isEnable: boolean;
   }>
->(async (get) => {
+>(async () => {
+  if (runtimePersistenceAdapter.isUnavailable()) {
+    return {
+      authType: [],
+      isSupport: false,
+    };
+  }
+  const { biologyAuthUtils } =
+    await import('../../../services/ServicePassword/biologyAuthUtils');
   const authType = await biologyAuthUtils.getBiologyAuthType();
   const isSupport = await biologyAuthUtils.isSupportBiologyAuth();
-  const isEnable =
-    isSupport && get(settingsPersistAtom.atom()).isBiologyAuthSwitchOn;
-  return { authType, isSupport, isEnable };
+  return { authType, isSupport };
 });
-
-export const { target: appIsLocked, use: useAppIsLockedAtom } =
-  globalAtomComputed<boolean>((get) => {
-    const { isMigrationModalOpen, isProcessing } = get(v4migrationAtom.atom());
-    if (isMigrationModalOpen || isProcessing) {
-      return false;
-    }
-    const { isPasswordSet, appLockDuration } = get(passwordPersistAtom.atom());
-    const { manualLocking } = get(passwordAtom.atom());
-    if (isPasswordSet) {
-      if (manualLocking) {
-        return true;
-      }
-      const { unLock } = get(passwordAtom.atom());
-      let usedUnlock = unLock;
-      if (isMigrationModalOpen) {
-        usedUnlock = true;
-      }
-      if (platformEnv.isWeb || platformEnv.isDev) {
-        return !usedUnlock && String(appLockDuration) !== ELockDuration.Never;
-      }
-      return !usedUnlock;
-    }
-    return false;
-  });

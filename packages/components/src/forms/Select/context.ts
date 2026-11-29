@@ -3,13 +3,16 @@ import { createContext } from 'react';
 
 import type { ISelectItem, ISelectSection } from './type';
 import type { IPopoverProps } from '../../actions';
-import type { SheetProps } from 'tamagui';
+import type { ISheetOptions } from '../../hocs/NativeSheetPresentation/types';
 
 export type IContextType = {
   isOpen?: boolean;
-  value?: string | ISelectItem;
+  value?: string | number | boolean | undefined | ISelectItem;
   items?: ISelectItem[];
-  onValueChange?: (value: string | ISelectItem) => void;
+  onValueChange?: (
+    value: string | number | boolean | undefined | ISelectItem,
+  ) => void | Promise<void>;
+  waitForChangeBeforeClose?: boolean;
   placeholder?: string;
   title?: string;
   disabled?: boolean;
@@ -17,10 +20,13 @@ export type IContextType = {
   sections?: ISelectSection[];
   refreshState?: number;
   changeOpenStatus?: Dispatch<SetStateAction<boolean>>;
-  sheetProps?: SheetProps;
+  sheetProps?: ISheetOptions;
   floatingPanelProps?: IPopoverProps['floatingPanelProps'];
   placement?: IPopoverProps['placement'];
   selectedItemRef: MutableRefObject<ISelectItem>;
   offset?: IPopoverProps['offset'];
+  usingPercentSnapPoints?: boolean;
+  searchable?: boolean;
+  searchPlaceholder?: string;
 };
 export const SelectContext = createContext<IContextType>({} as IContextType);

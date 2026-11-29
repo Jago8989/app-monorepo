@@ -1,11 +1,14 @@
-import { useMemo } from 'react';
-
-import BigNumber from 'bignumber.js';
+import { memo } from 'react';
 
 import type { ISizableTextProps } from '@onekeyhq/components';
 import { NumberSizeableText } from '@onekeyhq/components';
+import { getTokenPriceChangeStyle } from '@onekeyhq/shared/src/utils/tokenUtils';
+import {
+  UNAVAILABLE_DISPLAY,
+  isValidNumberValue,
+} from '@onekeyhq/shared/src/utils/tokenValueUtils';
 
-import { useTokenListMapAtom } from '../../states/jotai/contexts/tokenList';
+import { useTokenPrice24h } from './useTokenFiatField';
 
 type IProps = {
   $key: string;
@@ -13,33 +16,35 @@ type IProps = {
 
 function TokenPriceChangeView(props: IProps) {
   const { $key, ...rest } = props;
-  const [tokenListMap] = useTokenListMapAtom();
-  const token = tokenListMap[$key];
-  const priceChange = token?.price24h ?? 0;
+  // 方案B: subscribe to `price24h` only. Seam handled inside the hook.
+  const price24h = useTokenPrice24h($key);
 
-  const content = useMemo(() => {
-    let changeColor = '$textSubdued';
-    let showPlusMinusSigns = false;
-    const priceChangeBN = new BigNumber(priceChange);
-    if (priceChangeBN.isGreaterThan(0)) {
-      changeColor = '$textSuccess';
-      showPlusMinusSigns = true;
-    } else if (priceChangeBN.isLessThan(0)) {
-      changeColor = '$textCritical';
-      showPlusMinusSigns = true;
-    }
+  if (!isValidNumberValue(price24h)) {
     return (
       <NumberSizeableText
         formatter="priceChange"
-        formatterOptions={{ showPlusMinusSigns }}
-        color={changeColor}
+        color="$textSubdued"
         {...rest}
       >
-        {priceChange}
+        {UNAVAILABLE_DISPLAY}
       </NumberSizeableText>
     );
-  }, [priceChange, rest]);
-  return content;
+  }
+
+  const { changeColor, showPlusMinusSigns } = getTokenPriceChangeStyle({
+    priceChange: price24h,
+  });
+
+  return (
+    <NumberSizeableText
+      formatter="priceChange"
+      formatterOptions={{ showPlusMinusSigns }}
+      color={changeColor}
+      {...rest}
+    >
+      {price24h}
+    </NumberSizeableText>
+  );
 }
 
-export { TokenPriceChangeView };
+export default memo(TokenPriceChangeView);

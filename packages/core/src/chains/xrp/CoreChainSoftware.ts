@@ -2,12 +2,13 @@ import BigNumber from 'bignumber.js';
 import { sign } from 'ripple-keypairs';
 import { deriveAddress, encode, encodeForSigning, hashes } from 'xrpl';
 
-import { NotImplemented } from '@onekeyhq/shared/src/errors';
+import { NotImplemented, OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 
 import { CoreChainApiBase } from '../../base/CoreChainApiBase';
-import { decrypt } from '../../secret';
+import { decryptAsync } from '../../secret';
 import {
+  ECoreApiExportedSecretKeyType,
   type ICoreApiGetAddressItem,
   type ICoreApiGetAddressQueryImported,
   type ICoreApiGetAddressQueryPublicKey,
@@ -20,7 +21,6 @@ import {
   type ICurveName,
   type ISignedTxPro,
 } from '../../types';
-import { ECoreApiExportedSecretKeyType } from '../../types';
 
 import type { IEncodedTxXrp } from './types';
 import type { Transaction } from 'xrpl';
@@ -37,7 +37,7 @@ function removeTrailingZeros(tx: Transaction): void {
     // eslint-disable-next-line no-param-reassign -- Required to update Transaction.Amount.value
     tx.Amount = { ...tx.Amount };
     // eslint-disable-next-line no-param-reassign -- Required to update Transaction.Amount.value
-    tx.Amount.value = new BigNumber(tx.Amount.value).toString();
+    tx.Amount.value = new BigNumber(tx.Amount.value).toFixed();
   }
 }
 
@@ -53,7 +53,7 @@ function signature(
   const tx = { ...transaction };
 
   if (tx.TxnSignature || tx.Signers) {
-    throw new Error(
+    throw new OneKeyLocalError(
       'txJSON must not contain "TxnSignature" or "Signers" properties',
     );
   }
@@ -97,21 +97,35 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     const { privateKeyRaw } = await this.baseGetDefaultPrivateKey(query);
 
     if (!privateKeyRaw) {
-      throw new Error('privateKeyRaw is required');
+      throw new OneKeyLocalError('privateKeyRaw is required');
     }
     if (keyType === ECoreApiExportedSecretKeyType.privateKey) {
       if (credentials.hd) {
-        return `00${decrypt(password, privateKeyRaw)
+        return `00${(
+          await decryptAsync({
+            password,
+            data: privateKeyRaw,
+            kdfBackend: query.kdfBackend,
+            enablePbkdf2Cache: query.enablePbkdf2Cache,
+          })
+        )
           .toString('hex')
           .toUpperCase()}`;
       }
       if (credentials.imported) {
-        return `${decrypt(password, privateKeyRaw)
+        return (
+          await decryptAsync({
+            password,
+            data: privateKeyRaw,
+            kdfBackend: query.kdfBackend,
+            enablePbkdf2Cache: query.enablePbkdf2Cache,
+          })
+        )
           .toString('hex')
-          .toUpperCase()}`;
+          .toUpperCase();
       }
     }
-    throw new Error(`SecretKey type not support: ${keyType}`);
+    throw new OneKeyLocalError(`SecretKey type not support: ${keyType}`);
   }
 
   override async getPrivateKeys(
@@ -179,6 +193,7 @@ export default class CoreChainSoftware extends CoreChainApiBase {
     return Promise.resolve({
       address,
       publicKey: pub,
+      __hwExtraInfo__: undefined,
     });
   }
 

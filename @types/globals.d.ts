@@ -1,85 +1,93 @@
 /* eslint-disable no-var,vars-on-top */
-import type { IAppNavigation } from '@onekeyhq/kit/src/hooks/useAppNavigation';
-import type BackgroundApi from '@onekeyhq/kit-bg/src/apis/BackgroundApi';
-import type BackgroundApiProxy from '@onekeyhq/kit-bg/src/apis/BackgroundApiProxy';
-import type { IBackgroundApi } from '@onekeyhq/kit-bg/src/apis/IBackgroundApi';
-import type { LocalDbBase } from '@onekeyhq/kit-bg/src/dbs/local/LocalDbBase';
-import type { IOffscreenApi } from '@onekeyhq/kit-bg/src/offscreens/instance/IOffscreenApi';
-import type { JotaiBgSync } from '@onekeyhq/kit-bg/src/states/jotai/jotaiBgSync';
-import type { IWebembedApi } from '@onekeyhq/kit-bg/src/webembeds/instance/IWebembedApi';
-import type { Analytics } from '@onekeyhq/shared/src/analytics';
+
+import type { ICheckCurrentDBIsMigratedToBucketResult } from '@onekeyhq/kit-bg/src/migrations/indexedToBucketsMigration/indexedToBucketsMigration';
 import type {
   ETranslations,
   ETranslationsMock,
 } from '@onekeyhq/shared/src/locale';
-import type { DefaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import type {
+  IDesktopApiBridge,
+  IDesktopApiLegacy,
+  IDesktopGlobals,
+} from '@onekeyhq/shared/types/desktop';
+import type { IWebEmbedOnekeyAppSettings } from '@onekeyhq/web-embed/utils/webEmbedAppSettings';
+import type { DesktopApiProxy } from '@onekeyhq/kit-bg/src/desktopApis/instance/desktopApiProxy';
+import type { IRevenueCatDesktopClient } from '@onekeyhq/shared/types/prime/revenueCat';
 
-import type { JsBridgeBase } from '@onekeyfe/cross-inpage-provider-core';
 import type { ProviderPrivate } from '@onekeyfe/onekey-private-provider';
-import type { NavigationContainerRef } from '@react-navigation/native';
-import type { EnhancedStore } from '@reduxjs/toolkit';
-import type WebView from 'react-native-webview';
-import type Realm from 'realm';
-
-declare const self: ServiceWorkerGlobalScope;
+import type { BrowserWindow } from 'electron';
 
 type IWindowOneKeyHub = {
   $private: ProviderPrivate & {
     webembedReceiveHandler: (payload: IJsBridgeMessagePayload) => Promise<any>;
   };
 };
+
+type IOneKeyPerfTrace = {
+  log: (options: { name: string; payload?: any }) => void;
+  timeline: Array<{
+    time: string;
+    elapsed: number;
+    lag: number;
+    name: string;
+    payload?: any;
+  }>;
+};
+
 declare global {
+  var JuiceboxGetAuthToken: (realmId: Uint8Array) => Promise<string>;
+
+  var $desktopMainAppFunctions: {
+    getSafelyMainWindow: () => BrowserWindow | undefined;
+    getSafelyBrowserWindow: () => BrowserWindow | undefined;
+    isTrustedMainWindowSender?: (
+      senderId: number,
+      senderFrame: { url: string } | null,
+      mainFrame: { url: string } | null,
+    ) => boolean;
+    getBackgroundColor: (themeKey: string) => string;
+    quitOrMinimizeApp: () => void;
+    showMainWindow: () => void;
+    refreshMenu: () => void;
+    getAppName: () => string;
+    getBundleIndexHtmlPath: () => string | undefined;
+    useJsBundle: () => boolean;
+    softRestartRenderer: () => Promise<void>;
+    getRevenueCat?: () => Promise<IRevenueCatDesktopClient>;
+  };
+
+  var $$appGlobals: IAppGlobals;
+  var $onekeyIsInBackground: boolean | undefined;
+  var $onekeySystemDiskIsFull: boolean | undefined;
+  var $indexedDBIsMigratedToBucket:
+    | ICheckCurrentDBIsMigratedToBucketResult
+    | undefined;
+  var $$onekeyStartupTimeAt: number | undefined;
+  var $$onekeyJsReadyAt: number | undefined;
+  var $$onekeyUIVisibleAt: number | undefined;
+  var $$onekeyJsReadyFromPerformanceNow: number | undefined;
+  var $$onekeyAppWillMountFromPerformanceNow: number | undefined;
+  var $$onekeyUIVisibleFromPerformanceNow: number | undefined;
+  var nativePerformanceNow: () => number;
+
   // eslint-disable-next-line
   // var onekey: WindowOneKey;
-
-  var $rootAppNavigation: IAppNavigation | undefined;
-  var $$scanNavigation: IAppNavigation | undefined;
-  var $appIsReduxReady: boolean;
   var $onekey: IWindowOneKeyHub;
-  var $backgroundApiProxy: BackgroundApiProxy;
-  var $$backgroundApi: BackgroundApi; // not available for ext ui
-  var $jotaiBgSync: JotaiBgSync;
-  var $analytics: Analytics;
+  var $onekeyAppWebembedApiWebviewInitFailed: boolean | undefined;
 
-  var $$Toast: any;
-  var $$navigationShortcuts: any;
-  var $$jotaiContextStore: any;
-  var $$jotaiContextStorePrint: any;
-  var $$simpleDb: any;
-  var $$simpleDbV4: any;
-  var $$localDb: LocalDbBase;
-  var $$localDbV4: any;
-  var $$appEventBus: any;
-  var $$appUIEventBus: any;
-  var $$appStore: EnhancedStore;
-  var $$appDispatch: any;
-  var $$realm: Realm;
-  var $$appSelector: any;
-  var $$appStorage: any;
-  var $$allAtoms: any; // jotai global atoms
-  var $$defaultLogger: DefaultLogger;
-  var $$platformEnv: any;
-  var $$localforage: any;
-  var $$navigationActions: any;
-  var $$wcTransports: any;
   var $$onekeyDisabledSetTimeout: boolean | undefined;
   var $$onekeyDisabledSetInterval: boolean | undefined;
-  var $$onekeyPerfTrace:
-    | {
-        log: (options: { name: string; payload?: any }) => void;
-        timeline: Array<{
-          time: string;
-          elapsed: number;
-          lag: number;
-          name: string;
-          payload?: any;
-        }>;
-      }
-    | undefined;
-  var $navigationRef: React.RefObject<NavigationContainerRef<any>>;
 
-  var $offscreenApiProxy: IOffscreenApi;
-  var $webembedApiProxy: IWebembedApi;
+  // Native-only bridge to the patched Tamagui media driver
+  // (patches/@tamagui+web+*.patch). See
+  // packages/components/src/hooks/nativeTabletRealWidthMedia.native.ts
+  var $$onekeyNativeMedia:
+    | { useRealWidth: boolean; refresh?: () => void }
+    | undefined;
+
+  // defined in preload-html-head.js, check ext html bootstrap timeline:
+  //      window.$$onekeyPerfTrace.timeline
+  var $$onekeyPerfTrace: IOneKeyPerfTrace | undefined;
 
   var chrome: typeof chrome; // chrome api
   var browser: typeof chrome; // firefox api
@@ -91,24 +99,89 @@ declare global {
     web3: any;
     $onekey: IWindowOneKeyHub;
 
-    // Native App webview content
-    ReactNativeWebView: WebView;
+    // Desktop internal (contextBridge-exposed)
+    desktopApi: IDesktopApiLegacy;
+    desktopApiBridge: IDesktopApiBridge;
+    $mmkvSync: (args: {
+      method: string;
+      id: string;
+      key?: string;
+      value?: unknown;
+    }) => any;
+    ONEKEY_DESKTOP_GLOBALS_GETTER: () => IDesktopGlobals | undefined;
+    ONEKEY_DESKTOP_DEEP_LINKS_GETTER: () => any[];
+    ONEKEY_DESKTOP_DEEP_LINKS_CLEAR: () => void;
 
-    // Desktop internal (main,renderer)
-    // ONEKEY_DESKTOP_GLOBALS: Record<any, any>;
-
-    // Ext internal (ui,background,contentScript)
-    extJsBridgeUiToBg: JsBridgeBase;
-    extJsBridgeOffscreenToBg: JsBridgeBase;
     ONEKEY_DESKTOP_DEEP_LINKS: any[];
   }
+
+  // All website
+  var ethereum: any;
+  var web3: any;
+  var $onekey: IWindowOneKeyHub;
+
+  // Native App webview content
+  var ReactNativeWebView: WebView;
+
+  // Desktop internal (main,renderer) — exposed via contextBridge in preload.ts
+  var ONEKEY_DESKTOP_GLOBALS: IDesktopGlobals;
+  var desktopApi: IDesktopApiLegacy;
+  var desktopApiProxy: DesktopApiProxy;
+  var desktopApiBridge: IDesktopApiBridge;
+  var $mmkvSync: (args: {
+    method: string;
+    id: string;
+    key?: string;
+    value?: unknown;
+  }) => any;
+  var ONEKEY_DESKTOP_GLOBALS_GETTER: () => IDesktopGlobals | undefined;
+  var ONEKEY_DESKTOP_DEEP_LINKS_GETTER: () => any[];
+  var ONEKEY_DESKTOP_DEEP_LINKS_CLEAR: () => void;
+
+  // Ext internal (ui,background,contentScript)
+  var extJsBridgeUiToBg: JsBridgeBase;
+  var extJsBridgeOffscreenToBg: JsBridgeBase;
+  var ONEKEY_DESKTOP_DEEP_LINKS: any[];
+
+  var WEB_EMBED_ONEKEY_APP_SETTINGS: IWebEmbedOnekeyAppSettings | undefined;
+
+  // Added for webpack/bundler injected variables
+  var __CURRENT_FILE_PATH__: string | undefined;
 
   // eslint-disable-next-line @typescript-eslint/naming-convention
   interface Error extends Error {
     $$autoPrintErrorIgnore?: boolean;
     $$autoToastErrorTriggered?: boolean;
+    // Invalid-token (90002/90003) cleanup was handled — or attempted — by
+    // the ServiceBase response interceptor for this error instance;
+    // downstream matchers must not run handlePrimeLoginInvalidToken again.
+    $$invalidTokenHandled?: boolean;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/naming-convention, @typescript-eslint/no-unused-vars
+  interface Promise<T> {
+    toString(
+      PromiseToStringNotAllowed1: boolean,
+      PromiseToStringNotAllowed2: string,
+      PromiseToStringNotAllowed3: number,
+      PromiseToStringNotAllowed4: null,
+      PromiseToStringNotAllowed5: undefined,
+    ): string;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/naming-convention
+  interface Buffer {
+    toString(
+      BufferToStringIsNotSafeInNative: boolean,
+      UseBufferUtilsInstead: boolean,
+      // encoding?: BufferEncoding,
+      // start?: number,
+      // end?: number,
+    ): string;
   }
 }
+
+declare const self: ServiceWorkerGlobalScope;
 
 declare global {
   namespace FormatjsIntl {
@@ -117,4 +190,30 @@ declare global {
       ids: ETranslations | ETranslationsMock;
     }
   }
+}
+
+declare global {
+  interface IStorageBucketOptions {
+    durability?: 'strict' | 'relaxed';
+    persisted?: boolean;
+  }
+
+  interface IStorageBucket {
+    indexedDB: IDBFactory;
+  }
+
+  interface IStorageBucketManager {
+    open(
+      name: string,
+      options?: IStorageBucketOptions,
+    ): Promise<IStorageBucket>;
+    keys(): Promise<string[]>;
+    delete(name: string): Promise<void>;
+  }
+
+  interface INavigator extends Navigator {
+    storageBuckets?: IStorageBucketManager;
+  }
+
+  var navigator: INavigator!;
 }

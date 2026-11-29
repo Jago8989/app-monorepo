@@ -9,7 +9,9 @@ import {
   IconButton,
   SectionList,
   SizableText,
+  Skeleton,
   Stack,
+  Tabs,
   TextArea,
   XStack,
   YStack,
@@ -20,21 +22,39 @@ import { NetworkAvatar } from '@onekeyhq/kit/src/components/NetworkAvatar';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
 import { IMPL_EVM } from '@onekeyhq/shared/src/engine/engineConsts';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import utils from '@onekeyhq/shared/src/utils/accountUtils';
 import { formatTime } from '@onekeyhq/shared/src/utils/dateUtils';
 import type { ISignedMessage } from '@onekeyhq/shared/types/signatureRecord';
 
+import { SETTINGS_PAGE_CONTENT_PADDING_X } from '../Tab/settingsSurface';
+
 import { useGetSignatureSections } from './hooks';
 
-const ListEmptyComponent = () => {
+const ListEmptyComponent = ({ onRetry }: { onRetry?: () => void }) => {
   const intl = useIntl();
   return (
     <Empty
-      title={intl.formatMessage({ id: ETranslations.settings_no_signed_text })}
-      description={intl.formatMessage({
-        id: ETranslations.settings_no_signed_text_desc,
+      title={intl.formatMessage({
+        id: onRetry
+          ? ETranslations.global_an_error_occurred
+          : ETranslations.settings_no_signed_text,
       })}
-      icon="ClockAlertOutline"
+      description={intl.formatMessage({
+        id: onRetry
+          ? ETranslations.global_an_error_occurred_desc
+          : ETranslations.settings_no_signed_text_desc,
+      })}
+      illustration={onRetry ? undefined : 'DocumentGlobe'}
+      buttonProps={
+        onRetry
+          ? {
+              children: intl.formatMessage({ id: ETranslations.global_retry }),
+              onPress: onRetry,
+              testID: 'signature-signed-text-retry',
+            }
+          : undefined
+      }
     />
   );
 };
@@ -63,7 +83,7 @@ const SignTextItem = ({ item }: { item: ISignedMessage }) => {
   }, [item.contentType, item.message, item.network.impl]);
 
   return (
-    <Stack px="$5" pb="$3">
+    <Stack px={SETTINGS_PAGE_CONTENT_PADDING_X} pb="$3">
       <YStack
         borderWidth={StyleSheet.hairlineWidth}
         borderRadius="$3"
@@ -76,6 +96,7 @@ const SignTextItem = ({ item }: { item: ISignedMessage }) => {
             {item.title}
           </SizableText>
           <IconButton
+            testID="setting-result-icon-btn"
             variant="tertiary"
             icon="Copy3Outline"
             size="small"
@@ -84,9 +105,10 @@ const SignTextItem = ({ item }: { item: ISignedMessage }) => {
         </XStack>
         <XStack justifyContent="space-between" p="$3">
           <TextArea
+            testID="setting-textarea"
             maxHeight="$24"
-            disabled
             editable={false}
+            scrollEnabled
             userSelect="none"
             value={
               item.contentType === 'json'
@@ -104,8 +126,6 @@ const SignTextItem = ({ item }: { item: ISignedMessage }) => {
               <NetworkAvatar size={16} networkId={item.networkId} />
             </Stack>
             <SizableText color="$textSubdued" size="$bodySmMedium">
-              {item.network.name}
-              {' • '}
               {utils.shortenAddress({ address: item.address })}
             </SizableText>
           </XStack>
@@ -131,24 +151,45 @@ const keyExtractor = (item: unknown) => {
 };
 
 export const SignText = () => {
-  const { sections, onEndReached } = useGetSignatureSections(async (params) =>
-    backgroundApiProxy.serviceSignature.getSignedMessages(params),
+  const { sections, isLoading, hasError, onRetry, onEndReached } =
+    useGetSignatureSections(async (params) =>
+      backgroundApiProxy.serviceSignature.getSignedMessages(params),
+    );
+
+  const listEmptyComponent = hasError ? (
+    <ListEmptyComponent onRetry={onRetry} />
+  ) : (
+    ListEmptyComponent
   );
 
   return (
-    <SectionList
+    <Tabs.SectionList
+      windowSize={platformEnv.isNativeAndroid ? 3 : undefined}
+      stickySectionHeadersEnabled={false}
       sections={sections}
       keyExtractor={keyExtractor}
-      estimatedItemSize={191}
-      ItemSeparatorComponent={null}
-      SectionSeparatorComponent={null}
+      // estimatedItemSize={191}
+      ItemSeparatorComponent={undefined}
+      SectionSeparatorComponent={undefined}
       renderSectionHeader={({ section }) => (
         <SectionList.SectionHeader
+          px={SETTINGS_PAGE_CONTENT_PADDING_X}
           title={(section as ISectionListData).title}
         />
       )}
       renderItem={({ item }) => <SignTextItem item={item} />}
-      ListEmptyComponent={ListEmptyComponent}
+      ListEmptyComponent={
+        isLoading ? (
+          <Skeleton.Group show>
+            <YStack px={SETTINGS_PAGE_CONTENT_PADDING_X} pt="$3" gap="$3">
+              <Skeleton w="100%" h="$24" />
+              <Skeleton w="100%" h="$24" />
+            </YStack>
+          </Skeleton.Group>
+        ) : (
+          listEmptyComponent
+        )
+      }
       onEndReached={onEndReached}
       onEndReachedThreshold={0.3}
     />

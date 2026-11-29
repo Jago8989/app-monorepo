@@ -1,9 +1,9 @@
-import { memo, useState } from 'react';
+import { useState } from 'react';
 
 import natsort from 'natsort';
 import { useIntl } from 'react-intl';
 
-import type { ISelectItem } from '@onekeyhq/components';
+import type { IInputProps, ISelectItem } from '@onekeyhq/components';
 import {
   Button,
   Dialog,
@@ -12,20 +12,24 @@ import {
   Select,
   Stack,
   Toast,
-  useDialogInstance,
 } from '@onekeyhq/components';
 import type { IDialogShowProps } from '@onekeyhq/components/src/composite/Dialog/type';
 import type { IDBIndexedAccount } from '@onekeyhq/kit-bg/src/dbs/local/types';
-// eslint-disable-next-line @typescript-eslint/no-restricted-imports
-import { v4CoinTypeToNetworkId } from '@onekeyhq/kit-bg/src/migrations/v4ToV5Migration/v4CoinTypeToNetworkId';
+import { v4CoinTypeToNetworkId } from '@onekeyhq/shared/src/consts/v4CoinTypeToNetworkId';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import { appLocale } from '@onekeyhq/shared/src/locale/appLocale';
+import type {
+  EChangeHistoryContentType,
+  EChangeHistoryEntityType,
+} from '@onekeyhq/shared/src/types/changeHistory';
 
 import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
 import { usePromiseResult } from '../../hooks/usePromiseResult';
+import { buildChangeHistoryInputAddon } from '../ChangeHistoryDialog/ChangeHistoryDialog';
 import { NetworkAvatar } from '../NetworkAvatar';
 
 import { MAX_LENGTH_ACCOUNT_NAME } from './renameConsts';
+
+import type { IntlShape } from 'react-intl';
 
 function V4AccountNameSelector({
   onChange,
@@ -37,7 +41,7 @@ function V4AccountNameSelector({
   const intl = useIntl();
   const [val] = useState('');
   const { result: items = [] } = usePromiseResult(async () => {
-    const accounts =
+    const { accounts } =
       await backgroundApiProxy.serviceAccount.getAccountsInSameIndexedAccountId(
         {
           indexedAccountId: indexedAccount.id,
@@ -56,7 +60,7 @@ function V4AccountNameSelector({
         };
         return item;
       })
-      .sort((a, b) =>
+      .toSorted((a, b) =>
         natsort({ insensitive: true })(a.networkId || '', b.networkId || ''),
       );
   }, [indexedAccount.id]);
@@ -64,6 +68,7 @@ function V4AccountNameSelector({
   return (
     <Stack pt="$2">
       <Select
+        testID="rename-dialog-item-select"
         sheetProps={{ snapPoints: [80], snapPointsMode: 'percent' }}
         floatingPanelProps={{
           maxHeight: 272,
@@ -71,6 +76,7 @@ function V4AccountNameSelector({
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
         renderTrigger={({ value, label, placeholder }) => (
           <Button
+            testID="rename-dialog-item-btn"
             size="small"
             alignSelf="flex-start"
             variant="tertiary"
@@ -92,19 +98,55 @@ function V4AccountNameSelector({
   );
 }
 
-function RenameInputWithNameSelector({
+export function RenameInputWithNameSelector({
   value,
   onChange,
-  maxLength = MAX_LENGTH_ACCOUNT_NAME,
+  onBlur,
+  hasError,
+  forceHasError,
+  validationErrorMessage,
+  validationErrorTestID,
+  maxLength = 8000,
+  description,
   indexedAccount,
   disabledMaxLengthLabel = false,
+  nameHistoryInfo,
+  inputTestID,
+  trimOuterWhitespace = false,
+  showSensitiveInfoWarning = true,
+  keyboardType,
+  autoCorrect,
+  autoCapitalize,
 }: {
   maxLength?: number;
   value?: string;
   onChange?: (val: string) => void;
+  // Injected by Form.Field; forwarding it lets react-hook-form re-validate
+  // on blur so a required error clears once a name is typed.
+  onBlur?: IInputProps['onBlur'];
+  hasError?: boolean;
+  forceHasError?: boolean;
+  validationErrorMessage?: string;
+  validationErrorTestID?: string;
+  description?: string;
   indexedAccount?: IDBIndexedAccount;
   disabledMaxLengthLabel: boolean;
+  nameHistoryInfo?: {
+    entityId: string;
+    entityType: EChangeHistoryEntityType;
+    contentType: EChangeHistoryContentType.Name;
+  };
+  inputTestID?: string;
+  trimOuterWhitespace?: boolean;
+  showSensitiveInfoWarning?: boolean;
+  keyboardType?: IInputProps['keyboardType'];
+  autoCorrect?: IInputProps['autoCorrect'];
+  autoCapitalize?: IInputProps['autoCapitalize'];
 }) {
+  const intl = useIntl();
+  const valueLength = trimOuterWhitespace
+    ? value?.trim().length || 0
+    : value?.length || 0;
   const { result: shouldShowV4AccountNameSelector } =
     usePromiseResult(async () => {
       if (indexedAccount) {
@@ -116,16 +158,34 @@ function RenameInputWithNameSelector({
       }
       return false;
     }, [indexedAccount]);
+
   return (
     <>
       <Stack>
         <Input
+          testID={inputTestID}
+          error={forceHasError ?? hasError}
           size="large"
           $gtMd={{ size: 'medium' }}
-          maxLength={maxLength}
+          maxLength={trimOuterWhitespace ? undefined : maxLength}
+          keyboardType={keyboardType}
+          autoCorrect={autoCorrect}
+          autoCapitalize={autoCapitalize}
           autoFocus
           value={value}
           onChangeText={onChange}
+          onBlur={onBlur}
+          flex={1}
+          addOns={
+            nameHistoryInfo?.entityId
+              ? [
+                  buildChangeHistoryInputAddon({
+                    changeHistoryInfo: nameHistoryInfo,
+                    onChange,
+                  }),
+                ]
+              : undefined
+          }
         />
         {shouldShowV4AccountNameSelector && indexedAccount ? (
           <V4AccountNameSelector
@@ -134,11 +194,29 @@ function RenameInputWithNameSelector({
           />
         ) : null}
       </Stack>
+      {validationErrorMessage ? (
+        <Form.FieldDescription
+          color="$textCritical"
+          testID={validationErrorTestID}
+        >
+          {validationErrorMessage}
+        </Form.FieldDescription>
+      ) : null}
+      {showSensitiveInfoWarning ? (
+        <Form.FieldDescription>
+          {intl.formatMessage({
+            id: ETranslations.account_name_form_helper_text,
+          })}
+        </Form.FieldDescription>
+      ) : null}
       {disabledMaxLengthLabel ? null : (
-        <Form.FieldDescription textAlign="right">{`${
-          value?.length || 0
-        }/${maxLength}`}</Form.FieldDescription>
+        <Form.FieldDescription textAlign="right">{`${valueLength}/${
+          maxLength ?? ''
+        }`}</Form.FieldDescription>
       )}
+      {description ? (
+        <Form.FieldDescription>{description}</Form.FieldDescription>
+      ) : null}
     </>
   );
 }
@@ -147,19 +225,31 @@ export const showRenameDialog = (
   name: string,
   {
     onSubmit,
-    maxLength = 80,
+    maxLength = MAX_LENGTH_ACCOUNT_NAME,
     indexedAccount,
     disabledMaxLengthLabel = false,
+    nameHistoryInfo,
+    inputTestID,
+    confirmTestID,
+    intl,
     ...dialogProps
   }: IDialogShowProps & {
     indexedAccount?: IDBIndexedAccount;
     maxLength?: number;
     onSubmit: (name: string) => Promise<void>;
     disabledMaxLengthLabel?: boolean;
+    nameHistoryInfo?: {
+      entityId: string;
+      entityType: EChangeHistoryEntityType;
+      contentType: EChangeHistoryContentType.Name;
+    };
+    inputTestID?: string;
+    confirmTestID?: string;
+    intl: IntlShape;
   },
 ) =>
   Dialog.show({
-    title: appLocale.intl.formatMessage({ id: ETranslations.global_rename }),
+    title: intl.formatMessage({ id: ETranslations.global_rename }),
     renderContent: (
       <Dialog.Form formProps={{ values: { name } }}>
         <Dialog.FormField
@@ -167,9 +257,17 @@ export const showRenameDialog = (
           rules={{
             required: {
               value: true,
-              message: appLocale.intl.formatMessage({
+              message: intl.formatMessage({
                 id: ETranslations.form_rename_error_empty,
               }),
+            },
+            validate: (value: string) => {
+              if (!value?.trim()) {
+                return intl.formatMessage({
+                  id: ETranslations.form_rename_error_empty,
+                });
+              }
+              return true;
             },
           }}
         >
@@ -177,6 +275,8 @@ export const showRenameDialog = (
             maxLength={maxLength}
             indexedAccount={indexedAccount}
             disabledMaxLengthLabel={disabledMaxLengthLabel}
+            nameHistoryInfo={nameHistoryInfo}
+            inputTestID={inputTestID}
           />
         </Dialog.FormField>
       </Dialog.Form>
@@ -187,10 +287,18 @@ export const showRenameDialog = (
       // fix toast dropped frames
       await close();
       Toast.success({
-        title: appLocale.intl.formatMessage({
+        title: intl.formatMessage({
           id: ETranslations.feedback_change_saved,
         }),
       });
     },
     ...dialogProps,
+    ...(confirmTestID
+      ? {
+          confirmButtonProps: {
+            ...dialogProps.confirmButtonProps,
+            testID: confirmTestID,
+          },
+        }
+      : {}),
   });

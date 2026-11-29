@@ -1,44 +1,81 @@
-import type { PropsWithChildren } from 'react';
-import { useCallback, useMemo, useState } from 'react';
+import type { PropsWithChildren, ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
+import { StyleSheet } from 'react-native';
+import { useDebouncedCallback } from 'use-debounce';
 
+import type { IDialogInstance } from '@onekeyhq/components';
 import {
+  Accordion,
   Alert,
   Dialog,
+  Divider,
+  Icon,
+  IconButton,
   Image,
   NumberSizeableText,
   Page,
+  Popover,
   SizableText,
+  Stack,
   XStack,
+  YStack,
 } from '@onekeyhq/components';
+import {
+  ANIMATE_ONLY_OPACITY,
+  ANIMATE_ONLY_TRANSFORM,
+} from '@onekeyhq/components/src/utils/animationConstants';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
-import { AmountInput } from '@onekeyhq/kit/src/components/AmountInput';
-import { useSendConfirm } from '@onekeyhq/kit/src/hooks/useSendConfirm';
+import {
+  PercentageStageOnKeyboard,
+  calcPercentBalance,
+} from '@onekeyhq/kit/src/components/PercentageStageOnKeyboard';
+import { useAmountInputFocus } from '@onekeyhq/kit/src/components/PercentageStageOnKeyboard/useAmountInputFocus';
+import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
+import { useRouteIsFocused as useIsFocused } from '@onekeyhq/kit/src/hooks/useRouteIsFocused';
+import { useSignatureConfirm } from '@onekeyhq/kit/src/hooks/useSignatureConfirm';
+import { useEarnActions } from '@onekeyhq/kit/src/states/jotai/contexts/earn/actions';
+import { validateAmountInput } from '@onekeyhq/kit/src/utils/validateAmountInput';
+import {
+  formatApy,
+  formatStakingDistanceToNowStrict,
+} from '@onekeyhq/kit/src/views/Staking/components/utils';
 import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type { IApproveInfo } from '@onekeyhq/kit-bg/src/vaults/types';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import earnUtils from '@onekeyhq/shared/src/utils/earnUtils';
+import { getEarnProviderDisplayName } from '@onekeyhq/shared/types/earn/earnProvider.constants';
+import { EApproveType } from '@onekeyhq/shared/types/staking';
 import type {
+  IApproveConfirmFnParams,
   IEarnEstimateFeeResp,
-  IStakeProtocolDetails,
+  IEarnPermit2ApproveSignData,
+  IEarnTokenItem,
+  IProtocolInfo,
 } from '@onekeyhq/shared/types/staking';
 import type { IToken } from '@onekeyhq/shared/types/token';
 
+import { useEarnEventActive } from '../../hooks/useEarnEventActive';
+import { useEarnPermitApprove } from '../../hooks/useEarnPermitApprove';
+import { useFalconEventEndedDialog } from '../../hooks/useFalconEventEndedDialog';
 import { useTrackTokenAllowance } from '../../hooks/useUtilsHooks';
-import { capitalizeString, countDecimalPlaces } from '../../utils/utils';
-import { CalculationList, CalculationListItem } from '../CalculationList';
-import { StakeShouldUnderstand } from '../EarnShouldUnderstand';
+import { countDecimalPlaces } from '../../utils/utils';
+import { CalculationListItem } from '../CalculationList';
 import {
   EstimateNetworkFee,
-  calcDaysSpent,
   useShowStakeEstimateGasAlert,
 } from '../EstimateNetworkFee';
+import { ProtocolApyRewards } from '../ProtocolDetails/ProtocolApyRewards';
+import { EStakeProgressStep, StakeProgress } from '../StakeProgress';
+import { StakingAmountInput } from '../StakingAmountInput';
 import StakingFormWrapper from '../StakingFormWrapper';
-import { ValuePriceListItem } from '../ValuePriceListItem';
+import { TradeOrBuy } from '../TradeOrBuy';
 
 type IApproveBaseStakeProps = {
-  details: IStakeProtocolDetails;
-
   price: string;
   balance: string;
   token: IToken;
@@ -60,16 +97,25 @@ type IApproveBaseStakeProps = {
   estReceiveToken?: string;
   estReceiveTokenRate?: string;
 
-  estimateFeeResp?: IEarnEstimateFeeResp;
-
   providerName?: string;
   providerLogo?: string;
-  onConfirm?: (amount: string) => Promise<void>;
+  eventEndTime?: number;
+  approveType?: EApproveType;
+  apys?: IProtocolInfo['apys'];
+  activeBalance?: string;
+  rewardAssets?: Record<string, IEarnTokenItem>;
+  poolFee?: string;
+  onConfirm?: (params: IApproveConfirmFnParams) => Promise<void>;
 };
 
-export const ApproveBaseStake = ({
-  details,
+type ITokenAnnualReward = {
+  amount: string;
+  fiatValue?: string;
+  token: IToken;
+  suffix?: string;
+};
 
+export function ApproveBaseStake({
   price,
   balance,
   token,
@@ -77,35 +123,49 @@ export const ApproveBaseStake = ({
   decimals,
   minAmount = '0',
   currentAllowance = '0',
-  providerName,
+  providerName = '',
   providerLogo,
   onConfirm,
   approveTarget,
-
-  providerLabel,
-  estimateFeeResp,
+  eventEndTime,
   showEstReceive,
   estReceiveToken,
   estReceiveTokenRate = '1',
-}: PropsWithChildren<IApproveBaseStakeProps>) => {
+  approveType,
+  activeBalance: _activeBalance,
+  apys,
+  rewardAssets,
+  poolFee,
+}: PropsWithChildren<IApproveBaseStakeProps>) {
+  const { isAmountFocused, onAmountFocusChange } = useAmountInputFocus();
   const intl = useIntl();
   const showEstimateGasAlert = useShowStakeEstimateGasAlert();
-  const { navigationToSendConfirm } = useSendConfirm({
+  const { navigationToTxConfirm } = useSignatureConfirm({
     accountId: approveTarget.accountId,
     networkId: approveTarget.networkId,
   });
-  const [loading, setLoading] = useState<boolean>(false);
+  const network = usePromiseResult(
+    () =>
+      backgroundApiProxy.serviceNetwork.getNetwork({
+        networkId: approveTarget.networkId,
+      }),
+    [approveTarget.networkId],
+  ).result;
+  const { isEventActive } = useEarnEventActive(eventEndTime);
   const [approving, setApproving] = useState<boolean>(false);
   const {
     allowance,
     loading: loadingAllowance,
     trackAllowance,
+    fetchAllowanceResponse,
   } = useTrackTokenAllowance({
+    providerName,
     accountId: approveTarget.accountId,
     networkId: approveTarget.networkId,
     tokenAddress: approveTarget.token.address,
     spenderAddress: approveTarget.spenderAddress,
     initialValue: currentAllowance,
+    approveType: approveType ?? EApproveType.Legacy,
   });
   const [amountValue, setAmountValue] = useState('');
   const [
@@ -114,34 +174,12 @@ export const ApproveBaseStake = ({
     },
   ] = useSettingsPersistAtom();
 
-  const onChangeAmountValue = useCallback(
-    (value: string) => {
-      const valueBN = new BigNumber(value);
-      if (valueBN.isNaN()) {
-        if (value === '') {
-          setAmountValue('');
-        }
-        return;
-      }
-      const isOverflowDecimals = Boolean(
-        decimals &&
-          Number(decimals) > 0 &&
-          countDecimalPlaces(value) > decimals,
-      );
-      if (isOverflowDecimals) {
-        setAmountValue((oldValue) => oldValue);
-      } else {
-        setAmountValue(value);
-      }
-    },
-    [decimals],
-  );
+  const [estimateFeeResp, setEstimateFeeResp] = useState<
+    undefined | IEarnEstimateFeeResp
+  >();
 
-  const currentValue = useMemo<string | undefined>(() => {
-    const amountValueBn = new BigNumber(amountValue);
-    if (amountValueBn.isNaN()) return undefined;
-    return amountValueBn.multipliedBy(price).toFixed();
-  }, [amountValue, price]);
+  const { getPermitSignature } = useEarnPermitApprove();
+  const { getPermitCache, updatePermitCache } = useEarnActions().current;
 
   const isInsufficientBalance = useMemo<boolean>(
     () => new BigNumber(amountValue).gt(balance),
@@ -167,29 +205,613 @@ export const ApproveBaseStake = ({
     );
   }, [amountValue, isInsufficientBalance, isLessThanMinAmount]);
 
-  const isApprove = useMemo(() => {
+  const usePermit2Approve = approveType === EApproveType.Permit;
+  const permitSignatureRef = useRef<string | undefined>(undefined);
+  const permit2DataRef = useRef<IEarnPermit2ApproveSignData | undefined>(
+    undefined,
+  );
+
+  const isFocus = useIsFocused();
+
+  const { showFalconEventEndedDialog } = useFalconEventEndedDialog({
+    providerName,
+    eventEndTime,
+    weeklyNetApyWithoutFee: apys?.weeklyNetApyWithoutFee,
+  });
+
+  const shouldApprove = useMemo(() => {
+    if (!isFocus) {
+      return true;
+    }
     const amountValueBN = BigNumber(amountValue);
     const allowanceBN = new BigNumber(allowance);
+
+    permitSignatureRef.current = undefined;
+    permit2DataRef.current = undefined;
+    if (usePermit2Approve) {
+      // Check permit cache first
+      const permitCache = getPermitCache({
+        providerName,
+        approveSpenderAddress: earnUtils.resolveEarnAllowanceSpenderAddress({
+          providerName,
+          networkId: approveTarget.networkId,
+          approveType,
+          approveSpenderAddress: approveTarget.spenderAddress,
+        }),
+        accountId: approveTarget.accountId,
+        networkId: approveTarget.networkId,
+        tokenAddress: token.address,
+        amount: amountValue,
+      });
+      if (permitCache) {
+        permitSignatureRef.current = permitCache.signature;
+        permit2DataRef.current = permitCache.permit2Data;
+        return false;
+      }
+    }
+
     return !amountValueBN.isNaN() && allowanceBN.lt(amountValue);
-  }, [amountValue, allowance]);
+  }, [
+    isFocus,
+    token,
+    amountValue,
+    allowance,
+    usePermit2Approve,
+    getPermitCache,
+    providerName,
+    approveType,
+    approveTarget.spenderAddress,
+    approveTarget.accountId,
+    approveTarget.networkId,
+  ]);
+
+  const fetchEstimateFeeResp = useCallback(
+    async (amount?: string) => {
+      if (!amount) {
+        return undefined;
+      }
+      const amountNumber = BigNumber(amount);
+      if (amountNumber.isZero() || amountNumber.isNaN()) {
+        return;
+      }
+
+      const permitParams: {
+        approveType?: 'permit';
+        permitSignature?: string;
+      } = {};
+
+      if (usePermit2Approve) {
+        if (shouldApprove) {
+          return undefined;
+        }
+
+        permitParams.approveType = 'permit';
+
+        if (permitSignatureRef.current) {
+          const amountBN = BigNumber(amount);
+          const allowanceBN = BigNumber(allowance);
+          if (amountBN.gt(allowanceBN)) {
+            permitParams.permitSignature = permitSignatureRef.current;
+          }
+        }
+      }
+
+      const account = await backgroundApiProxy.serviceAccount.getAccount({
+        accountId: approveTarget.accountId,
+        networkId: approveTarget.networkId,
+      });
+      const resp = await backgroundApiProxy.serviceStaking.estimateFee({
+        networkId: approveTarget.networkId,
+        provider: providerName,
+        symbol: token.symbol,
+        action: shouldApprove ? 'approve' : 'stake',
+        amount: amountNumber.toFixed(),
+        protocolVault: earnUtils.shouldSendEarnProtocolVault({ providerName })
+          ? approveTarget.spenderAddress
+          : undefined,
+        accountAddress: account?.address,
+        ...permitParams,
+      });
+      return resp;
+    },
+    [
+      allowance,
+      approveTarget.accountId,
+      approveTarget.networkId,
+      approveTarget.spenderAddress,
+      providerName,
+      shouldApprove,
+      token.symbol,
+      usePermit2Approve,
+    ],
+  );
+
+  const debouncedFetchEstimateFeeResp = useDebouncedCallback(
+    async (amount?: string) => {
+      const resp = await fetchEstimateFeeResp(amount);
+      setEstimateFeeResp(resp);
+    },
+    350,
+  );
+
+  const prevShouldApproveRef = useRef<boolean>(undefined);
+  useEffect(() => {
+    const amountValueBN = new BigNumber(amountValue);
+    // Check if shouldApprove transitioned from true to false and amount is valid
+    if (
+      prevShouldApproveRef.current === true &&
+      !shouldApprove &&
+      !amountValueBN.isNaN() &&
+      amountValueBN.gt(0)
+    ) {
+      void debouncedFetchEstimateFeeResp(amountValue);
+    }
+    prevShouldApproveRef.current = shouldApprove;
+  }, [shouldApprove, amountValue, debouncedFetchEstimateFeeResp]);
+
+  const onChangeAmountValue = useCallback(
+    (value: string) => {
+      if (!validateAmountInput(value, decimals)) {
+        return;
+      }
+      const valueBN = new BigNumber(value);
+      if (valueBN.isNaN()) {
+        if (value === '') {
+          setAmountValue('');
+          void debouncedFetchEstimateFeeResp();
+        }
+        return;
+      }
+      const isOverflowDecimals = Boolean(
+        decimals &&
+        Number(decimals) > 0 &&
+        countDecimalPlaces(value) > decimals,
+      );
+      if (isOverflowDecimals) {
+        // setAmountValue((oldValue) => oldValue);
+      } else {
+        setAmountValue(value);
+        void debouncedFetchEstimateFeeResp(value);
+      }
+    },
+    [decimals, debouncedFetchEstimateFeeResp],
+  );
+
+  const currentValue = useMemo<string | undefined>(() => {
+    const amountValueBn = new BigNumber(amountValue);
+    if (amountValueBn.isNaN()) return undefined;
+    return amountValueBn.multipliedBy(price).toFixed();
+  }, [amountValue, price]);
 
   const onConfirmText = useMemo(() => {
-    if (isApprove) {
+    if (shouldApprove) {
       return intl.formatMessage(
-        { id: ETranslations.form__approve_str },
-        { amount: amountValue, symbol: token.symbol.toUpperCase() },
+        {
+          id: usePermit2Approve
+            ? ETranslations.earn_approve_deposit
+            : ETranslations.global_approve,
+        },
+        { amount: amountValue, symbol: token.symbol },
       );
     }
-    return intl.formatMessage({ id: ETranslations.earn_stake });
-  }, [isApprove, token, amountValue, intl]);
+    return intl.formatMessage({ id: ETranslations.earn_deposit });
+  }, [shouldApprove, intl, usePermit2Approve, amountValue, token.symbol]);
 
-  const onApprove = useCallback(async () => {
-    setApproving(true);
+  const onMax = useCallback(() => {
+    onChangeAmountValue(balance);
+  }, [onChangeAmountValue, balance]);
+
+  const onSelectPercentageStage = useCallback(
+    (percent: number) => {
+      onChangeAmountValue(
+        calcPercentBalance({
+          balance,
+          percent,
+          decimals,
+        }),
+      );
+    },
+    [balance, decimals, onChangeAmountValue],
+  );
+
+  const estimatedAnnualRewards = useMemo<ITokenAnnualReward[]>(() => {
+    const amountBN = new BigNumber(amountValue);
+    if (amountBN.isNaN() || amountBN.lte(0)) return [];
+
+    const rewards: ITokenAnnualReward[] = [];
+
+    if (apys) {
+      // handle base token reward
+      const isFalconProvider = earnUtils.isFalconProvider({
+        providerName,
+      });
+      const baseRateBN = new BigNumber(
+        isFalconProvider
+          ? (apys?.weeklyNetApyWithoutFee ?? 0)
+          : (apys?.rate ?? 0),
+      );
+      if (baseRateBN.gt(0)) {
+        let baseAmount = amountBN.multipliedBy(baseRateBN).dividedBy(100);
+        if (isFalconProvider) {
+          baseAmount = baseAmount.dividedBy(365);
+        }
+
+        let suffix: string | undefined;
+        if (
+          earnUtils.isFalconProvider({
+            providerName,
+          }) &&
+          isEventActive
+        ) {
+          suffix = `+ ${intl.formatMessage({
+            id: ETranslations.explore_badge_airdrop,
+          })}`;
+        }
+
+        rewards.push({
+          amount: baseAmount.toFixed(),
+          fiatValue: new BigNumber(price).gt(0)
+            ? baseAmount.multipliedBy(price).toFixed()
+            : undefined,
+          token,
+          suffix,
+        });
+      }
+
+      // handle extra token reward
+      const { rewards: extraRewards } = apys;
+      if (extraRewards && rewardAssets) {
+        Object.entries(extraRewards).forEach(([tokenAddress, apy]) => {
+          const rewardToken = rewardAssets?.[tokenAddress];
+          const apyBN = new BigNumber(apy);
+          if (rewardToken && apyBN.gt(0)) {
+            const rewardAmount = amountBN
+              .multipliedBy(price)
+              .multipliedBy(apyBN)
+              .dividedBy(100)
+              .dividedBy(rewardToken.price);
+
+            rewards.push({
+              amount: rewardAmount.toFixed(),
+              token: rewardToken.info,
+              fiatValue: new BigNumber(rewardToken.price).gt(0)
+                ? rewardAmount.multipliedBy(rewardToken.price).toFixed()
+                : undefined,
+            });
+          }
+        });
+      }
+    } else {
+      // handle single token reward
+      const aprBN = new BigNumber(apr ?? 0);
+      if (aprBN.gt(0)) {
+        const rewardAmount = amountBN.multipliedBy(aprBN).dividedBy(100);
+
+        rewards.push({
+          amount: rewardAmount.toFixed(),
+          fiatValue: new BigNumber(price).gt(0)
+            ? rewardAmount.multipliedBy(price).toFixed()
+            : undefined,
+          token,
+        });
+      }
+    }
+
+    return rewards;
+  }, [
+    amountValue,
+    apys,
+    providerName,
+    rewardAssets,
+    isEventActive,
+    price,
+    token,
+    intl,
+    apr,
+  ]);
+
+  const totalAnnualRewardsFiatValue = useMemo(() => {
+    if (!estimatedAnnualRewards.length) return undefined;
+
+    return estimatedAnnualRewards
+      .reduce((total, reward) => {
+        if (reward.fiatValue) {
+          return total.plus(reward.fiatValue);
+        }
+        return total;
+      }, new BigNumber(0))
+      .toFixed();
+  }, [estimatedAnnualRewards]);
+
+  const daysSpent = useMemo(() => {
+    if (estimateFeeResp?.coverFeeSeconds) {
+      return formatStakingDistanceToNowStrict(estimateFeeResp.coverFeeSeconds);
+    }
+  }, [estimateFeeResp?.coverFeeSeconds]);
+
+  const checkEstimateGasAlert = useCallback(
+    async (onNext: () => Promise<void>) => {
+      if (!totalAnnualRewardsFiatValue || usePermit2Approve) {
+        return onNext();
+      }
+
+      setApproving(true);
+
+      const response = await fetchEstimateFeeResp(amountValue);
+
+      setApproving(false);
+      if (!response) {
+        return onNext();
+      }
+      const daySpent = Number(response?.coverFeeSeconds || 0) / 3600 / 24;
+
+      if (!daySpent || daySpent <= 5) {
+        return onNext();
+      }
+
+      showEstimateGasAlert({
+        daysConsumed: formatStakingDistanceToNowStrict(
+          response.coverFeeSeconds,
+        ),
+        estFiatValue: response.feeFiatValue,
+        onConfirm: async (dialogInstance: IDialogInstance) => {
+          await dialogInstance.close();
+          await onNext();
+        },
+      });
+    },
+    [
+      totalAnnualRewardsFiatValue,
+      usePermit2Approve,
+      fetchEstimateFeeResp,
+      amountValue,
+      showEstimateGasAlert,
+    ],
+  );
+
+  const onSubmit = useCallback(async () => {
+    const handleConfirm = async () => {
+      const needsPermit =
+        usePermit2Approve && new BigNumber(amountValue).gt(allowance);
+      try {
+        await onConfirm?.({
+          amount: amountValue,
+          approveType,
+          permitSignature: needsPermit ? permitSignatureRef.current : undefined,
+          unsignedMessage: needsPermit ? permit2DataRef.current : undefined,
+        });
+      } catch (error) {
+        console.error('Transaction error:', error);
+      }
+    };
+
+    // Wait for the dialog confirmation if it's shown
+    await showFalconEventEndedDialog();
+
+    if (!usePermit2Approve || (usePermit2Approve && !shouldApprove)) {
+      await checkEstimateGasAlert(handleConfirm);
+      return;
+    }
+
+    void handleConfirm();
+  }, [
+    showFalconEventEndedDialog,
+    allowance,
+    usePermit2Approve,
+    shouldApprove,
+    onConfirm,
+    amountValue,
+    approveType,
+    checkEstimateGasAlert,
+  ]);
+
+  const showStakeProgressRef = useRef<Record<string, boolean>>({});
+
+  const resetUSDTApproveValue = useCallback(async () => {
     const account = await backgroundApiProxy.serviceAccount.getAccount({
       accountId: approveTarget.accountId,
       networkId: approveTarget.networkId,
     });
-    await navigationToSendConfirm({
+    const approveResetInfo: IApproveInfo = {
+      owner: account.address,
+      spender: approveTarget.spenderAddress,
+      amount: '0',
+      isMax: false,
+      tokenInfo: {
+        ...token,
+        isNative: !!token.isNative,
+        name: token.name ?? token.symbol,
+      },
+    };
+    const approvesInfo = [approveResetInfo];
+    await navigationToTxConfirm({
+      approvesInfo,
+      onSuccess() {
+        // Poll for allowance updates until it becomes 0
+        const pollAllowanceUntilZero = async () => {
+          try {
+            let attempts = 0;
+            const maxAttempts = 10; // Prevent infinite polling
+            const pollInterval = 3000; // 3 seconds between polls
+
+            const checkAllowance = async () => {
+              // Fetch latest allowance
+              const allowanceInfo = await fetchAllowanceResponse();
+
+              if (allowanceInfo) {
+                // If allowance is now 0, stop polling
+                if (BigNumber(allowanceInfo.allowanceParsed).isZero()) {
+                  setApproving(false);
+                  return;
+                }
+              }
+
+              attempts += 1;
+
+              if (attempts < maxAttempts) {
+                setTimeout(checkAllowance, pollInterval);
+              } else {
+                setApproving(false);
+              }
+            };
+
+            // Start the recursive polling
+            setTimeout(checkAllowance, pollInterval);
+          } catch (error) {
+            console.error('Error polling for allowance:', error);
+            setApproving(false);
+          }
+        };
+
+        // Start polling for USDT reset
+        void pollAllowanceUntilZero();
+      },
+      onFail() {
+        setApproving(false);
+      },
+      onCancel() {
+        setApproving(false);
+      },
+    });
+  }, [
+    approveTarget.accountId,
+    approveTarget.networkId,
+    approveTarget.spenderAddress,
+    fetchAllowanceResponse,
+    navigationToTxConfirm,
+    token,
+  ]);
+
+  const showResetUSDTApproveValueDialog = useCallback(() => {
+    Dialog.show({
+      onConfirmText: intl.formatMessage({
+        id: ETranslations.global_continue,
+      }),
+      showExitButton: false,
+      dismissOnOverlayPress: false,
+      onCancel: () => {
+        setApproving(false);
+      },
+      onConfirm: () => {
+        void resetUSDTApproveValue();
+      },
+      title: intl.formatMessage({
+        id: ETranslations.swap_page_provider_approve_usdt_dialog_title,
+      }),
+      description: intl.formatMessage({
+        id: ETranslations.swap_page_provider_approve_usdt_dialog_content,
+      }),
+      icon: 'ErrorOutline',
+    });
+  }, [intl, resetUSDTApproveValue]);
+
+  const onApprove = useCallback(async () => {
+    setApproving(true);
+    let approveAllowance = allowance;
+    try {
+      const allowanceInfo = await fetchAllowanceResponse();
+      approveAllowance = allowanceInfo.allowanceParsed;
+    } catch (e) {
+      console.error(e);
+    }
+    permitSignatureRef.current = undefined;
+    permit2DataRef.current = undefined;
+    showStakeProgressRef.current[amountValue] = true;
+
+    const allowanceBN = BigNumber(approveAllowance);
+    const amountBN = BigNumber(amountValue);
+
+    if (earnUtils.isUSDTonETHNetwork(token)) {
+      if (allowanceBN.gt(0) && amountBN.gt(allowanceBN)) {
+        showResetUSDTApproveValueDialog();
+        return;
+      }
+    }
+
+    if (usePermit2Approve) {
+      const handlePermit2Approve = async () => {
+        try {
+          // Check permit cache first
+          const permitCache = getPermitCache({
+            providerName,
+            approveSpenderAddress: earnUtils.resolveEarnAllowanceSpenderAddress(
+              {
+                providerName,
+                networkId: approveTarget.networkId,
+                approveType,
+                approveSpenderAddress: approveTarget.spenderAddress,
+              },
+            ),
+            accountId: approveTarget.accountId,
+            networkId: approveTarget.networkId,
+            tokenAddress: token.address,
+            amount: amountValue,
+          });
+
+          if (permitCache) {
+            permitSignatureRef.current = permitCache.signature;
+            permit2DataRef.current = permitCache.permit2Data;
+            void onSubmit();
+            setApproving(false);
+            return;
+          }
+
+          const { signature, unsignedMessage } = await getPermitSignature({
+            networkId: approveTarget.networkId,
+            accountId: approveTarget.accountId,
+            token,
+            amountValue,
+            providerName,
+            vaultAddress: approveTarget.spenderAddress,
+          });
+          permitSignatureRef.current = signature;
+          permit2DataRef.current = unsignedMessage;
+
+          // Update permit cache
+          updatePermitCache({
+            providerName,
+            approveSpenderAddress: earnUtils.resolveEarnAllowanceSpenderAddress(
+              {
+                providerName,
+                networkId: approveTarget.networkId,
+                approveType,
+                approveSpenderAddress: approveTarget.spenderAddress,
+              },
+            ),
+            accountId: approveTarget.accountId,
+            networkId: approveTarget.networkId,
+            tokenAddress: token.address,
+            amount: amountValue,
+            signature,
+            permit2Data: unsignedMessage,
+            expiredAt: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
+          });
+
+          setTimeout(() => {
+            void debouncedFetchEstimateFeeResp(amountValue);
+          }, 200);
+
+          void onSubmit();
+          setApproving(false);
+        } catch (error: unknown) {
+          console.error('Permit sign error:', error);
+          defaultLogger.staking.page.permitSignError({
+            error: error instanceof Error ? error.message : String(error),
+          });
+          setApproving(false);
+        }
+      };
+
+      void checkEstimateGasAlert(handlePermit2Approve);
+      return;
+    }
+
+    const account = await backgroundApiProxy.serviceAccount.getAccount({
+      accountId: approveTarget.accountId,
+      networkId: approveTarget.networkId,
+    });
+
+    await navigationToTxConfirm({
       approvesInfo: [
         {
           owner: account.address,
@@ -201,6 +823,9 @@ export const ApproveBaseStake = ({
       onSuccess(data) {
         trackAllowance(data[0].decodedTx.txid);
         setApproving(false);
+        setTimeout(() => {
+          void debouncedFetchEstimateFeeResp(amountValue);
+        }, 200);
       },
       onFail() {
         setApproving(false);
@@ -209,106 +834,106 @@ export const ApproveBaseStake = ({
         setApproving(false);
       },
     });
-  }, [amountValue, approveTarget, navigationToSendConfirm, trackAllowance]);
-
-  const onMax = useCallback(() => {
-    onChangeAmountValue(balance);
-  }, [onChangeAmountValue, balance]);
-
-  const estAnnualRewardsState = useMemo(() => {
-    if (Number(amountValue) > 0 && Number(apr) > 0) {
-      const amountBN = BigNumber(amountValue)
-        .multipliedBy(apr ?? 0)
-        .dividedBy(100);
-      return {
-        amount: amountBN.toFixed(),
-        fiatValue:
-          Number(price) > 0
-            ? amountBN.multipliedBy(price).toFixed()
-            : undefined,
-      };
-    }
-  }, [amountValue, apr, price]);
-
-  const daysSpent = useMemo(() => {
-    if (estAnnualRewardsState?.fiatValue && estimateFeeResp?.feeFiatValue) {
-      return calcDaysSpent(
-        estAnnualRewardsState?.fiatValue,
-        estimateFeeResp.feeFiatValue,
-      );
-    }
-  }, [estimateFeeResp?.feeFiatValue, estAnnualRewardsState?.fiatValue]);
-
-  const onSubmit = useCallback(async () => {
-    const showDialog = () => {
-      Dialog.show({
-        renderIcon: (
-          <Image width="$14" height="$14" src={details.token.info.logoURI} />
-        ),
-        title: intl.formatMessage(
-          { id: ETranslations.earn_provider_asset_staking },
-          {
-            'provider': capitalizeString(details.provider.name.toLowerCase()),
-            'asset': details.token.info.symbol.toUpperCase(),
-          },
-        ),
-        renderContent: (
-          <StakeShouldUnderstand
-            provider={details.provider.name.toLowerCase()}
-            symbol={details.token.info.symbol.toLowerCase()}
-            apr={details.provider.apr}
-            updateFrequency={details.updateFrequency}
-            unstakingPeriod={details.unstakingPeriod}
-            receiveSymbol={details.rewardToken}
-          />
-        ),
-        onConfirm: async (inst) => {
-          try {
-            setLoading(true);
-            await inst.close();
-            await onConfirm?.(amountValue);
-          } finally {
-            setLoading(false);
-          }
-        },
-        onConfirmText: intl.formatMessage({ id: ETranslations.earn_stake }),
-        showCancelButton: false,
-      });
-    };
-    if (estAnnualRewardsState?.fiatValue && estimateFeeResp) {
-      const daySpent = calcDaysSpent(
-        estAnnualRewardsState.fiatValue,
-        estimateFeeResp.feeFiatValue,
-      );
-      if (daySpent && daySpent > 5) {
-        showEstimateGasAlert({
-          daysConsumed: daySpent,
-          estFiatValue: estimateFeeResp.feeFiatValue,
-          onConfirm: showDialog,
-        });
-        return;
-      }
-    }
-    showDialog();
   }, [
-    onConfirm,
+    allowance,
     amountValue,
-    estAnnualRewardsState,
-    estimateFeeResp,
-    showEstimateGasAlert,
-    details,
-    intl,
+    token,
+    usePermit2Approve,
+    approveTarget.accountId,
+    approveTarget.networkId,
+    approveTarget.spenderAddress,
+    approveTarget.token,
+    navigationToTxConfirm,
+    fetchAllowanceResponse,
+    showResetUSDTApproveValueDialog,
+    checkEstimateGasAlert,
+    getPermitCache,
+    getPermitSignature,
+    approveType,
+    providerName,
+    updatePermitCache,
+    onSubmit,
+    debouncedFetchEstimateFeeResp,
+    trackAllowance,
   ]);
 
+  const isShowStakeProgress =
+    !!amountValue &&
+    (shouldApprove || showStakeProgressRef.current[amountValue]);
+
+  const accordionContent = useMemo(() => {
+    const items: ReactElement[] = [];
+    if (Number(amountValue) <= 0) {
+      return items;
+    }
+    if (showEstReceive && estReceiveToken) {
+      items.push(
+        <CalculationListItem>
+          <CalculationListItem.Label
+            size="$bodyMd"
+            tooltip={intl.formatMessage({
+              id: ETranslations.earn_est_receive_tooltip,
+            })}
+          >
+            {intl.formatMessage({
+              id: ETranslations.earn_est_receive,
+            })}
+          </CalculationListItem.Label>
+          <NumberSizeableText
+            formatter="balance"
+            size="$bodyMdMedium"
+            formatterOptions={{ tokenSymbol: estReceiveToken }}
+          >
+            {BigNumber(amountValue).multipliedBy(estReceiveTokenRate).toFixed()}
+          </NumberSizeableText>
+        </CalculationListItem>,
+      );
+    }
+    if (estimateFeeResp && !usePermit2Approve) {
+      items.push(
+        <EstimateNetworkFee
+          labelTextProps={{
+            size: '$bodyMd',
+          }}
+          valueTextProps={{
+            size: '$bodyMdMedium',
+          }}
+          estimateFeeResp={estimateFeeResp}
+          isVisible={!!totalAnnualRewardsFiatValue}
+          onPress={() => {
+            showEstimateGasAlert({
+              daysConsumed: daysSpent,
+              estFiatValue: estimateFeeResp.feeFiatValue,
+            });
+          }}
+        />,
+      );
+    }
+    return items;
+  }, [
+    amountValue,
+    showEstReceive,
+    estReceiveToken,
+    estimateFeeResp,
+    usePermit2Approve,
+    intl,
+    estReceiveTokenRate,
+    totalAnnualRewardsFiatValue,
+    showEstimateGasAlert,
+    daysSpent,
+  ]);
+  const isAccordionTriggerDisabled = accordionContent.length === 0;
   return (
     <StakingFormWrapper>
-      <AmountInput
+      <StakingAmountInput
+        title={intl.formatMessage({ id: ETranslations.earn_deposit })}
         hasError={isInsufficientBalance || isLessThanMinAmount}
         value={amountValue}
         onChange={onChangeAmountValue}
         tokenSelectorTriggerProps={{
           selectedTokenImageUri: token.logoURI,
-          selectedTokenSymbol: token.symbol.toUpperCase(),
+          selectedTokenSymbol: token.symbol,
+          selectedNetworkImageUri: network?.logoURI,
         }}
         balanceProps={{
           value: balance,
@@ -322,7 +947,15 @@ export const ApproveBaseStake = ({
           currency: currentValue ? symbol : undefined,
         }}
         enableMaxAmount
+        usePercentageKeyboardAccessory
+        onAmountFocusChange={onAmountFocusChange}
+        onSelectPercentageStage={onSelectPercentageStage}
       />
+      {platformEnv.isDev ? (
+        <SizableText>{`allowance: ${allowance}, shouldApprove: ${
+          shouldApprove ? 'true' : 'false'
+        }`}</SizableText>
+      ) : null}
       {isLessThanMinAmount ? (
         <Alert
           icon="InfoCircleOutline"
@@ -342,94 +975,177 @@ export const ApproveBaseStake = ({
           })}
         />
       ) : null}
-      <CalculationList>
-        {estAnnualRewardsState ? (
-          <CalculationListItem>
-            <CalculationListItem.Label>
-              {intl.formatMessage({
-                id: ETranslations.earn_est_annual_rewards,
-              })}
-            </CalculationListItem.Label>
-            <CalculationListItem.Value>
-              <ValuePriceListItem
-                tokenSymbol={token.symbol}
-                fiatSymbol={symbol}
-                amount={estAnnualRewardsState.amount}
-                fiatValue={estAnnualRewardsState.fiatValue}
-              />
-            </CalculationListItem.Value>
-          </CalculationListItem>
-        ) : null}
-        {showEstReceive && estReceiveToken && Number(amountValue) > 0 ? (
-          <CalculationListItem>
-            <CalculationListItem.Label>
-              {intl.formatMessage({ id: ETranslations.earn_est_receive })}
-            </CalculationListItem.Label>
-            <CalculationListItem.Value>
-              <SizableText>
-                <NumberSizeableText
-                  formatter="balance"
-                  size="$bodyLgMedium"
-                  formatterOptions={{ tokenSymbol: estReceiveToken }}
-                >
-                  {BigNumber(amountValue)
-                    .multipliedBy(estReceiveTokenRate)
-                    .toFixed()}
-                </NumberSizeableText>
-              </SizableText>
-            </CalculationListItem.Value>
-          </CalculationListItem>
-        ) : null}
+      <YStack
+        p="$3.5"
+        pt="$5"
+        borderRadius="$3"
+        borderWidth={StyleSheet.hairlineWidth}
+        borderColor="$borderSubdued"
+      >
         {apr && Number(apr) > 0 ? (
-          <CalculationListItem>
-            <CalculationListItem.Label>
-              {intl.formatMessage({ id: ETranslations.global_apr })}
-            </CalculationListItem.Label>
-            <CalculationListItem.Value color="$textSuccess">{`${apr}%`}</CalculationListItem.Value>
-          </CalculationListItem>
+          <XStack gap="$1" ai="center">
+            <SizableText color="$textSuccess" size="$headingLg">
+              {`${formatApy(apr)}% APY`}
+            </SizableText>
+            {apys ? (
+              <Popover
+                floatingPanelProps={{
+                  w: 320,
+                }}
+                title={intl.formatMessage({
+                  id: ETranslations.earn_rewards,
+                })}
+                renderTrigger={
+                  <IconButton
+                    testID="staking-icon-btn"
+                    icon="CoinsAddOutline"
+                    size="small"
+                    variant="tertiary"
+                  />
+                }
+                renderContent={
+                  <ProtocolApyRewards
+                    providerName={providerName}
+                    apys={apys}
+                    eventEndTime={eventEndTime}
+                    poolFee={poolFee}
+                    rewardAssets={rewardAssets}
+                  />
+                }
+                placement="top"
+              />
+            ) : null}
+          </XStack>
         ) : null}
-        {providerName && providerLogo ? (
-          <CalculationListItem>
-            <CalculationListItem.Label>
-              {providerLabel ??
-                intl.formatMessage({ id: ETranslations.global_protocol })}
-            </CalculationListItem.Label>
-            <CalculationListItem.Value>
-              <XStack gap="$2" alignItems="center">
-                <Image
-                  width="$5"
-                  height="$5"
-                  src={providerLogo}
-                  borderRadius="$2"
-                />
-                <SizableText size="$bodyLgMedium">
-                  {capitalizeString(providerName)}
-                </SizableText>
-              </XStack>
-            </CalculationListItem.Value>
-          </CalculationListItem>
-        ) : null}
-        {estimateFeeResp ? (
-          <EstimateNetworkFee
-            estimateFeeResp={estimateFeeResp}
-            isVisible={!!estAnnualRewardsState?.fiatValue}
-            onPress={() => {
-              showEstimateGasAlert({
-                daysConsumed: daysSpent,
-                estFiatValue: estimateFeeResp.feeFiatValue,
-              });
+        <Divider mt="$3.5" mb="$5" />
+
+        <Accordion
+          overflow="hidden"
+          width="100%"
+          type="single"
+          collapsible
+          defaultValue=""
+        >
+          <Accordion.Item value="staking-accordion-content">
+            <Accordion.Trigger
+              unstyled
+              flexDirection="row"
+              alignItems="center"
+              alignSelf="flex-start"
+              px="$1"
+              mx="$-1"
+              width="100%"
+              justifyContent="space-between"
+              borderWidth={0}
+              bg="$transparent"
+              userSelect="none"
+              borderRadius="$1"
+              cursor={isAccordionTriggerDisabled ? 'not-allowed' : 'pointer'}
+              disabled={isAccordionTriggerDisabled}
+            >
+              {({ open }: { open: boolean }) => (
+                <>
+                  <XStack gap="$1.5" alignItems="center">
+                    <Image
+                      width="$5"
+                      height="$5"
+                      src={providerLogo}
+                      borderRadius="$2"
+                    />
+                    <SizableText size="$bodyMd">
+                      {getEarnProviderDisplayName(providerName || '')}
+                    </SizableText>
+                  </XStack>
+                  <XStack>
+                    {isAccordionTriggerDisabled ? undefined : (
+                      <SizableText color="$textSubdued" size="$bodyMd">
+                        {intl.formatMessage({
+                          id: ETranslations.global_details,
+                        })}
+                      </SizableText>
+                    )}
+                    <YStack
+                      transition="quick"
+                      animateOnly={ANIMATE_ONLY_TRANSFORM}
+                      rotate={
+                        open && !isAccordionTriggerDisabled ? '180deg' : '0deg'
+                      }
+                      left="$2"
+                    >
+                      <Icon
+                        name="ChevronDownSmallOutline"
+                        color={
+                          isAccordionTriggerDisabled
+                            ? '$iconDisabled'
+                            : '$iconSubdued'
+                        }
+                        size="$5"
+                      />
+                    </YStack>
+                  </XStack>
+                </>
+              )}
+            </Accordion.Trigger>
+            <Accordion.HeightAnimator transition="quick">
+              <Accordion.Content
+                transition="quick"
+                animateOnly={ANIMATE_ONLY_OPACITY}
+                exitStyle={{ opacity: 0 }}
+                px={0}
+                pb={0}
+                pt="$3.5"
+                gap="$2.5"
+              >
+                {accordionContent}
+              </Accordion.Content>
+            </Accordion.HeightAnimator>
+          </Accordion.Item>
+        </Accordion>
+        <TradeOrBuy
+          token={token}
+          accountId={approveTarget.accountId}
+          networkId={approveTarget.networkId}
+        />
+      </YStack>
+      <Page.Footer>
+        <Stack
+          bg="$bgApp"
+          flexDirection="column"
+          $gtMd={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            jc: 'space-between',
+          }}
+        >
+          <Stack pl="$5" $md={{ pt: '$5' }}>
+            {isShowStakeProgress ? (
+              <StakeProgress
+                approveType={approveType ?? EApproveType.Legacy}
+                currentStep={
+                  isDisable || shouldApprove
+                    ? EStakeProgressStep.approve
+                    : EStakeProgressStep.deposit
+                }
+              />
+            ) : null}
+          </Stack>
+
+          <Page.FooterActions
+            onConfirmText={onConfirmText}
+            confirmButtonProps={{
+              onPress: shouldApprove ? onApprove : onSubmit,
+              loading: loadingAllowance || approving,
+              disabled: isDisable,
             }}
           />
-        ) : null}
-      </CalculationList>
-      <Page.Footer
-        onConfirmText={onConfirmText}
-        confirmButtonProps={{
-          onPress: isApprove ? onApprove : onSubmit,
-          loading: loading || loadingAllowance || approving,
-          disabled: isDisable,
-        }}
-      />
+        </Stack>
+        {platformEnv.isNativeIOSPhone ? null : (
+          <PercentageStageOnKeyboard
+            isAmountFocused={isAmountFocused}
+            onSelectPercentageStage={onSelectPercentageStage}
+          />
+        )}
+      </Page.Footer>
     </StakingFormWrapper>
   );
-};
+}

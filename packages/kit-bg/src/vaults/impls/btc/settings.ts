@@ -11,6 +11,7 @@ import {
   INDEX_PLACEHOLDER,
 } from '@onekeyhq/shared/src/engine/engineConsts';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { EHardwareVendor } from '@onekeyhq/shared/types/device';
 import { EEarnProviderEnum } from '@onekeyhq/shared/types/earn';
 
 import { EDBAccountType } from '../../../dbs/local/consts';
@@ -30,18 +31,6 @@ export type IAccountDeriveInfoMapBtc = IAccountDeriveInfoMapBase & {
 export type IAccountDeriveTypesBtc = keyof IAccountDeriveInfoMapBtc;
 
 const accountDeriveInfo: IAccountDeriveInfoMapBtc = {
-  default: {
-    namePrefix: 'BTC Nested SegWit',
-    label: 'Nested SegWit',
-    template: `m/49'/${COINTYPE_BTC}'/${INDEX_PLACEHOLDER}'/0/0`,
-    coinType: COINTYPE_BTC,
-    coinName: COINNAME_BTC,
-    addressEncoding: EAddressEncodings.P2SH_P2WPKH,
-    descI18n: {
-      id: ETranslations.p2wpkh_desc,
-      data: {},
-    },
-  },
   BIP86: {
     namePrefix: 'BTC Taproot',
     label: 'Taproot',
@@ -54,6 +43,20 @@ const accountDeriveInfo: IAccountDeriveInfoMapBtc = {
       data: {},
     },
   },
+
+  default: {
+    namePrefix: 'BTC Nested SegWit',
+    label: 'Nested SegWit',
+    template: `m/49'/${COINTYPE_BTC}'/${INDEX_PLACEHOLDER}'/0/0`,
+    coinType: COINTYPE_BTC,
+    coinName: COINNAME_BTC,
+    addressEncoding: EAddressEncodings.P2SH_P2WPKH,
+    descI18n: {
+      id: ETranslations.p2wpkh_desc,
+      data: {},
+    },
+  },
+
   BIP84: {
     namePrefix: 'BTC Native SegWit',
     label: 'Native SegWit',
@@ -92,6 +95,12 @@ const settings: IVaultSettings = {
   watchingAccountEnabled: true,
   qrAccountEnabled: true,
 
+  supportedThirdPartyVendors: [
+    EHardwareVendor.ledger,
+    EHardwareVendor.trezor,
+    EHardwareVendor.keystone,
+  ],
+
   publicKeyExportEnabled: true,
 
   supportExportedSecretKeys: [
@@ -105,7 +114,8 @@ const settings: IVaultSettings = {
   nonceRequired: false,
   feeUTXORequired: true,
   editFeeEnabled: true,
-  replaceTxEnabled: false,
+  replaceTxEnabled: true,
+  coinControlEnabled: true,
   estimatedFeePollingInterval: 120,
 
   minTransferAmount: '0.00000546',
@@ -148,6 +158,11 @@ const settings: IVaultSettings = {
       },
     },
   },
+  stakingResultPollingInterval: 60,
+  createAllDeriveTypeAccountsByDefault: true,
+  enabledInternalSignAndVerify: true,
+  nativeBatchTransferEnabled: true,
+  bulkSendMaxTransfersPerTx: 200,
 };
 
 export default Object.freeze(settings);

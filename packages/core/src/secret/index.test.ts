@@ -1,6 +1,8 @@
+/* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return */
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import { CKDPriv, CKDPub, revealableSeedFromMnemonic, verify } from '.';
 
+import { sha512 as sha512noble } from '@noble/hashes/sha512';
 import BigNumber from 'bignumber.js';
 import elliptic from 'elliptic';
 
@@ -10,12 +12,17 @@ import {
 } from '@onekeyhq/shared/src/errors';
 import bufferUtils from '@onekeyhq/shared/src/utils/bufferUtils';
 
-import { decrypt, encrypt } from './encryptors/aes256';
-import { sha256 } from './hash';
+import { decryptAsync, encryptAsync } from './encryptors/aes256';
+import { sha256, sha512Pro as sha512Async } from './hash';
 
 import type { ICurveName } from '../types';
 
-// yarn jest packages/core/src/secret/index.test.ts
+/* run test ==============================
+
+yarn jest packages/core/src/secret/index.test.ts
+
+*/
+
 const halfNs: Record<string, BigNumber> = {
   // eslint-disable-next-line new-cap
   secp256k1: new BigNumber(new elliptic.ec('secp256k1').nh.toString()),
@@ -570,10 +577,14 @@ const bip39TestVectors = [
 ];
 
 const password = 'onekey';
-const xPrvTest = {
+
+const createXPrvTestAsync = async () => ({
   chainCode: Buffer.alloc(32),
-  key: encrypt(password, Buffer.alloc(32)),
-};
+  key: await encryptAsync({
+    password,
+    data: Buffer.alloc(32),
+  }),
+});
 
 const xPubTest = {
   chainCode: Buffer.alloc(32),
@@ -590,82 +601,199 @@ function publicKeyToString(curveName: ICurveName, publicKey: Buffer): string {
 test('Empty buffer not allowed', () => {
   expect(() => {
     verify('secp256k1', Buffer.from(''), Buffer.from(''), Buffer.from(''));
-  }).toThrow(new Error('Curve call ERROR: Buffer is empty'));
+  }).toThrow('Curve call ERROR: Buffer is empty');
 });
 
-test('Child index is not int', () => {
-  expect(() => {
-    CKDPriv('secp256k1', xPrvTest, 1.1, password);
-  }).toThrow(new Error('Invalid index.'));
+test('Child index is not int', async () => {
+  const xPrvTest = await createXPrvTestAsync();
+  await expect(CKDPriv('secp256k1', xPrvTest, 1.1, password)).rejects.toThrow(
+    new Error('Invalid index.'),
+  );
 });
 
-test('Child index too big', () => {
-  expect(() => {
-    CKDPriv('secp256k1', xPrvTest, 2 ** 32, password);
-  }).toThrow(new Error('Overflowed.'));
-  expect(() => {
-    CKDPub('secp256k1', xPubTest, 2 ** 32);
-  }).toThrow(new Error('Invalid index.'));
+test('Child index too big', async () => {
+  const xPrvTest = await createXPrvTestAsync();
+
+  await expect(
+    CKDPriv('secp256k1', xPrvTest, 2 ** 32, password),
+  ).rejects.toThrow(new Error('Overflowed.'));
+
+  await expect(CKDPub('secp256k1', xPubTest, 2 ** 32)).rejects.toThrow(
+    new Error('Invalid index.'),
+  );
 });
 
-test('(ECDSA) CKDPub failed for hardened index', () => {
+test('(ECDSA) CKDPub failed for hardened index', async () => {
   const index = 2 ** 31;
-  expect(() => {
-    CKDPub('secp256k1', xPubTest, index);
-  }).toThrow(new Error(`Can't derive public key for index ${index}.`));
+  await expect(CKDPub('secp256k1', xPubTest, index)).rejects.toThrow(
+    new Error(`Can't derive public key for index ${index}.`),
+  );
 });
 
-test('Normal CKDPriv is not supported for ed25519', () => {
-  expect(() => {
-    CKDPriv('ed25519', xPrvTest, 1, password);
-  }).toThrow(new Error('Only hardened CKDPriv is supported for ed25519.'));
+test('Normal CKDPriv is not supported for ed25519', async () => {
+  const xPrvTest = await createXPrvTestAsync();
+
+  await expect(CKDPriv('ed25519', xPrvTest, 1, password)).rejects.toThrow(
+    new Error('Only hardened CKDPriv is supported for ed25519.'),
+  );
 });
 
-test('CKDPub is not supported for ed25519', () => {
-  expect(() => {
-    CKDPub('ed25519', xPubTest, 0);
-  }).toThrow(new Error('CKDPub is not supported for ed25519.'));
+test('CKDPub is not supported for ed25519', async () => {
+  await expect(CKDPub('ed25519', xPubTest, 0)).rejects.toThrow(
+    new Error('CKDPub is not supported for ed25519.'),
+  );
 });
 
-test('Normal encryption/decryption', () => {
+test('Normal encryption/decryption', async () => {
   const data = Buffer.from('deadbeef', 'hex');
-  expect(decrypt(password, encrypt(password, data))).toStrictEqual(data);
+  expect(
+    await decryptAsync({
+      password,
+      data: await encryptAsync({ password, data }),
+    }),
+  ).toStrictEqual(data);
 });
 
-test('Incorrect password', () => {
-  expect(() => {
-    decrypt(password + password, encrypt(password, Buffer.from('')));
-  }).toThrow(IncorrectPassword);
+test('Incorrect password', async () => {
+  // Use fixed salt/IV to make the test deterministic.
+  // AES-CBC has no authentication, so with random salt/IV there is a ~1/256
+  // chance that garbage plaintext has valid PKCS7 padding and decryption
+  // "succeeds" instead of throwing, making the test flaky.
+  const customSalt = Buffer.alloc(32, 0xaa);
+  const customIv = Buffer.alloc(16, 0xbb);
+  const encrypted = await encryptAsync({
+    password,
+    data: Buffer.from('1111'),
+    customSalt,
+    customIv,
+  });
+  await expect(
+    decryptAsync({
+      password: password + password,
+      data: encrypted,
+    }),
+  ).rejects.toThrow(IncorrectPassword);
 });
 
-test('Incorrect mnemonic checksum', () => {
-  expect(() => {
+test('Incorrect mnemonic checksum', async () => {
+  await expect(
     revealableSeedFromMnemonic(
       'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon',
       'whatever password',
-    );
-  }).toThrow(InvalidMnemonic);
+    ),
+  ).rejects.toThrow(InvalidMnemonic);
 });
 
-test('Incorrect mnemonic', () => {
-  expect(() => {
+test('Incorrect mnemonic', async () => {
+  await expect(
     revealableSeedFromMnemonic(
       'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon',
       'whatever password',
-    );
-  }).toThrow(InvalidMnemonic);
+    ),
+  ).rejects.toThrow(InvalidMnemonic);
 });
 
-test('sha256', () => {
-  let hashBuffer = sha256(bufferUtils.toBuffer('hd-1--1', 'utf-8'));
+test('sha256', async () => {
+  let hashBuffer = await sha256(bufferUtils.toBuffer('hd-1--1', 'utf-8'));
   let hash = bufferUtils.bytesToHex(hashBuffer);
   expect(hash).toBe(
     '8aaf059c0c662d850ba4be656a127a7e9e5412b1e472a2919962da3d321a4ea6',
   );
 
-  hashBuffer = sha256(bufferUtils.toBuffer('hd-1--0', 'utf-8'));
+  hashBuffer = await sha256(bufferUtils.toBuffer('hd-1--0', 'utf-8'));
   hash = bufferUtils.bytesToHex(hashBuffer);
   expect(hash).toBe(
     'c804881858e8a43235e9f6ec4e8b50c611657397e75905471360ededa208e4b4',
   );
+});
+
+test('sha512Async - iterations = 1 (默认值) 无 iterationSalt', async () => {
+  const testData = 'hello world';
+  const result = await sha512Async({ data: testData });
+
+  // console.log('result', result);
+
+  // 验证结果是否为有效的 SHA-512 哈希（128个十六进制字符）
+  expect(result).toHaveLength(128);
+  // 验证结果是否一致（与已知输入的预期输出比较）
+  expect(result).toBe(
+    '309ecc489c12d6eb4cc40f50c902f2b4d0ed77ee511a7c7a9bcd3ca86d4cd86f989dd35bc5ff499670da34255b45b0cfd830e81f605dcf7dc5542e93ae9cd76f',
+  );
+});
+
+test('sha512Async - iterations = 0 应该抛出错误', async () => {
+  await expect(
+    sha512Async({ data: 'test data', iterations: 0 }),
+  ).rejects.toThrow('iterations must be greater than 0');
+});
+
+test('sha512Async - iterations = 5 无 iterationSalt', async () => {
+  const testData = 'hello world';
+  const iterations = 5;
+
+  const result = await sha512Async({ data: testData, iterations });
+
+  console.log('result', result);
+
+  expect(result).toBe(
+    '9bb2f79387c952ac8646e0d929698b20d518acd97919d810c829787e60d3e97b8da425c415ee9b982a7161bab88055d5e0dd229a03f5f7f9d8e1aae15d885318',
+  );
+});
+
+test('sha512Async - iterations = 1 有 iterationSalt', async () => {
+  const testData = 'test data';
+  const iterationSalt = 'salt123';
+
+  const result = await sha512Async({ data: testData, iterationSalt });
+  // 由于只有一次迭代，结果应该与无 salt 的情况相同
+  expect(result).toBe(bufferUtils.bytesToHex(sha512noble(testData)));
+});
+
+test('sha512Async - iterations = 3 有 iterationSalt', async () => {
+  const testData = 'test data';
+  const iterations = 3;
+  const iterationSalt = 'salt123';
+
+  // 手动计算预期结果
+  let expectedHash = bufferUtils.bytesToHex(sha512noble(testData));
+  for (let i = 1; i < iterations; i += 1) {
+    const nextHash = [
+      expectedHash,
+      iterationSalt,
+      testData,
+      i,
+      iterations,
+    ].join('');
+    expectedHash = bufferUtils.bytesToHex(sha512noble(nextHash));
+  }
+
+  const result = await sha512Async({
+    data: testData,
+    iterations,
+    iterationSalt,
+  });
+  expect(result).toBe(expectedHash);
+});
+
+test('sha512Async - 空数据应该抛出错误', async () => {
+  await expect(sha512Async({ data: '' })).rejects.toThrow('data is required');
+});
+
+test('sha512Async - 相同输入产生相同输出', async () => {
+  const testData = 'consistent data';
+  const iterations = 2;
+  const iterationSalt = 'consistent salt';
+
+  const result1 = await sha512Async({
+    data: testData,
+    iterations,
+    iterationSalt,
+  });
+  const result2 = await sha512Async({
+    data: testData,
+    iterations,
+    iterationSalt,
+  });
+
+  expect(result1).toBe(result2);
 });

@@ -1,18 +1,22 @@
 import type { IKeyOfIcons } from '@onekeyhq/components';
 import { ActionList } from '@onekeyhq/components';
-import { ensureSensitiveTextEncoded } from '@onekeyhq/core/src/secret';
 import type { IExportKeyType } from '@onekeyhq/core/src/types';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { useBotWalletDeactivatedStatus } from '@onekeyhq/kit/src/hooks/useBotWalletDeactivatedStatus';
+import { navigateToBackupWalletReminderPage } from '@onekeyhq/kit/src/hooks/usePageNavigation';
+import { showBotWalletDisabledToast } from '@onekeyhq/kit/src/utils/botWalletDisabledToast';
+import { shouldHideBotWalletExport } from '@onekeyhq/kit/src/utils/botWalletStatusUtils';
 import type {
   IDBAccount,
   IDBIndexedAccount,
+  IDBWallet,
 } from '@onekeyhq/kit-bg/src/dbs/local/types';
 import {
   EAccountManagerStacksRoutes,
   EModalRoutes,
-  EOnboardingPages,
 } from '@onekeyhq/shared/src/routes';
+import { ensureSensitiveTextEncoded } from '@onekeyhq/shared/src/utils/sensitiveTextUtils';
 
 export function AccountExportPrivateKeyButton({
   testID,
@@ -23,6 +27,7 @@ export function AccountExportPrivateKeyButton({
   icon,
   label,
   exportType,
+  wallet,
 }: {
   testID?: string;
   accountName?: string;
@@ -32,16 +37,42 @@ export function AccountExportPrivateKeyButton({
   icon: IKeyOfIcons;
   label: string;
   exportType: IExportKeyType;
+  wallet?: IDBWallet;
 }) {
   const navigation = useAppNavigation();
+
+  const { isBotWallet, isBotWalletDeactivated } = useBotWalletDeactivatedStatus(
+    {
+      walletId: wallet?.id,
+    },
+  );
+  const isExportBlocked = shouldHideBotWalletExport({
+    isBotWallet,
+    isBotWalletDeactivated,
+  });
 
   return (
     <ActionList.Item
       testID={testID}
       icon={icon}
       label={label}
-      onClose={onClose}
+      onClose={() => {}}
+      disabled={isExportBlocked}
+      allowPressWhenDisabled={isExportBlocked}
       onPress={async () => {
+        if (isExportBlocked) {
+          showBotWalletDisabledToast('export');
+          return;
+        }
+        if (
+          await backgroundApiProxy.serviceAccount.checkIsWalletNotBackedUp({
+            walletId: wallet?.id ?? '',
+          })
+        ) {
+          onClose?.();
+          return;
+        }
+
         if (exportType === 'mnemonic') {
           onClose?.();
           const { mnemonic } =
@@ -51,15 +82,15 @@ export function AccountExportPrivateKeyButton({
               },
             );
           if (mnemonic) ensureSensitiveTextEncoded(mnemonic);
-          navigation.pushModal(EModalRoutes.OnboardingModal, {
-            screen: EOnboardingPages.BeforeShowRecoveryPhrase,
-            params: {
-              mnemonic,
-              isBackup: true,
-            },
+          navigateToBackupWalletReminderPage({
+            walletId: wallet?.id ?? '',
+            accountName: accountName ?? '',
+            isWalletBackedUp: wallet?.backuped ?? false,
+            mnemonic,
           });
           return;
         }
+        onClose?.();
         navigation.pushModal(EModalRoutes.AccountManagerStacks, {
           screen: EAccountManagerStacksRoutes.ExportPrivateKeysPage,
           params: {

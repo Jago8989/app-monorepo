@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { AnimatePresence } from 'tamagui';
-
+import { AnimatePresence } from '@onekeyhq/components/src/shared/tamagui';
+import type { TamaguiElement } from '@onekeyhq/components/src/shared/tamagui';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import { Spinner, Stack, YStack } from '../../primitives';
+import { ANIMATE_ONLY_OPACITY } from '../../utils/animationConstants';
 
 import type { IDialogContentProps } from './type';
-import type { LayoutChangeEvent, View } from 'react-native';
-import type { TamaguiElement } from 'tamagui';
+import type { LayoutChangeEvent, ViewInstance } from 'react-native';
 
+const exitStyleConst = { opacity: 0 } as const;
 const MAX_ANIMATION_DURATION = 550;
 export function Content({
   children,
   estimatedContentHeight,
   testID,
   isAsync = false,
-}: IDialogContentProps) {
+  nativeSheetPresentation = false,
+  ...others
+}: IDialogContentProps & { nativeSheetPresentation?: boolean }) {
   const isOptimization = isAsync || !!estimatedContentHeight;
   const [showLoading, changeLoadingVisibility] = useState(isOptimization);
   const [showChildren, changeChildrenVisibility] = useState(!isOptimization);
@@ -36,7 +39,7 @@ export function Content({
   );
 
   const checkMeasureY = useCallback(() => {
-    (ref.current as View)?.measure(
+    (ref.current as ViewInstance)?.measure(
       (
         x: number,
         y: number,
@@ -50,7 +53,7 @@ export function Content({
             pageYRef.current = pageY;
             checkMeasureY();
           } else {
-            if (platformEnv.isDev) {
+            if (platformEnv.isDev && !nativeSheetPresentation) {
               const diffTime = Date.now() - timeRef.current;
               if (diffTime > MAX_ANIMATION_DURATION) {
                 console.error(
@@ -65,7 +68,7 @@ export function Content({
         }, 5);
       },
     );
-  }, []);
+  }, [nativeSheetPresentation]);
 
   const handleChildrenLayout = useCallback((e: LayoutChangeEvent) => {
     const { height } = e.nativeEvent.layout;
@@ -75,12 +78,15 @@ export function Content({
   }, []);
 
   useEffect(() => {
-    if ((platformEnv.isDev || isOptimization) && children) {
+    if (
+      ((platformEnv.isDev && !nativeSheetPresentation) || isOptimization) &&
+      children
+    ) {
       setTimeout(() => {
         checkMeasureY();
       }, 10);
     }
-  }, [checkMeasureY, children, isOptimization]);
+  }, [checkMeasureY, children, isOptimization, nativeSheetPresentation]);
 
   const height = useMemo(() => {
     if (estimatedContentHeight) {
@@ -96,7 +102,14 @@ export function Content({
     return null;
   }
   return (
-    <YStack px="$5" pb="$5" ref={ref} height={height} onLayout={handleLayout}>
+    <YStack
+      px="$5"
+      pb="$5"
+      ref={ref}
+      height={height}
+      {...others}
+      onLayout={handleLayout}
+    >
       {isOptimization ? (
         <>
           {
@@ -115,7 +128,8 @@ export function Content({
             {showLoading ? (
               <Stack
                 bg="$bg"
-                animation="medium"
+                transition="medium"
+                animateOnly={ANIMATE_ONLY_OPACITY}
                 position="absolute"
                 top={0}
                 left={0}
@@ -125,9 +139,7 @@ export function Content({
                 alignContent="center"
                 justifyContent="center"
                 flex={1}
-                exitStyle={{
-                  opacity: 0,
-                }}
+                exitStyle={exitStyleConst}
               >
                 <Spinner size="large" />
               </Stack>

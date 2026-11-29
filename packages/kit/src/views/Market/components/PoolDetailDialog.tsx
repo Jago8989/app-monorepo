@@ -11,39 +11,47 @@ import {
   XStack,
   YStack,
 } from '@onekeyhq/components';
-import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { ECopyFrom } from '@onekeyhq/shared/src/logger/scopes/dex';
 import type { IMarketDetailPool } from '@onekeyhq/shared/types/market';
 
 import { MarketPoolIcon } from './MarketPoolIcon';
 import { MarketTokenAddress } from './MarketTokenAddress';
 
-function PoolDetailsItem({
+export function PoolDetailsItem({
   title,
   children,
   currency,
+  unit,
   isNumeric = false,
   formatter = 'marketCap',
+  bordered = true,
 }: {
   title: string;
   rank?: number;
   currency?: boolean;
+  unit?: string;
   children: ReactElement | string;
   isNumeric?: boolean;
   formatter?: INumberSizeableTextProps['formatter'];
+  bordered?: boolean;
 }) {
-  const [settings] = useSettingsPersistAtom();
-  const currencySymbol = settings.currencyInfo.symbol;
+  const currencySymbol = '$';
   const renderChildren = useMemo(() => {
     if (isNumeric) {
       return (
-        <NumberSizeableText
-          size="$bodyMdMedium"
-          formatter={formatter}
-          formatterOptions={currency ? { currency: currencySymbol } : undefined}
-        >
-          {children as string}
-        </NumberSizeableText>
+        <XStack gap="$1" alignItems="center">
+          <NumberSizeableText
+            size="$bodyMdMedium"
+            formatter={formatter}
+            formatterOptions={
+              currency ? { currency: currencySymbol } : undefined
+            }
+          >
+            {children as string}
+          </NumberSizeableText>
+          {unit ? <SizableText size="$bodyMdMedium">{unit}</SizableText> : null}
+        </XStack>
       );
     }
     return typeof children === 'string' ? (
@@ -51,7 +59,7 @@ function PoolDetailsItem({
     ) : (
       children
     );
-  }, [children, currency, currencySymbol, formatter, isNumeric]);
+  }, [unit, children, currency, currencySymbol, formatter, isNumeric]);
   return (
     <YStack
       pb="$3"
@@ -59,7 +67,7 @@ function PoolDetailsItem({
       flexGrow={1}
       gap="$0.5"
       borderColor="$borderSubdued"
-      borderBottomWidth="$px"
+      borderBottomWidth={bordered ? '$px' : 0}
     >
       <SizableText color="$textSubdued" size="$bodySm">
         {title}
@@ -78,13 +86,7 @@ export function PoolDetailDialog({
     id: pairAddress,
     baseTokenImageUrl,
     quoteTokenImageUrl,
-    relationships: {
-      baseToken,
-      quoteToken,
-      dex: {
-        data: { id },
-      },
-    },
+    relationships: { baseToken, quoteToken },
   },
 }: {
   item: IMarketDetailPool;
@@ -141,6 +143,8 @@ export function PoolDetailDialog({
             id: ETranslations.global_liquidity,
           })}
           isNumeric
+          currency
+          formatter="marketCap"
         >
           {attributes.reserveInUsd}
         </PoolDetailsItem>
@@ -178,12 +182,14 @@ export function PoolDetailDialog({
           tokenName={baseTokenName.trim()}
           address={baseToken.data.id.split('_').pop() as string}
           uri={baseTokenImageUrl}
+          copyFrom={ECopyFrom.Detail}
         />
         <MarketTokenAddress
           networkId={onekeyNetworkId}
           tokenName={quoteTokenName.trim()}
           address={quoteToken.data.id.split('_').pop() as string}
           uri={quoteTokenImageUrl}
+          copyFrom={ECopyFrom.Detail}
         />
         <MarketTokenAddress
           networkId={onekeyNetworkId}
@@ -191,6 +197,7 @@ export function PoolDetailDialog({
             id: ETranslations.global_pair_contract,
           })}
           address={pairAddress.split('_').pop() as string}
+          copyFrom={ECopyFrom.Detail}
         />
       </YStack>
     </YStack>

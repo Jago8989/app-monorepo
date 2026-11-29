@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { isNil } from 'lodash';
 import { useIntl } from 'react-intl';
@@ -6,12 +6,23 @@ import { useIntl } from 'react-intl';
 import { Dialog, Spinner } from '@onekeyhq/components';
 import type { IDialogShowProps } from '@onekeyhq/components/src/composite/Dialog/type';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
-import { EPasswordPromptType } from '@onekeyhq/kit-bg/src/services/ServicePassword/types';
-import { usePasswordPromptPromiseTriggerAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms/password';
+import { usePasswordPromptPromiseTriggerAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms/passwordLock';
+import type { IPbkdf2KdfParams } from '@onekeyhq/shared/src/appCrypto/modules/pbkdf2';
+import LazyLoad from '@onekeyhq/shared/src/lazyLoad';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { EPasswordPromptType } from '@onekeyhq/shared/types/password';
 
-import PasswordSetupContainer from './PasswordSetupContainer';
-import PasswordVerifyContainer from './PasswordVerifyContainer';
+const passwordPromptFallback = <Spinner size="large" />;
+const PasswordSetupContainer = LazyLoad(
+  () => import('./PasswordSetupContainer'),
+  undefined,
+  passwordPromptFallback,
+);
+const PasswordVerifyContainer = LazyLoad(
+  () => import('./PasswordVerifyContainer'),
+  undefined,
+  passwordPromptFallback,
+);
 
 const PasswordVerifyPromptMount = () => {
   const intl = useIntl();
@@ -27,23 +38,23 @@ const PasswordVerifyPromptMount = () => {
   const showPasswordSetupPrompt = useCallback(
     (id: number) => {
       dialogRef.current = Dialog.show({
-        title: intl.formatMessage({ id: ETranslations.global_set_password }),
+        title: intl.formatMessage({ id: ETranslations.global_set_passcode }),
+        // Password prompts sit above dialogs and the hardware stage.
+        overlayLevel: 'secure',
         onClose() {
           onClose(id);
         },
         renderContent: (
-          <Suspense fallback={<Spinner size="large" />}>
-            <PasswordSetupContainer
-              onSetupRes={async (data) => {
-                await backgroundApiProxy.servicePassword.resolvePasswordPromptDialog(
-                  id,
-                  {
-                    password: data,
-                  },
-                );
-              }}
-            />
-          </Suspense>
+          <PasswordSetupContainer
+            onSetupRes={async (data) => {
+              await backgroundApiProxy.servicePassword.resolvePasswordPromptDialog(
+                id,
+                {
+                  password: data,
+                },
+              );
+            }}
+          />
         ),
         showFooter: false,
       });
@@ -51,28 +62,46 @@ const PasswordVerifyPromptMount = () => {
     [intl, onClose],
   );
   const showPasswordVerifyPrompt = useCallback(
-    (id: number, dialogProps?: IDialogShowProps) => {
+    ({
+      id,
+      dialogProps,
+      enforcePasswordErrorProtection,
+      manualPasswordOnly,
+      skipPostVerifyBackgroundTasks,
+      kdfParams,
+    }: {
+      id: number;
+      dialogProps?: IDialogShowProps;
+      enforcePasswordErrorProtection?: boolean;
+      manualPasswordOnly?: boolean;
+      skipPostVerifyBackgroundTasks?: boolean;
+      kdfParams?: IPbkdf2KdfParams;
+    }) => {
       dialogRef.current = Dialog.show({
         ...dialogProps,
         title: intl.formatMessage({
-          id: ETranslations.enter_password,
+          id: ETranslations.enter_passcode,
         }),
+        // Password prompts sit above dialogs and the hardware stage.
+        overlayLevel: 'secure',
         onClose() {
           onClose(id);
         },
         renderContent: (
-          <Suspense fallback={<Spinner size="large" />}>
-            <PasswordVerifyContainer
-              onVerifyRes={async (data) => {
-                await backgroundApiProxy.servicePassword.resolvePasswordPromptDialog(
-                  id,
-                  {
-                    password: data,
-                  },
-                );
-              }}
-            />
-          </Suspense>
+          <PasswordVerifyContainer
+            enforcePasswordErrorProtection={enforcePasswordErrorProtection}
+            manualPasswordOnly={manualPasswordOnly}
+            skipPostVerifyBackgroundTasks={skipPostVerifyBackgroundTasks}
+            kdfParams={kdfParams}
+            onVerifyRes={async (data) => {
+              await backgroundApiProxy.servicePassword.resolvePasswordPromptDialog(
+                id,
+                {
+                  password: data,
+                },
+              );
+            }}
+          />
         ),
         showFooter: false,
       });
@@ -97,10 +126,17 @@ const PasswordVerifyPromptMount = () => {
         passwordPromptPromiseTriggerData.type ===
         EPasswordPromptType.PASSWORD_VERIFY
       ) {
-        showPasswordVerifyPromptRef.current?.(
-          passwordPromptPromiseTriggerData.idNumber,
-          passwordPromptPromiseTriggerData.dialogProps,
-        );
+        showPasswordVerifyPromptRef.current?.({
+          id: passwordPromptPromiseTriggerData.idNumber,
+          dialogProps: passwordPromptPromiseTriggerData.dialogProps,
+          enforcePasswordErrorProtection:
+            passwordPromptPromiseTriggerData.enforcePasswordErrorProtection,
+          manualPasswordOnly:
+            passwordPromptPromiseTriggerData.manualPasswordOnly,
+          skipPostVerifyBackgroundTasks:
+            passwordPromptPromiseTriggerData.skipPostVerifyBackgroundTasks,
+          kdfParams: passwordPromptPromiseTriggerData.kdfParams,
+        });
       } else {
         showPasswordSetupPromptRef.current?.(
           passwordPromptPromiseTriggerData.idNumber,

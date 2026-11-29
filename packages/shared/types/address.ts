@@ -1,3 +1,5 @@
+import type { IBadgeProps, IKeyOfIcons } from '@onekeyhq/components';
+import type { IBtcBlockbookDerivedInfo } from '@onekeyhq/core/src/chains/btc/types';
 import type { EAddressEncodings } from '@onekeyhq/core/src/types';
 import type {
   IAccountDeriveInfo,
@@ -10,6 +12,7 @@ export enum EInputAddressChangeType {
   Manual = 'manual',
   Paste = 'paste',
   Scan = 'scan',
+  Upload = 'upload',
   AddressBook = 'AddressBook',
   AccountSelector = 'AccountSelector',
 }
@@ -17,6 +20,11 @@ export enum EInputAddressChangeType {
 export enum EDeriveAddressActionType {
   Copy = 'copy',
   Select = 'select',
+}
+
+export enum EWalletAddressActionType {
+  Copy = 'copy',
+  ViewInExplorer = 'viewInExplorer',
 }
 
 // TODO dbAddress, baseAddress, displayAddress, utxoAddress, normalizedAddress
@@ -35,6 +43,10 @@ export type IAddressValidation = {
 export type IFetchAccountDetailsParams = {
   accountId: string;
   networkId: string;
+  accountAddress?: string;
+  // query by accountAddress only, do NOT attach account xpub to the request
+  // (e.g. query balance/UTXOs of one derived address of an xpub account)
+  queryByAddressOnly?: boolean;
   cardanoPubKey?: string; // only available for cardano utxo query
   withUTXOList?: boolean;
   withNetWorth?: boolean;
@@ -44,6 +56,9 @@ export type IFetchAccountDetailsParams = {
   withCheckInscription?: boolean;
   withFrozenBalance?: boolean;
   withTronAccountResources?: boolean;
+  withTransactionCount?: boolean;
+  withXpubDerivedTokens?: boolean;
+  withUTXOBlockTime?: boolean;
 };
 
 export type IFetchAccountDetailsResp = {
@@ -67,6 +82,8 @@ export type IFetchAccountDetailsResp = {
   frozenBalanceParsed?: string;
   totalBalance?: string;
   totalBalanceParsed?: string;
+  transactionCount?: number;
+  xpubDerivedTokens?: IBtcBlockbookDerivedInfo[];
 };
 
 export type IValidateAddressResp = {
@@ -103,6 +120,8 @@ export type INetworkAccountAddressDetail = {
   normalizedAddress: string; // lowercase address saved to db in EVM
   displayAddress: string; // checksum address in EVM
   allowEmptyAddress: boolean; // allow empty address, like lightning network
+  masterAddress?: string; // master address of this address, like first address in BTC
+  receiveAddressPath?: string | undefined; // btc fresh address path
 };
 
 export enum EServerInteractedStatus {
@@ -111,22 +130,39 @@ export enum EServerInteractedStatus {
   UNKNOWN = '2',
 }
 
-export type IServerAccountBadgeResp = {
-  interacted: EServerInteractedStatus;
-  isContract?: boolean;
-  badges?: { label: string }[];
+/**
+ * Folded into GET /wallet/v1/account/badges. Stag field name 2026-08-26;
+ * wallet schema is not published. Only `depositEnable === false` alerts.
+ * `cexLabel` casing is not stable — compare case-insensitively.
+ */
+export type ICexSupportedInfo = {
+  depositEnable?: boolean | null;
+  cexLabel?: string;
 };
 
-export type IAddressInteractionStatus =
-  | 'interacted'
-  | 'not-interacted'
-  | 'unknown';
+export type IServerAccountBadgeResp = {
+  interacted: EServerInteractedStatus;
+  isCex?: boolean;
+  isContract?: boolean;
+  isScam?: boolean;
+  badges?: IAddressBadge[];
+  label?: string;
+  similarAddress?: string;
+  cexSupportedInfo?: ICexSupportedInfo;
+};
+
+export enum EAddressInteractionStatus {
+  INTERACTED = 'interacted',
+  NOT_INTERACTED = 'not-interacted',
+  UNKNOWN = 'unknown',
+}
 
 export type IAddressValidateBaseStatus = 'valid' | 'invalid' | 'unknown';
 
 export type IAddressValidateStatus =
   | IAddressValidateBaseStatus
-  | 'prohibit-send-to-self';
+  | 'prohibit-send-to-self'
+  | 'address-not-allowlist';
 
 export type IQueryCheckAddressArgs = {
   networkId: string;
@@ -136,9 +172,21 @@ export type IQueryCheckAddressArgs = {
   enableAddressBook?: boolean;
   enableWalletName?: boolean;
   enableAddressInteractionStatus?: boolean;
+  recipientOnlyBadges?: boolean;
   enableAddressContract?: boolean;
   enableVerifySendFundToSelf?: boolean;
+  enableAllowListValidation?: boolean;
+  enableAddressDeriveInfo?: boolean;
   skipValidateAddress?: boolean;
+  walletAccountItem?: {
+    walletName: string;
+    accountName: string;
+    accountId: string;
+  };
+  ignoreSimilarAddressInAddressBook?: boolean;
+  enableCheckSimilarAddressInAddressBook?: boolean;
+  // Undefined means no fungible-token context; native tokens use "".
+  tokenAddress?: string;
 };
 
 export type IFetchServerAccountDetailsParams = IFetchAccountDetailsParams & {
@@ -163,3 +211,13 @@ export interface IServerFetchNonceResponse {
   nonce: number | undefined;
   accountNumber?: number;
 }
+
+export type IAddressBadge = {
+  label: string;
+  type: IBadgeProps['badgeType'];
+  tip?: string;
+  icon?: IKeyOfIcons;
+  logoURI?: string;
+};
+
+export type IAddressInfo = IAddressBadge;

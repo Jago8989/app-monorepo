@@ -4,10 +4,39 @@ import {
 } from '@keystonehq/bc-ur-registry-eth';
 import { KeystoneEthereumSDK } from '@keystonehq/keystone-sdk';
 
-export class AirGapEthSDK extends KeystoneEthereumSDK {
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+
+import type { IAirGapSDK } from '../types';
+
+export class AirGapEthSDK extends KeystoneEthereumSDK implements IAirGapSDK {
+  normalizeGetMultiAccountsPath(path: string) {
+    // EVM xpub level the device exposes is depth 3: m/44'/60'/0'
+    // Standard / LedgerLive templates resolve to depth 5 (drop 2),
+    // LedgerLegacy template resolves to depth 4 (drop 1).
+    const targetDepth = 3;
+    const segments = path.replace(/^m\//i, '').split('/').filter(Boolean);
+    const removeCount = segments.length - targetDepth;
+    if (removeCount <= 0) {
+      return path;
+    }
+    return accountUtils.removePathLastSegment({
+      path,
+      removeCount,
+    });
+  }
+
   generateAddressFromXpub(params: { xpub: string; derivePath: string }) {
     // derivePath: `m/0/0`, `m/0/1` `m/0/2`
-    return generateAddressFromXpub(params.xpub, params.derivePath);
+    const address: unknown = generateAddressFromXpub(
+      params.xpub,
+      params.derivePath,
+    );
+    if (typeof address !== 'string') {
+      throw new TypeError(
+        'Keystone EVM address derivation returned an invalid value',
+      );
+    }
+    return address;
   }
 
   findHDPathFromAddress(params: {

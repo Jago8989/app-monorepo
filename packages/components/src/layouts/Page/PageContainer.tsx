@@ -1,43 +1,45 @@
 import { useContext, useMemo } from 'react';
 
-import Animated from 'react-native-reanimated';
-
 import { ScrollView } from '../ScrollView';
 
 import { BasicPage } from './BasicPage';
-import { useSafeKeyboardAnimationStyle } from './hooks';
 import { PageContext } from './PageContext';
 import { BasicPageFooter } from './PageFooter';
 
 import type { IPageProps } from './type';
 
-export function PageContainer({ children, skipLoading, fullPage }: IPageProps) {
+export function PageContainer({
+  children,
+  fullPage,
+  testID,
+  backgroundColor,
+  directFooter,
+}: IPageProps) {
   const { scrollEnabled, scrollProps } = useContext(PageContext);
-
-  const safeKeyboardAnimationStyle = useSafeKeyboardAnimationStyle();
 
   return useMemo(
     () => (
-      <BasicPage skipLoading={skipLoading} fullPage={fullPage}>
+      <BasicPage
+        fullPage={fullPage}
+        testID={testID}
+        backgroundColor={backgroundColor}
+      >
         {scrollEnabled ? (
-          <ScrollView {...scrollProps}>
-            <Animated.View style={safeKeyboardAnimationStyle}>
-              {children}
-            </Animated.View>
-          </ScrollView>
+          <ScrollView {...scrollProps}>{children}</ScrollView>
         ) : (
           children
         )}
-        <BasicPageFooter />
+        <BasicPageFooter directProps={directFooter} />
       </BasicPage>
     ),
     [
-      skipLoading,
       fullPage,
+      testID,
+      backgroundColor,
       scrollEnabled,
       scrollProps,
-      safeKeyboardAnimationStyle,
       children,
+      directFooter,
     ],
   );
 }

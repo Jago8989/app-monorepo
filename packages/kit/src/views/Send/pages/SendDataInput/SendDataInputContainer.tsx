@@ -1,88 +1,216 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { useRoute } from '@react-navigation/core';
 import BigNumber from 'bignumber.js';
-import { isNaN, isNil } from 'lodash';
+import { isNil } from 'lodash';
 import { useIntl } from 'react-intl';
 
+import type { IPageNavigationProp } from '@onekeyhq/components';
 import {
+  Alert,
+  Button,
   Form,
-  Input,
+  Icon,
   Page,
   SizableText,
+  Skeleton,
   TextArea,
+  Toast,
   XStack,
-  useForm,
+  YStack,
   useMedia,
 } from '@onekeyhq/components';
+import {
+  type IFormMode,
+  type IReValidateMode,
+  useForm,
+} from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import {
-  AddressInput,
+  AddressInputField,
   type IAddressInputValue,
 } from '@onekeyhq/kit/src/components/AddressInput';
-import { AmountInput } from '@onekeyhq/kit/src/components/AmountInput';
+import { renderAddressSecurityHeaderRightButton } from '@onekeyhq/kit/src/components/AddressInput/AddressSecurityHeaderRightButton';
+import { confirmCexDepositIfUnsupported } from '@onekeyhq/kit/src/components/AddressInput/confirmCexDepositIfUnsupported';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
+import { useOneKeyAuth } from '@onekeyhq/kit/src/components/OneKeyAuth/useOneKeyAuth';
 import { Token } from '@onekeyhq/kit/src/components/Token';
 import { useAccountData } from '@onekeyhq/kit/src/hooks/useAccountData';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
-import { useSendConfirm } from '@onekeyhq/kit/src/hooks/useSendConfirm';
-import {
-  useAllTokenListAtom,
-  useAllTokenListMapAtom,
-} from '@onekeyhq/kit/src/states/jotai/contexts/tokenList';
-import { getFormattedNumber } from '@onekeyhq/kit/src/utils/format';
-import { useSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import { useSignatureConfirm } from '@onekeyhq/kit/src/hooks/useSignatureConfirm';
+import { useValidateMemoField } from '@onekeyhq/kit/src/hooks/useValidateMemoField';
+import { isAddressOwnedByDeactivatedBotWallet } from '@onekeyhq/kit/src/utils/botWalletAccountUtils';
+import { SendTestIDs } from '@onekeyhq/kit/src/views/Send/testIDs';
+import type {
+  IChainValue,
+  IQRCodeHandlerParseResult,
+} from '@onekeyhq/kit-bg/src/services/ServiceScanQRCode/utils/parseQRCode/type';
+import { useInscriptionProtectionStateAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import type { ITransferInfo } from '@onekeyhq/kit-bg/src/vaults/types';
-import { OneKeyError, OneKeyInternalError } from '@onekeyhq/shared/src/errors';
-import errorToastUtils from '@onekeyhq/shared/src/errors/utils/errorToastUtils';
-import errorUtils from '@onekeyhq/shared/src/errors/utils/errorUtils';
+import { IMPL_ZCASH } from '@onekeyhq/shared/src/engine/engineConsts';
+import {
+  OneKeyInternalError,
+  OneKeyLocalError,
+} from '@onekeyhq/shared/src/errors';
+import type { IOneKeyErrorI18nInfo } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import {
-  EAssetSelectorRoutes,
-  EModalRoutes,
-} from '@onekeyhq/shared/src/routes';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import type {
-  EModalSendRoutes,
   IModalSendParamList,
+  IModalSignatureConfirmParamList,
 } from '@onekeyhq/shared/src/routes';
-import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
-import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
-import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
-import type { INetworkAccount } from '@onekeyhq/shared/types/account';
 import {
-  EDeriveAddressActionType,
-  EInputAddressChangeType,
-} from '@onekeyhq/shared/types/address';
+  EModalRoutes,
+  EModalSendRoutes,
+  EModalSignatureConfirmRoutes,
+} from '@onekeyhq/shared/src/routes';
+import { EModalAddressRiskCheckRoutes } from '@onekeyhq/shared/src/routes/addressRiskCheck';
+import { EPrimeFeatures } from '@onekeyhq/shared/src/routes/prime';
+import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import {
+  getBadgeQueryTokenAddress,
+  getCexDepositWarningFacts,
+} from '@onekeyhq/shared/src/utils/cexDepositSupportUtils';
+import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
+import {
+  isReusableLightningRecipient,
+  normalizeLightningInput,
+} from '@onekeyhq/shared/src/utils/lnUrlUtils';
+import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
+import type { IZcashMemoEncoding } from '@onekeyhq/shared/src/utils/zcashMemo';
+import { encodeZcashMemo } from '@onekeyhq/shared/src/utils/zcashMemo';
+import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
+import { EInputAddressChangeType } from '@onekeyhq/shared/types/address';
 import type { IAccountNFT } from '@onekeyhq/shared/types/nft';
-import { ENFTType } from '@onekeyhq/shared/types/nft';
+import { EQRCodeHandlerType } from '@onekeyhq/shared/types/qrCode';
 import type { IToken, ITokenFiat } from '@onekeyhq/shared/types/token';
 
-import { showBalanceDetailsDialog } from '../../../Home/components/BalanceDetailsDialog';
 import { HomeTokenListProviderMirror } from '../../../Home/components/HomeTokenListProvider/HomeTokenListProviderMirror';
+import {
+  isPrimeFreeTrialTravelMode,
+  usePrimeFeatureAccess,
+} from '../../../Prime/hooks/usePrimeFeatureAccess';
+import { getAccountIdOnNetwork } from '../../../ScanQrCode/utils/getAccountIdOnNetwork';
+import { parseOnChainAmount } from '../../../ScanQrCode/utils/parseOnChainAmount';
+import { validateStarknetPrivacyRecipient } from '../../../StarknetPrivacy/utils/starknetPrivacySend';
+import { SendConfirmProviderMirror } from '../../components/SendConfirmProvider/SendConfirmProviderMirror';
 
+import RecipientQuickSelect from './RecipientQuickSelect';
+import {
+  getSendAddressRiskCheckButtonState,
+  normalizeOptionalRecipientText,
+  shouldReviewQuickSelectRecipient,
+  shouldSkipAmountInputForNFT,
+  shouldSkipResolvedRecipientUpdate,
+} from './recipientSelectionUtils';
+import { useWebDappRecipientOptions } from './useWebDappRecipientOptions';
+
+import type { IRecipientQuickSelectTab } from './recipientQuickSelectTabUtils';
 import type { RouteProp } from '@react-navigation/core';
+import type { TextInputInstance, ViewInstance } from 'react-native';
+
+type IFocusVisibilityRequest = (
+  field: Pick<ViewInstance, 'measureInWindow'> | null,
+) => void;
+
+function getFocusedInputMeasurement(
+  target: unknown,
+): Pick<ViewInstance, 'measureInWindow'> | null {
+  if (!target || typeof target !== 'object') {
+    return null;
+  }
+  if (
+    'measureInWindow' in target &&
+    typeof target.measureInWindow === 'function'
+  ) {
+    return target as Pick<ViewInstance, 'measureInWindow'>;
+  }
+  if (
+    'getBoundingClientRect' in target &&
+    typeof target.getBoundingClientRect === 'function'
+  ) {
+    const element = target as HTMLElement;
+    return {
+      measureInWindow: (callback) => {
+        const rect = element.getBoundingClientRect();
+        callback(rect.left, rect.top, rect.width, rect.height);
+      },
+    };
+  }
+  return null;
+}
+
+interface IFormValues {
+  accountId: string;
+  networkId: string;
+  to: IAddressInputValue;
+  amount: string;
+  nftAmount: string;
+  memo: string;
+  memoEncoding: IZcashMemoEncoding;
+  paymentId: string;
+  note: string;
+  txMessage: string;
+}
+
+type IQuickSelectRecipient = {
+  address: string;
+  memo?: string;
+  note?: string;
+  quickSelectTab?: 'recent' | 'account' | 'addressBook';
+  isSearchMode?: boolean;
+  searchKeyLength?: number;
+  matchCount?: number;
+};
+
+type ISendInputFlowParamList = IModalSendParamList &
+  IModalSignatureConfirmParamList;
+type ISendDataInputRouteName =
+  | EModalSendRoutes.SendDataInput
+  | EModalSignatureConfirmRoutes.TxDataInput;
+type ISendAmountInputParams =
+  IModalSignatureConfirmParamList[EModalSignatureConfirmRoutes.TxAmountInput];
+const addressRiskCheckInteractionProps = {
+  hoverStyle: { bg: '$transparent', opacity: 0.7 },
+  pressStyle: { bg: '$transparent', opacity: 0.5 },
+} as const;
 
 function SendDataInputContainer() {
   const intl = useIntl();
   const media = useMedia();
+  const [inscriptionProtectionState] = useInscriptionProtectionStateAtom();
 
-  const [isUseFiat, setIsUseFiat] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isMaxSend, setIsMaxSend] = useState(false);
-  const [settings] = useSettingsPersistAtom();
-  const navigation = useAppNavigation();
-
-  const [allTokens] = useAllTokenListAtom();
-  const [map] = useAllTokenListMapAtom();
+  const navigation =
+    useAppNavigation<IPageNavigationProp<ISendInputFlowParamList>>();
 
   const addressInputChangeType = useRef(EInputAddressChangeType.Manual);
-
+  const memoInputRef = useRef<TextInputInstance>(null);
+  const paymentIdInputRef = useRef<TextInputInstance>(null);
+  const noteInputRef = useRef<TextInputInstance>(null);
+  const isNavigatingRef = useRef(false);
+  const addressRiskContinuePendingRef = useRef(false);
+  const navigateToAmountInputRef = useRef<(() => Promise<void>) | undefined>(
+    undefined,
+  );
   const route =
-    useRoute<RouteProp<IModalSendParamList, EModalSendRoutes.SendDataInput>>();
+    useRoute<RouteProp<ISendInputFlowParamList, ISendDataInputRouteName>>();
+  const amountInputRouteName =
+    route.name === EModalSendRoutes.SendDataInput
+      ? EModalSendRoutes.SendAmountInput
+      : EModalSignatureConfirmRoutes.TxAmountInput;
 
   const { serviceNFT, serviceToken } = backgroundApiProxy;
 
@@ -98,6 +226,8 @@ function SendDataInputContainer() {
     onFail,
     onCancel,
     isAllNetworks,
+    localWalletSourcePool,
+    starknetPrivacyKind,
   } = route.params;
   const nft = nfts?.[0];
   const [tokenInfo, setTokenInfo] = useState(token);
@@ -106,43 +236,139 @@ function SendDataInputContainer() {
     accountId,
     networkId,
   });
+  const addressRiskContextRef = useRef<{
+    networkId: string;
+    address?: string;
+  }>({ networkId });
+  // A risk check granted after the send page closed must not push its
+  // result over the page the user went to.
+  const isUnmountedRef = useRef(false);
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    return () => {
+      isUnmountedRef.current = true;
+    };
+  }, []);
 
-  const { account, network } = useAccountData({
-    accountId: currentAccount.accountId,
-    networkId: currentAccount.networkId,
-  });
-  const sendConfirm = useSendConfirm({
-    accountId: currentAccount.accountId,
-    networkId: currentAccount.networkId,
-  });
+  const { hiddenTabs: recipientHiddenTabs, keylessWalletsOnly } =
+    useWebDappRecipientOptions();
+  const { isPrimeActive, isPrimeSubscriptionActive } = useOneKeyAuth();
+  const { getCachedAccess, ensureFeatureAccess } = usePrimeFeatureAccess();
 
-  const isSelectTokenDisabled = allTokens.tokens.length <= 1;
+  const { result: addressRiskSupport } = usePromiseResult(
+    async () => {
+      const requestedNetworkId = currentAccount.networkId;
+      const supported = platformEnv.isWebDappMode
+        ? false
+        : await backgroundApiProxy.serviceAddressRiskCheck.apiIsNetworkSupported(
+            { networkId: requestedNetworkId },
+          );
+      return { networkId: requestedNetworkId, supported };
+    },
+    [currentAccount.networkId],
+    { initResult: { networkId: '', supported: false } },
+  );
+  const [quickSelectActiveTab, setQuickSelectActiveTab] =
+    useState<IRecipientQuickSelectTab>('recent');
+  const [hasQuickSelectMatches, setHasQuickSelectMatches] = useState(false);
+  const [scannedAmount, setScannedAmount] = useState('');
+  // Skip-amount paths (ERC-721, fixed Lightning invoice) build the unsigned
+  // tx inside this handler, which can take seconds on mobile — the Next
+  // button needs a visible loading state during that wait.
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const tokenMinAmount = useMemo(() => {
-    if (!tokenInfo || isNaN(tokenInfo.decimals)) {
-      return 0;
-    }
-
-    return new BigNumber(1).shiftedBy(-tokenInfo.decimals).toFixed();
-  }, [tokenInfo]);
+  const pushAmountInput = useCallback(
+    (params: ISendAmountInputParams) => {
+      if (amountInputRouteName === EModalSendRoutes.SendAmountInput) {
+        navigation.push(EModalSendRoutes.SendAmountInput, params);
+        return;
+      }
+      navigation.push(EModalSignatureConfirmRoutes.TxAmountInput, params);
+    },
+    [amountInputRouteName, navigation],
+  );
 
   const {
-    result: [
-      tokenDetails,
-      nftDetails,
-      vaultSettings,
-      hasFrozenBalance,
-      displayMemoForm,
-      displayPaymentIdForm,
-      memoMaxLength,
-      numericOnlyMemo,
-      displayNoteForm,
-      noteMaxLength,
-    ] = [],
-    isLoading: isLoadingAssets,
-  } = usePromiseResult(
+    account,
+    network,
+    vaultSettings,
+    deriveType: senderDeriveType,
+  } = useAccountData({
+    accountId: currentAccount.accountId,
+    networkId: currentAccount.networkId,
+  });
+  const badgeQueryTokenAddress = getBadgeQueryTokenAddress({
+    isNFT,
+    isNative: tokenInfo?.isNative,
+    tokenAddress: tokenInfo?.address,
+    nativeTokenAddress:
+      vaultSettings?.networkInfo[currentAccount.networkId]
+        ?.nativeTokenAddress ??
+      vaultSettings?.networkInfo.default.nativeTokenAddress,
+  });
+  const signatureConfirm = useSignatureConfirm({
+    accountId: currentAccount.accountId,
+    networkId: currentAccount.networkId,
+  });
+
+  // Prefetch the private-send support flag while the user is still picking a
+  // recipient, so the Regular/Private switch on the amount page can render
+  // without a visible delay. Fire-and-forget: the result lands in the
+  // ServiceSwap memo cache and the amount page issues the same (deduped)
+  // call; failures are silent because the amount page retries on its own.
+  useEffect(() => {
+    if (
+      starknetPrivacyKind ||
+      isNFT ||
+      !tokenInfo ||
+      !account?.address ||
+      networkUtils.isLightningNetworkByNetworkId(currentAccount.networkId)
+    ) {
+      return;
+    }
+    void backgroundApiProxy.serviceSwap
+      .checkTokenPrivateSendSupported({
+        networkId: currentAccount.networkId,
+        contractAddress: tokenInfo.address,
+        accountAddress: account.address,
+        accountId: currentAccount.accountId,
+      })
+      .catch(() => {});
+  }, [
+    account?.address,
+    currentAccount.accountId,
+    currentAccount.networkId,
+    isNFT,
+    starknetPrivacyKind,
+    tokenInfo,
+  ]);
+
+  const [
+    displayMemoForm,
+    displayPaymentIdForm,
+    memoMaxLength,
+    numericOnlyMemo,
+    displayNoteForm,
+    noteMaxLength,
+  ] = useMemo(() => {
+    return [
+      vaultSettings?.withMemo,
+      vaultSettings?.withPaymentId,
+      vaultSettings?.memoMaxLength,
+      vaultSettings?.numericOnlyMemo,
+      vaultSettings?.withNote,
+      vaultSettings?.noteMaxLength,
+    ];
+  }, [vaultSettings]);
+
+  // Algo uses Note instead of Memo; history memos should map to the note field
+  const isNoteOnlyChain = displayNoteForm && !displayMemoForm;
+  const isZcashMemo = network?.impl === IMPL_ZCASH;
+  const [showZcashMemoAdvanced, setShowZcashMemoAdvanced] = useState(false);
+
+  const { result: [tokenDetails] = [] } = usePromiseResult(
     async () => {
-      if (!account || !network) return;
+      if (!account?.id || !network?.id) return;
       if (!token && !nft) {
         throw new OneKeyInternalError('token and nft info are both missing.');
       }
@@ -166,15 +392,13 @@ function SendDataInputContainer() {
           ],
         });
       } else if (!isNFT && tokenInfo) {
-        const checkInscriptionProtectionEnabled =
-          await backgroundApiProxy.serviceSetting.checkInscriptionProtectionEnabled(
+        const withCheckInscription =
+          await backgroundApiProxy.serviceSetting.getEffectiveInscriptionProtection(
             {
               networkId: network.id,
               accountId: account.id,
             },
           );
-        const withCheckInscription =
-          checkInscriptionProtectionEnabled && settings.inscriptionProtection;
         tokenResp = await serviceToken.fetchTokensDetails({
           networkId: network.id,
           accountId: account.id,
@@ -184,29 +408,16 @@ function SendDataInputContainer() {
         });
       }
 
-      const vs = await backgroundApiProxy.serviceNetwork.getVaultSettings({
-        networkId: network.id,
-      });
-
       const frozenBalanceSettings =
         await backgroundApiProxy.serviceSend.getFrozenBalanceSetting({
           networkId: network.id,
           tokenDetails: tokenResp?.[0],
         });
 
-      return [
-        tokenResp?.[0],
-        nftResp?.[0],
-        vs,
-        frozenBalanceSettings,
-        vs.withMemo,
-        vs.withPaymentId,
-        vs.memoMaxLength,
-        vs.numericOnlyMemo,
-        vs.withNote,
-        vs.noteMaxLength,
-      ];
+      return [tokenResp?.[0], nftResp?.[0], frozenBalanceSettings];
     },
+    // The policy state is an intentional invalidation signal; bg computes the final value.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
     [
       account,
       isNFT,
@@ -216,19 +427,10 @@ function SendDataInputContainer() {
       serviceToken,
       token,
       tokenInfo,
-      settings.inscriptionProtection,
+      inscriptionProtectionState.localEnabled,
+      inscriptionProtectionState.serverEnabled,
     ],
     { watchLoading: true, alwaysSetState: true },
-  );
-
-  const { result: addressBookEnabledNetworkIds } = usePromiseResult(
-    async () => {
-      const networks =
-        await backgroundApiProxy.serviceNetwork.getAddressBookEnabledNetworks();
-      return networks.map((o) => o.id);
-    },
-    [],
-    { initResult: [] },
   );
 
   if (tokenDetails && isNil(tokenDetails?.balanceParsed)) {
@@ -236,730 +438,852 @@ function SendDataInputContainer() {
       .shiftedBy(tokenDetails.info.decimals * -1)
       .toFixed();
   }
-  const currencySymbol = settings.currencyInfo.symbol;
-  const tokenSymbol = tokenDetails?.info.symbol ?? '';
-
-  const form = useForm({
-    defaultValues: {
-      to: { raw: address } as IAddressInputValue,
-      amount: sendAmount,
-      nftAmount: sendAmount || '1',
-      memo: '',
-      paymentId: '',
-      note: '',
-    },
-    mode: 'onChange',
-    reValidateMode: 'onBlur',
-  });
-
-  // token amount or fiat amount
-  const amount = form.watch('amount');
-  const toPending = form.watch('to.pending');
-  const toResolved = form.watch('to.resolved');
-  const nftAmount = form.watch('nftAmount');
-
-  const linkedAmount = useMemo(() => {
-    let amountBN = new BigNumber(amount ?? 0);
-    amountBN = amountBN.isNaN() ? new BigNumber(0) : amountBN;
-
-    const tokenPrice = tokenDetails?.price;
-    const tokenDecimals = tokenDetails?.info.decimals;
-
-    if (isNil(tokenPrice) || isNil(tokenDecimals))
-      return {
-        amount: '0',
-        originalAmount: '0',
-      };
-
-    if (isUseFiat) {
-      const originalAmount = amountBN
-        .dividedBy(tokenPrice)
-        .decimalPlaces(tokenDecimals, BigNumber.ROUND_CEIL)
-        .toFixed();
-      return {
-        amount: getFormattedNumber(originalAmount, { decimal: 4 }) ?? '0',
-        originalAmount,
-      };
-    }
-
-    const originalAmount = amountBN.times(tokenPrice).toFixed();
-    return {
-      originalAmount,
-      amount: getFormattedNumber(originalAmount, { decimal: 4 }) ?? '0',
-    };
-  }, [amount, isUseFiat, tokenDetails?.info.decimals, tokenDetails?.price]);
-
-  const {
-    result: { displayAmountFormItem } = { displayAmountFormItem: false },
-  } = usePromiseResult(async () => {
-    const vs = await backgroundApiProxy.serviceNetwork.getVaultSettings({
-      networkId,
-    });
-    if (!vs?.hideAmountInputOnFirstEntry) {
-      return {
-        displayAmountFormItem: true,
-      };
-    }
-    if (toResolved) {
-      const toRaw = form.getValues('to').raw;
-      const validation =
-        await backgroundApiProxy.serviceValidator.validateAmountInputShown({
-          networkId,
-          toAddress: toRaw ?? '',
-        });
-      return {
-        displayAmountFormItem: validation.isValid,
-      };
-    }
-    return {
-      displayAmountFormItem: false,
-    };
-  }, [toResolved, networkId, form]);
-
-  const handleOnChangeAmountMode = useCallback(() => {
-    setIsUseFiat((prev) => !prev);
-
-    form.setValue('amount', linkedAmount.originalAmount);
-  }, [form, linkedAmount]);
-  const handleOnSelectToken = useCallback(() => {
-    if (isSelectTokenDisabled) return;
-    navigation.pushModal(EModalRoutes.AssetSelectorModal, {
-      screen: EAssetSelectorRoutes.TokenSelector,
-      params: {
-        networkId,
+  const formOptions = useMemo(
+    () => ({
+      defaultValues: {
         accountId,
-        tokens: {
-          data: allTokens.tokens,
-          keys: allTokens.keys,
-          map,
-        },
-        closeAfterSelect: false,
-        onSelect: async (data: IToken) => {
-          const tokenVaultSettings =
-            await backgroundApiProxy.serviceNetwork.getVaultSettings({
-              networkId: data.networkId ?? '',
-            });
+        networkId,
+        to: { raw: address } as IAddressInputValue,
+        amount: sendAmount,
+        nftAmount: sendAmount || '1',
+        memo: '',
+        memoEncoding: 'utf8' as IZcashMemoEncoding,
+        paymentId: '',
+        note: '',
+        txMessage: '',
+      },
+      mode: 'onChange' as IFormMode,
+      reValidateMode: 'onBlur' as IReValidateMode,
+    }),
+    [accountId, address, networkId, sendAmount],
+  );
 
+  const form = useForm<IFormValues>(formOptions);
+
+  const memoValue = form.watch('memo') as string | undefined;
+  const memoEncoding = form.watch('memoEncoding');
+  const noteValue = form.watch('note') as string | undefined;
+  const paymentIdValue = form.watch('paymentId') as string | undefined;
+  // Don't include isValidating — async memo validation (XRP vault) would
+  // otherwise make the Next button flicker on every keystroke (OK-52883).
+  // handleNavigateToAmountInput awaits form.trigger() as the final guard, so
+  // it's safe to keep the button enabled while async validation is pending.
+  const isNextDisabled = Boolean(
+    form.formState.errors.memo ||
+    form.formState.errors.paymentId ||
+    form.formState.errors.note,
+  );
+
+  const toValue = form.watch('to') as IAddressInputValue | undefined;
+  const toPending = toValue?.pending;
+  const toResolved = toValue?.resolved;
+  const recipientAccountRef = useRef(currentAccount);
+  recipientAccountRef.current = currentAccount;
+  const toAddressRaw = toValue?.raw;
+  const zcashMemoSupported = toResolved?.startsWith('u1');
+  useEffect(() => {
+    if (isZcashMemo) void form.trigger('memo');
+  }, [form, isZcashMemo, memoEncoding, zcashMemoSupported]);
+  const toSimilarAddress = toValue?.similarAddress;
+  // Only drives the Prime badge; free-trial access is checked on press.
+  const isPrimeUser = Boolean(isPrimeSubscriptionActive);
+  const addressRiskCheckAccessStatus = getCachedAccess(
+    EPrimeFeatures.AddressRiskCheck,
+  ).status;
+  // A logged-in free user with no uses left also presses to check (the press
+  // shows the exhausted feedback), and a logged-out user logs in on the press
+  // and is checked right after, so the button waits for an address as well.
+  const canRunAddressRiskCheck =
+    isPrimeUser ||
+    (!isPrimeFreeTrialTravelMode() &&
+      (addressRiskCheckAccessStatus === 'available' ||
+        addressRiskCheckAccessStatus === 'exhausted' ||
+        addressRiskCheckAccessStatus === 'loginRequired'));
+  addressRiskContextRef.current = {
+    networkId: currentAccount.networkId,
+    address: toResolved,
+  };
+  const addressRiskCheckButtonState = platformEnv.isWebDappMode
+    ? 'hidden'
+    : getSendAddressRiskCheckButtonState({
+        currentNetworkId: currentAccount.networkId,
+        supportNetworkId: addressRiskSupport.networkId,
+        isSupported: addressRiskSupport.supported,
+        canRunCheck: canRunAddressRiskCheck,
+        resolvedAddress: toResolved,
+        isPending: toPending,
+      });
+
+  // The button stays on screen, so it shows the gate's loading itself and
+  // ignores presses until the gate settled.
+  const addressRiskAccessPendingRef = useRef(false);
+  const [isAddressRiskAccessPending, setIsAddressRiskAccessPending] =
+    useState(false);
+  const handleAddressRiskCheck = useCallback(async () => {
+    if (
+      addressRiskCheckButtonState !== 'enabled' ||
+      addressRiskAccessPendingRef.current
+    ) {
+      return;
+    }
+    defaultLogger.prime.subscription.primeEntryClick({
+      featureName: EPrimeFeatures.AddressRiskCheck,
+      entryPoint: 'sendAddressInput',
+      isPrimeActive: !!isPrimeActive,
+    });
+    const contextAtPress = {
+      networkId: currentAccount.networkId,
+      address: toResolved,
+    };
+    // In the extension popup the login is handed off to the expand tab
+    // without a continuation: this form state dies with the popup.
+    addressRiskAccessPendingRef.current = true;
+    setIsAddressRiskAccessPending(true);
+    let access: Awaited<ReturnType<typeof ensureFeatureAccess>>;
+    try {
+      access = await ensureFeatureAccess({
+        featureId: EPrimeFeatures.AddressRiskCheck,
+        networkId: currentAccount.networkId,
+        isContextValid: () =>
+          !isUnmountedRef.current &&
+          addressRiskContextRef.current.networkId ===
+            contextAtPress.networkId &&
+          addressRiskContextRef.current.address === contextAtPress.address,
+        showLoading: false,
+      });
+    } finally {
+      addressRiskAccessPendingRef.current = false;
+      setIsAddressRiskAccessPending(false);
+    }
+    if (!access.granted || !contextAtPress.address) {
+      return;
+    }
+    const checkedContext = {
+      networkId: contextAtPress.networkId,
+      address: contextAtPress.address,
+      entryPoint: 'sendAddressInput' as const,
+    };
+    navigation.pushModal(EModalRoutes.AddressRiskCheckModal, {
+      screen: EModalAddressRiskCheckRoutes.AddressRiskCheckResult,
+      params: {
+        checkRequest: checkedContext,
+        showMoreAnalysis: false,
+        onContinue: async () => {
           if (
-            tokenVaultSettings.mergeDeriveAssetsEnabled &&
-            isAllNetworks &&
-            !accountUtils.isOthersAccount({
-              accountId: currentAccount.accountId,
-            })
+            isNavigatingRef.current ||
+            addressRiskContinuePendingRef.current
           ) {
-            const walletId = accountUtils.getWalletIdFromAccountId({
-              accountId: data.accountId ?? '',
-            });
-            navigation.push(EAssetSelectorRoutes.DeriveTypesAddressSelector, {
-              networkId: data.networkId ?? '',
-              indexedAccountId: account?.indexedAccountId ?? '',
-              walletId,
-              accountId: data.accountId ?? '',
-              actionType: EDeriveAddressActionType.Select,
-              token: data,
-              tokenMap: map,
-              onUnmounted: () => {},
-              onSelected: ({ account: a }: { account: INetworkAccount }) => {
-                data.accountId = a.id;
-                defaultLogger.transaction.send.sendSelect({
-                  network: data.networkId ?? networkId,
-                  tokenAddress: data.address,
-                  tokenSymbol: data.symbol,
-                  tokenType: 'Token',
-                });
-                if (data.accountId && data.networkId) {
-                  setCurrentAccount({
-                    accountId: data.accountId,
-                    networkId: data.networkId,
-                  });
-                }
-                setTokenInfo(data);
-                navigation.popStack();
-              },
-            });
-          } else {
-            defaultLogger.transaction.send.sendSelect({
-              network: data.networkId ?? networkId,
-              tokenAddress: data.address,
-              tokenSymbol: data.symbol,
-              tokenType: 'Token',
-            });
-            if (data.accountId && data.networkId) {
-              setCurrentAccount({
-                accountId: data.accountId,
-                networkId: data.networkId,
-              });
+            return;
+          }
+          addressRiskContinuePendingRef.current = true;
+          setIsSubmitting(true);
+          try {
+            if (platformEnv.isNative) {
+              await timerUtils.wait(350);
             }
-            setTokenInfo(data);
-            navigation.popStack();
+            const currentContext = addressRiskContextRef.current;
+            if (
+              currentContext.networkId === checkedContext.networkId &&
+              currentContext.address === checkedContext.address
+            ) {
+              await navigateToAmountInputRef.current?.();
+            }
+          } finally {
+            if (addressRiskContinuePendingRef.current) {
+              addressRiskContinuePendingRef.current = false;
+              setIsSubmitting(false);
+            }
           }
         },
-        isAllNetworks,
       },
     });
   }, [
-    account?.indexedAccountId,
-    accountId,
-    allTokens.keys,
-    allTokens.tokens,
-    currentAccount.accountId,
-    isAllNetworks,
-    isSelectTokenDisabled,
-    map,
+    addressRiskCheckButtonState,
+    currentAccount.networkId,
+    ensureFeatureAccess,
+    isPrimeActive,
     navigation,
-    networkId,
-  ]);
-  const handleOnConfirm = useCallback(
-    async () =>
-      errorToastUtils.withErrorAutoToast(async () => {
-        try {
-          if (!account) return;
-          const toAddress = form.getValues('to').resolved;
-          if (!toAddress) return;
-          let realAmount = amount;
-
-          setIsSubmitting(true);
-
-          if (isNFT) {
-            realAmount = nftAmount;
-          } else {
-            realAmount = amount;
-
-            if (isUseFiat) {
-              if (
-                new BigNumber(amount).isGreaterThan(
-                  tokenDetails?.fiatValue ?? 0,
-                )
-              ) {
-                realAmount = tokenDetails?.balanceParsed ?? '0';
-              } else {
-                realAmount = linkedAmount.originalAmount;
-              }
-            }
-          }
-
-          const memoValue = form.getValues('memo');
-          const paymentIdValue = form.getValues('paymentId');
-          const noteValue = form.getValues('note');
-          const transfersInfo: ITransferInfo[] = [
-            {
-              from: account.address,
-              to: toAddress,
-              amount: realAmount,
-              nftInfo:
-                isNFT && nftDetails
-                  ? {
-                      nftId: nftDetails.itemId,
-                      nftAddress: nftDetails.collectionAddress,
-                      nftType: nftDetails.collectionType,
-                    }
-                  : undefined,
-              tokenInfo: !isNFT && tokenDetails ? tokenDetails.info : undefined,
-              memo: memoValue,
-              paymentId: paymentIdValue,
-              note: noteValue,
-            },
-          ];
-
-          defaultLogger.transaction.send.addressInput({
-            addressInputMethod: addressInputChangeType.current,
-          });
-
-          defaultLogger.transaction.send.amountInput({
-            tokenType: isNFT ? 'NFT' : 'Token',
-            tokenSymbol: isNFT
-              ? nft?.metadata?.name
-              : tokenDetails?.info.symbol,
-            tokenAddress: isNFT
-              ? `${nft?.collectionAddress ?? ''}:${nft?.itemId ?? ''}`
-              : tokenInfo?.address,
-          });
-
-          await sendConfirm.navigationToSendConfirm({
-            transfersInfo,
-            sameModal: true,
-            onSuccess,
-            onFail,
-            onCancel,
-            transferPayload: {
-              amountToSend: realAmount,
-              isMaxSend,
-              isNFT,
-              originalRecipient: toAddress,
-            },
-          });
-          setIsSubmitting(false);
-        } catch (e: any) {
-          setIsSubmitting(false);
-
-          if (
-            accountUtils.isWatchingAccount({ accountId: account?.id ?? '' })
-          ) {
-            throw new OneKeyError({
-              message: intl.formatMessage({
-                id: ETranslations.wallet_error_trade_with_watched_acocunt,
-              }),
-              autoToast: true,
-            });
-          }
-
-          // use the original error to avoid auto-toast twice in UI layer
-          throw e;
-        }
-      }),
-    [
-      account,
-      amount,
-      form,
-      intl,
-      isMaxSend,
-      isNFT,
-      isUseFiat,
-      linkedAmount.originalAmount,
-      nft?.collectionAddress,
-      nft?.itemId,
-      nft?.metadata?.name,
-      nftAmount,
-      nftDetails,
-      onCancel,
-      onFail,
-      onSuccess,
-      sendConfirm,
-      tokenDetails,
-      tokenInfo?.address,
-    ],
-  );
-  const handleValidateTokenAmount = useCallback(
-    async (value: string) => {
-      const amountBN = new BigNumber(value ?? 0);
-
-      let isInsufficientBalance = false;
-      let isLessThanMinTransferAmount = false;
-      const isNative = tokenDetails?.info.isNative;
-
-      const minTransferAmount = isNative
-        ? vaultSettings?.nativeMinTransferAmount ??
-          vaultSettings?.minTransferAmount ??
-          '0'
-        : vaultSettings?.minTransferAmount ?? '0';
-
-      if (isUseFiat) {
-        if (amountBN.isGreaterThan(tokenDetails?.fiatValue ?? 0)) {
-          isInsufficientBalance = true;
-        }
-
-        if (
-          tokenDetails?.price &&
-          !new BigNumber(minTransferAmount).isZero() &&
-          amountBN.dividedBy(tokenDetails.price).isLessThan(minTransferAmount)
-        ) {
-          isLessThanMinTransferAmount = true;
-        }
-      } else {
-        if (amountBN.isGreaterThan(tokenDetails?.balanceParsed ?? 0)) {
-          isInsufficientBalance = true;
-        }
-
-        if (amountBN.isLessThan(minTransferAmount)) {
-          isLessThanMinTransferAmount = true;
-        }
-      }
-
-      if (isInsufficientBalance)
-        return intl.formatMessage(
-          {
-            id: ETranslations.send_error_insufficient_balance,
-          },
-          {
-            token: tokenSymbol,
-          },
-        );
-
-      if (isLessThanMinTransferAmount)
-        return intl.formatMessage(
-          {
-            id: ETranslations.send_error_minimum_amount,
-          },
-          {
-            amount: BigNumber.max(tokenMinAmount, minTransferAmount).toFixed(),
-            token: tokenSymbol,
-          },
-        );
-
-      try {
-        const toRaw = form.getValues('to').raw;
-        await backgroundApiProxy.serviceValidator.validateSendAmount({
-          accountId: currentAccount.accountId,
-          networkId: currentAccount.networkId,
-          amount: amountBN.toString(),
-          tokenBalance: tokenDetails?.balanceParsed ?? '0',
-          to: toRaw ?? '',
-          isNative: tokenDetails?.info.isNative,
-        });
-      } catch (e) {
-        console.log('error: ', e);
-        return (e as Error).message;
-      }
-
-      if (
-        !isNFT &&
-        tokenDetails?.info.isNative &&
-        amountBN.isZero() &&
-        !vaultSettings?.transferZeroNativeTokenEnabled
-      ) {
-        return intl.formatMessage({
-          id: ETranslations.send_cannot_send_amount_zero,
-        });
-      }
-
-      return true;
-    },
-    [
-      tokenDetails?.info.isNative,
-      tokenDetails?.fiatValue,
-      tokenDetails?.price,
-      tokenDetails?.balanceParsed,
-      vaultSettings?.nativeMinTransferAmount,
-      vaultSettings?.minTransferAmount,
-      vaultSettings?.transferZeroNativeTokenEnabled,
-      isUseFiat,
-      intl,
-      tokenSymbol,
-      tokenMinAmount,
-      isNFT,
-      form,
-      currentAccount.accountId,
-      currentAccount.networkId,
-    ],
-  );
-
-  const isSubmitDisabled = useMemo(() => {
-    if (isLoadingAssets || isSubmitting || toPending) return true;
-
-    if (!form.formState.isValid) {
-      return true;
-    }
-
-    if (isNFT && nft?.collectionType === ENFTType.ERC1155 && !nftAmount) {
-      return true;
-    }
-
-    if (!isNFT && !amount && displayAmountFormItem) {
-      return true;
-    }
-  }, [
-    isLoadingAssets,
-    isSubmitting,
-    toPending,
-    form.formState.isValid,
-    isNFT,
-    nft?.collectionType,
-    nftAmount,
-    amount,
-    displayAmountFormItem,
+    toResolved,
   ]);
 
-  const maxBalance = useMemo(
-    () => tokenDetails?.balanceParsed ?? '0',
-    [tokenDetails?.balanceParsed],
-  );
-
-  const maxBalanceFiat = useMemo(
-    () => tokenDetails?.fiatValue ?? '0',
-    [tokenDetails?.fiatValue],
-  );
-
-  const renderTokenDataInputForm = useCallback(
-    () => (
-      <Form.Field
-        name="amount"
-        label={intl.formatMessage({ id: ETranslations.send_amount })}
-        rules={{
-          required: true,
-          validate: handleValidateTokenAmount,
-          onChange: (e: { target: { name: string; value: string } }) => {
-            setIsMaxSend(false);
-            const value = e.target?.value;
-            const valueBN = new BigNumber(value ?? 0);
-            if (valueBN.isNaN()) {
-              const formattedValue = parseFloat(value);
-              form.setValue(
-                'amount',
-                isNaN(formattedValue) ? '' : String(formattedValue),
-              );
-              return;
-            }
-            const dp = valueBN.decimalPlaces();
-            if (!isUseFiat && dp && dp > (tokenDetails?.info.decimals ?? 0)) {
-              form.setValue(
-                'amount',
-                valueBN.toFixed(tokenDetails?.info.decimals ?? 0),
-              );
-            }
-          },
+  let addressRiskCheckLabelAddon: ReactNode = null;
+  if (addressRiskCheckButtonState === 'loading') {
+    addressRiskCheckLabelAddon = (
+      <Skeleton width={88} height={20} radius="round" />
+    );
+  } else if (addressRiskCheckButtonState !== 'hidden') {
+    addressRiskCheckLabelAddon = (
+      <Button
+        testID={SendTestIDs.addressRiskCheckButton}
+        size="small"
+        variant="tertiary"
+        childrenAsText={false}
+        cursor="default"
+        {...(addressRiskCheckButtonState === 'enabled'
+          ? addressRiskCheckInteractionProps
+          : {})}
+        disabled={addressRiskCheckButtonState !== 'enabled'}
+        loading={isAddressRiskAccessPending}
+        onPress={() => {
+          void handleAddressRiskCheck();
         }}
       >
-        <AmountInput
-          reversible
-          enableMaxAmount
-          balanceProps={{
-            loading: isLoadingAssets,
-            value: maxBalance,
-            onPress: () => {
-              form.setValue('amount', isUseFiat ? maxBalanceFiat : maxBalance);
-              void form.trigger('amount');
-              setIsMaxSend(true);
-            },
-          }}
-          valueProps={{
-            currency: isUseFiat ? undefined : currencySymbol,
-            tokenSymbol: isUseFiat ? tokenSymbol : undefined,
-            value: linkedAmount.originalAmount,
-            onPress: handleOnChangeAmountMode,
-          }}
-          inputProps={{
-            placeholder: '0',
-            ...(isUseFiat && {
-              leftAddOnProps: {
-                label: currencySymbol,
-                pr: '$0',
-                pl: '$3.5',
-                mr: '$-2',
-              },
-            }),
-          }}
-          tokenSelectorTriggerProps={{
-            selectedTokenImageUri: isNFT
-              ? nft?.metadata?.image
-              : tokenInfo?.logoURI,
-            selectedNetworkImageUri: network?.logoURI,
-            selectedTokenSymbol: isNFT
-              ? nft?.metadata?.name
-              : tokenInfo?.symbol,
-            onPress: isNFT ? undefined : handleOnSelectToken,
-            disabled: isSelectTokenDisabled,
-          }}
-          {...(hasFrozenBalance && {
-            balanceHelperProps: {
-              onPress: () => {
-                showBalanceDetailsDialog({
-                  accountId: currentAccount.accountId,
-                  networkId: currentAccount.networkId,
-                });
-              },
-            },
+        <SizableText size="$bodyMdMedium" color="$textSubdued">
+          {intl.formatMessage({
+            id: ETranslations.address_risk_check_check_risk__action,
           })}
-        />
-      </Form.Field>
-    ),
+        </SizableText>
+        {!isPrimeUser ? (
+          <Icon name="PrimeOutline" size="$4" ml="$1.5" color="$iconSubdued" />
+        ) : null}
+      </Button>
+    );
+  }
+
+  const onScanResult = useCallback(
+    async (result: IQRCodeHandlerParseResult<IChainValue>) => {
+      if (
+        result.type === EQRCodeHandlerType.UNKNOWN ||
+        !result?.data?.network
+      ) {
+        return;
+      }
+      const tokenAddress = result?.data?.tokenAddress;
+      const scanNetworkId =
+        result?.data?.network?.id || currentAccount.networkId;
+      if (
+        result.type === EQRCodeHandlerType.LIGHTNING_NETWORK &&
+        scanNetworkId !== form.getValues('networkId')
+      ) {
+        return;
+      }
+      const scanAccountId =
+        (await getAccountIdOnNetwork({
+          account,
+          network: result.data.network,
+        })) || currentAccount?.accountId;
+
+      if (scanAccountId) {
+        let scanToken: IToken | null = null;
+        if (tokenAddress) {
+          scanToken = await backgroundApiProxy.serviceToken.getToken({
+            networkId: scanNetworkId,
+            accountId: scanAccountId,
+            tokenIdOnNetwork: tokenAddress,
+          });
+        }
+        if (!scanToken) {
+          scanToken = await backgroundApiProxy.serviceToken.getNativeToken({
+            networkId: scanNetworkId,
+            accountId: scanAccountId,
+          });
+        }
+        if (scanToken) {
+          const amountFromScan = await parseOnChainAmount(result, scanToken);
+          if (amountFromScan) {
+            setScannedAmount(amountFromScan);
+          }
+          const formNetworkId = form.getValues('networkId');
+          if (formNetworkId === scanNetworkId) {
+            if (currentAccount.accountId && scanNetworkId) {
+              setCurrentAccount({
+                accountId: currentAccount.accountId,
+                networkId: scanNetworkId,
+              });
+              setTokenInfo(scanToken);
+            }
+          }
+        }
+      }
+    },
+    [account, currentAccount.accountId, currentAccount.networkId, form],
+  );
+
+  const navigateToAmountInputCore = useCallback(async () => {
+    setIsSubmitting(true);
+    try {
+      // Use already-watched toResolved instead of re-getting from form
+      if (!toResolved) return;
+
+      // Reject sending to a deactivated Bot Wallet account. The helper covers
+      // the BTC fresh-address fallback so the regular index miss does not
+      // silently let the deactivated Bot Wallet through.
+      const isDeactivatedBotReceiver =
+        await isAddressOwnedByDeactivatedBotWallet({
+          networkId: currentAccount.networkId,
+          address: toResolved,
+        });
+      if (isDeactivatedBotReceiver) {
+        Toast.error({
+          title: '该 Bot 钱包已停用，无法作为接收地址',
+        });
+        return;
+      }
+
+      // Validate memo/paymentId/note fields before navigating
+      const isValid = await form.trigger();
+      if (!isValid) return;
+
+      const toVal = form.getValues('to') as IAddressInputValue | undefined;
+      // The recipient may have changed while the checks above were awaited;
+      // only warn about and continue with the recipient this attempt started on.
+      if (toVal?.resolved !== toResolved) return;
+      if (starknetPrivacyKind === 'transfer') {
+        if (
+          currentAccount.accountId !== accountId ||
+          currentAccount.networkId !== networkId
+        )
+          return;
+        const message = await validateStarknetPrivacyRecipient(
+          intl,
+          networkId,
+          toResolved,
+        );
+        if (
+          isUnmountedRef.current ||
+          form.getValues('to')?.resolved !== toResolved ||
+          recipientAccountRef.current.accountId !== currentAccount.accountId ||
+          recipientAccountRef.current.networkId !== currentAccount.networkId
+        )
+          return;
+        if (message) {
+          form.setError('to', { type: 'validate', message });
+          return;
+        }
+      }
+      const { canProceed, hasAcknowledgedWarning } =
+        await confirmCexDepositIfUnsupported({
+          intl,
+          isNFT,
+          networkId: currentAccount.networkId,
+          tokenSymbol: tokenInfo?.symbol,
+          networkName: network?.name,
+          page: 'address',
+          cexSupportedInfo: toVal?.cexSupportedInfo,
+          exchangeDisplayName: toVal?.exchangeDisplayName,
+        });
+      if (!canProceed) return;
+
+      defaultLogger.transaction.send.addressInput({
+        addressInputMethod: addressInputChangeType.current,
+      });
+
+      const rawMemoValue = form.getValues('memo');
+      // Zcash memo whitespace is part of the on-chain payload.
+      const nextMemoValue = isZcashMemo ? rawMemoValue : rawMemoValue?.trim();
+      const nextPaymentIdValue = form.getValues('paymentId');
+      const nextNoteValue = form.getValues('note');
+
+      // Reuse the matching amount-input route for the active modal stack.
+
+      const isLightning = networkUtils.isLightningNetworkByNetworkId(
+        currentAccount.networkId,
+      );
+
+      // For LNURL / Lightning Address, skip amount page — LnurlPayRequestModal
+      // handles amount input, comment, and metadata display (OK-52507, OK-52671).
+      // Must check before invoice decode to avoid passing LNURL to decodedInvoice.
+      const rawInput = normalizeLightningInput(toVal?.raw ?? '');
+      if (isLightning && account && isReusableLightningRecipient(rawInput)) {
+        const transfersInfo: ITransferInfo[] = [
+          {
+            from: account.address,
+            to: rawInput,
+            amount: '0',
+            tokenInfo: tokenInfo ?? undefined,
+          },
+        ];
+        await signatureConfirm.navigationToTxConfirm({
+          transfersInfo,
+          sameModal: true,
+          onSuccess,
+          onFail,
+          onCancel,
+          transferPayload: {
+            amountToSend: '0',
+            isMaxSend: false,
+            isNFT: false,
+            originalRecipient: rawInput,
+            isToContract: false,
+          },
+          isInternalTransfer: true,
+        });
+        return;
+      }
+
+      // For Lightning invoices, decode the invoice to extract embedded amount
+      let invoiceAmount: string | undefined;
+      let isInvoiceAmountLocked = false;
+      if (isLightning && toResolved) {
+        try {
+          const isZeroAmount =
+            await backgroundApiProxy.serviceLightning.isZeroAmountInvoice({
+              paymentRequest: toResolved,
+              networkId: currentAccount.networkId,
+              accountId: currentAccount.accountId,
+            });
+          if (!isZeroAmount) {
+            const decoded =
+              await backgroundApiProxy.serviceLightning.decodedInvoice({
+                paymentRequest: toResolved,
+                networkId: currentAccount.networkId,
+                accountId: currentAccount.accountId,
+              });
+            const sats =
+              decoded.satoshis ??
+              (decoded.millisatoshis
+                ? Math.floor(Number(decoded.millisatoshis) / 1000)
+                : undefined);
+            if (sats && sats > 0) {
+              invoiceAmount = String(sats);
+              isInvoiceAmountLocked = true;
+            }
+          }
+        } catch {
+          // If decoding fails, let user enter amount manually
+        }
+      }
+
+      // For fixed-amount Lightning invoices, skip amount page and go to confirm
+      if (isInvoiceAmountLocked && invoiceAmount && account) {
+        const transfersInfo: ITransferInfo[] = [
+          {
+            from: account.address,
+            to: toResolved,
+            amount: invoiceAmount,
+            tokenInfo: tokenInfo ?? undefined,
+          },
+        ];
+        await signatureConfirm.navigationToTxConfirm({
+          transfersInfo,
+          sameModal: true,
+          onSuccess,
+          onFail,
+          onCancel,
+          transferPayload: {
+            amountToSend: invoiceAmount,
+            isMaxSend: false,
+            isNFT: false,
+            originalRecipient: toResolved,
+            isToContract: false,
+          },
+          isInternalTransfer: true,
+        });
+        return;
+      }
+
+      // ERC-721 NFTs are 1-of-1 so there is nothing to enter on the amount
+      // page — skip straight to confirm with a fixed quantity of 1 (OK-53248).
+      const nftItem = nfts?.[0];
+      if (
+        nftItem &&
+        shouldSkipAmountInputForNFT({
+          isNFT,
+          nft: nftItem,
+        }) &&
+        account
+      ) {
+        const transfersInfo: ITransferInfo[] = [
+          {
+            from: account.address,
+            to: toResolved,
+            amount: '1',
+            nftInfo: {
+              nftId: nftItem.itemId,
+              nftAddress: nftItem.collectionAddress,
+              nftType: nftItem.collectionType,
+            },
+            memo: nextMemoValue || undefined,
+            paymentId: nextPaymentIdValue || undefined,
+            note: nextNoteValue || undefined,
+          },
+        ];
+        await signatureConfirm.navigationToTxConfirm({
+          transfersInfo,
+          sameModal: true,
+          onSuccess,
+          onFail,
+          onCancel,
+          transferPayload: {
+            amountToSend: '1',
+            isMaxSend: false,
+            isNFT: true,
+            originalRecipient: toResolved,
+            isToContract: !!toVal?.isContract,
+            memo: nextMemoValue || undefined,
+            paymentId: nextPaymentIdValue || undefined,
+            note: nextNoteValue || undefined,
+          },
+          isInternalTransfer: true,
+        });
+        return;
+      }
+
+      pushAmountInput({
+        starknetPrivacyKind,
+        networkId: currentAccount.networkId,
+        accountId: currentAccount.accountId,
+        isNFT,
+        token: tokenInfo,
+        nfts,
+        recipientAddress: toResolved,
+        recipientMemo: nextMemoValue || undefined,
+        recipientMemoEncoding: isZcashMemo
+          ? form.getValues('memoEncoding')
+          : undefined,
+        recipientPaymentId: nextPaymentIdValue || undefined,
+        recipientNote: nextNoteValue || undefined,
+        recipientIsContract: toVal?.isContract,
+        amount: invoiceAmount || scannedAmount || sendAmount || undefined,
+        isInvoiceAmountLocked,
+        isAllNetworks,
+        hasAcknowledgedCexDepositWarning: hasAcknowledgedWarning,
+        localWalletSourcePool:
+          currentAccount.accountId === accountId &&
+          currentAccount.networkId === networkId
+            ? localWalletSourcePool
+            : undefined,
+        onSuccess,
+        onFail,
+        onCancel,
+      });
+    } catch (e) {
+      console.error('Navigate to amount input failed:', e);
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [
+    account,
+    toResolved,
+    form,
+    pushAmountInput,
+    starknetPrivacyKind,
+    signatureConfirm,
+    scannedAmount,
+    sendAmount,
+    currentAccount.networkId,
+    currentAccount.accountId,
+    isNFT,
+    tokenInfo,
+    nfts,
+    isAllNetworks,
+    accountId,
+    networkId,
+    localWalletSourcePool,
+    onSuccess,
+    onFail,
+    onCancel,
+    intl,
+    network?.name,
+    isZcashMemo,
+  ]);
+
+  const handleNavigateToAmountInput = useCallback(async () => {
+    if (isNavigatingRef.current || addressRiskContinuePendingRef.current) {
+      return;
+    }
+    isNavigatingRef.current = true;
+    try {
+      await navigateToAmountInputCore();
+    } finally {
+      isNavigatingRef.current = false;
+    }
+  }, [navigateToAmountInputCore]);
+
+  useEffect(() => {
+    navigateToAmountInputRef.current = navigateToAmountInputCore;
+    return () => {
+      navigateToAmountInputRef.current = undefined;
+    };
+  }, [navigateToAmountInputCore]);
+
+  const validateMemoField = useValidateMemoField({
+    networkId: currentAccount.networkId,
+    accountId: currentAccount.accountId,
+    numericOnlyMemo,
+    supportMemoValidation: vaultSettings?.supportMemoValidation,
+    tokenAddress: tokenInfo?.address,
+  });
+
+  const validateRecipientMemo = useCallback(
+    (value: string) => {
+      if (!isZcashMemo) return validateMemoField(value);
+      if (value && toResolved && !zcashMemoSupported) {
+        return intl.formatMessage({
+          id: ETranslations.privacy_memo_shielded_only__msg,
+        });
+      }
+      try {
+        encodeZcashMemo(value, memoEncoding);
+        return undefined;
+      } catch (error) {
+        if (error instanceof OneKeyLocalError && error.key) {
+          return intl.formatMessage(
+            { id: error.key },
+            (error as OneKeyLocalError<IOneKeyErrorI18nInfo>).info,
+          );
+        }
+        return error instanceof Error
+          ? error.message
+          : intl.formatMessage({ id: ETranslations.global_hex_data_error });
+      }
+    },
     [
-      currencySymbol,
-      currentAccount.accountId,
-      currentAccount.networkId,
-      form,
-      handleOnChangeAmountMode,
-      handleOnSelectToken,
-      handleValidateTokenAmount,
-      hasFrozenBalance,
       intl,
-      isLoadingAssets,
-      isNFT,
-      isSelectTokenDisabled,
-      isUseFiat,
-      // linkedAmount.amount,
-      linkedAmount.originalAmount,
-      maxBalance,
-      maxBalanceFiat,
-      network?.logoURI,
-      nft?.metadata?.image,
-      nft?.metadata?.name,
-      tokenDetails?.info.decimals,
-      tokenInfo?.logoURI,
-      tokenInfo?.symbol,
-      tokenSymbol,
+      isZcashMemo,
+      memoEncoding,
+      toResolved,
+      validateMemoField,
+      zcashMemoSupported,
     ],
   );
-  const renderNFTDataInputForm = useCallback(() => {
-    if (nft?.collectionType === ENFTType.ERC1155) {
+
+  const renderMemoForm = useCallback(
+    (requestFocusVisibility: IFocusVisibilityRequest) => {
+      if (!displayMemoForm) return null;
+      const maxLength = memoMaxLength || 256;
+      const isNumericMemo = Boolean(numericOnlyMemo);
+      let memoInputLines = 2;
+      if (isNumericMemo) {
+        memoInputLines = memoValue?.length ? 2 : 1;
+      }
+      return (
+        <>
+          <Form.Field
+            label={intl.formatMessage({ id: ETranslations.send_tag })}
+            optional
+            name="memo"
+            labelAddon={
+              memoValue ? (
+                <SizableText
+                  size="$bodyMd"
+                  color="$textSubdued"
+                  cursor="pointer"
+                  hoverStyle={{ color: '$text' }}
+                  onPress={() =>
+                    form.setValue('memo', '', {
+                      shouldValidate: true,
+                    })
+                  }
+                >
+                  {intl.formatMessage({ id: ETranslations.global_clear })}
+                </SizableText>
+              ) : undefined
+            }
+            rules={{
+              maxLength: isZcashMemo
+                ? undefined
+                : {
+                    value: maxLength,
+                    message: intl.formatMessage(
+                      {
+                        id: ETranslations.dapp_connect_msg_description_can_be_up_to_int_characters,
+                      },
+                      {
+                        number: maxLength,
+                      },
+                    ),
+                  },
+              validate: validateRecipientMemo,
+            }}
+          >
+            <TextArea
+              ref={memoInputRef}
+              onFocus={() => requestFocusVisibility(memoInputRef.current)}
+              testID={SendTestIDs.memoTextarea}
+              numberOfLines={memoInputLines}
+              size={media.gtMd ? 'medium' : 'large'}
+              placeholder={
+                isZcashMemo && memoEncoding === 'hex'
+                  ? 'ff000102'
+                  : intl.formatMessage({
+                      id: ETranslations.send_tag_placeholder,
+                    })
+              }
+              keyboardType={
+                isNumericMemo && platformEnv.isNative ? 'number-pad' : undefined
+              }
+              autoCapitalize={isZcashMemo ? 'none' : undefined}
+              autoCorrect={isZcashMemo ? false : undefined}
+            />
+          </Form.Field>
+          {isZcashMemo ? (
+            <YStack gap="$2" mt="$2">
+              <Button
+                testID="zcash-memo-advanced"
+                alignSelf="flex-start"
+                size="small"
+                variant="tertiary"
+                iconAfter={
+                  showZcashMemoAdvanced
+                    ? 'ChevronTopSmallOutline'
+                    : 'ChevronDownSmallOutline'
+                }
+                onPress={() => setShowZcashMemoAdvanced((value) => !value)}
+              >
+                {intl.formatMessage({ id: ETranslations.global_advanced })}
+              </Button>
+              {showZcashMemoAdvanced ? (
+                <XStack gap="$2">
+                  {(['utf8', 'hex'] as const).map((encoding) => (
+                    <Button
+                      testID={`zcash-memo-encoding-${encoding}`}
+                      key={encoding}
+                      size="small"
+                      variant={
+                        memoEncoding === encoding ? 'primary' : 'secondary'
+                      }
+                      onPress={() => form.setValue('memoEncoding', encoding)}
+                    >
+                      {encoding === 'utf8' ? 'UTF-8' : 'HEX'}
+                    </Button>
+                  ))}
+                </XStack>
+              ) : null}
+            </YStack>
+          ) : null}
+        </>
+      );
+    },
+    [
+      displayMemoForm,
+      form,
+      intl,
+      media.gtMd,
+      memoMaxLength,
+      memoValue,
+      numericOnlyMemo,
+      validateRecipientMemo,
+      isZcashMemo,
+      memoEncoding,
+      showZcashMemoAdvanced,
+    ],
+  );
+
+  const renderPaymentIdForm = useCallback(
+    (requestFocusVisibility: IFocusVisibilityRequest) => {
+      if (!displayPaymentIdForm) return null;
+      return (
+        <>
+          <XStack pt="$5" />
+          <Form.Field
+            label="Payment ID"
+            optional
+            name="paymentId"
+            labelAddon={
+              paymentIdValue ? (
+                <SizableText
+                  size="$bodyMd"
+                  color="$textSubdued"
+                  cursor="pointer"
+                  hoverStyle={{ color: '$text' }}
+                  onPress={() =>
+                    form.setValue('paymentId', '', {
+                      shouldValidate: true,
+                    })
+                  }
+                >
+                  {intl.formatMessage({ id: ETranslations.global_clear })}
+                </SizableText>
+              ) : undefined
+            }
+            rules={{
+              validate: (value) => {
+                if (!value) return undefined;
+                if (
+                  !hexUtils.isHexString(hexUtils.addHexPrefix(value)) ||
+                  hexUtils.stripHexPrefix(value).length !== 64
+                ) {
+                  return intl.formatMessage({
+                    id: ETranslations.form_payment_id_error_text,
+                  });
+                }
+              },
+            }}
+          >
+            <TextArea
+              ref={paymentIdInputRef}
+              onFocus={() => requestFocusVisibility(paymentIdInputRef.current)}
+              testID={SendTestIDs.paymentIdTextarea}
+              numberOfLines={2}
+              size={media.gtMd ? 'medium' : 'large'}
+              placeholder="Payment ID"
+            />
+          </Form.Field>
+        </>
+      );
+    },
+    [displayPaymentIdForm, form, intl, media.gtMd, paymentIdValue],
+  );
+
+  const renderNoteForm = useCallback(
+    (requestFocusVisibility: IFocusVisibilityRequest) => {
+      if (!displayNoteForm) return null;
+      const maxLength = noteMaxLength ?? 512;
       return (
         <Form.Field
-          name="nftAmount"
-          label={intl.formatMessage({ id: ETranslations.send_amount })}
-          rules={{ required: true, max: nftDetails?.amount ?? 1, min: 1 }}
-        >
-          {isLoadingAssets ? null : (
-            <SizableText
-              size="$bodyMd"
-              color="$textSubdued"
-              position="absolute"
-              right="$0"
-              top="$0"
-            >
-              {intl.formatMessage({ id: ETranslations.global_available })}:{' '}
-              {nftDetails?.amount ?? 1}
-            </SizableText>
-          )}
-          <Input
-            size="large"
-            $gtMd={{
-              size: 'medium',
-            }}
-            addOns={[
-              {
-                loading: isLoadingAssets,
-                label: intl.formatMessage({ id: ETranslations.send_max }),
-                onPress: () => {
-                  form.setValue('nftAmount', nftDetails?.amount ?? '1');
-                  void form.trigger('nftAmount');
-                },
-              },
-            ]}
-          />
-        </Form.Field>
-      );
-    }
-    return null;
-  }, [form, intl, isLoadingAssets, nft?.collectionType, nftDetails?.amount]);
-
-  const renderMemoForm = useCallback(() => {
-    if (!displayMemoForm) return null;
-    const maxLength = memoMaxLength || 256;
-    const validateErrMsg = numericOnlyMemo
-      ? intl.formatMessage({
-          id: ETranslations.send_field_only_integer,
-        })
-      : undefined;
-    const memoRegExp = numericOnlyMemo ? /^[0-9]+$/ : undefined;
-
-    return (
-      <>
-        <Form.Field
-          label={intl.formatMessage({ id: ETranslations.send_tag })}
+          label={intl.formatMessage({
+            id: ETranslations.global_Note,
+          })}
           optional
-          name="memo"
+          name="note"
+          labelAddon={
+            noteValue ? (
+              <SizableText
+                size="$bodyMd"
+                color="$textSubdued"
+                cursor="pointer"
+                hoverStyle={{ color: '$text' }}
+                onPress={() =>
+                  form.setValue('note', '', { shouldValidate: true })
+                }
+              >
+                {intl.formatMessage({ id: ETranslations.global_clear })}
+              </SizableText>
+            ) : undefined
+          }
           rules={{
             maxLength: {
               value: maxLength,
               message: intl.formatMessage(
                 {
-                  id: ETranslations.dapp_connect_msg_description_can_be_up_to_int_characters,
+                  id: ETranslations.send_memo_up_to_length,
                 },
                 {
                   number: maxLength,
                 },
               ),
             },
-            validate: (value) => {
-              if (!value || !memoRegExp) return undefined;
-              const result = !memoRegExp.test(value);
-              return result ? validateErrMsg : undefined;
-            },
           }}
         >
           <TextArea
+            ref={noteInputRef}
+            onFocus={() => requestFocusVisibility(noteInputRef.current)}
+            testID={SendTestIDs.noteTextarea}
             numberOfLines={2}
             size={media.gtMd ? 'medium' : 'large'}
             placeholder={intl.formatMessage({
-              id: ETranslations.send_tag_placeholder,
+              id: ETranslations.global_Note,
             })}
           />
         </Form.Field>
-      </>
-    );
-  }, [displayMemoForm, intl, media.gtMd, memoMaxLength, numericOnlyMemo]);
+      );
+    },
+    [displayNoteForm, form, intl, media.gtMd, noteMaxLength, noteValue],
+  );
 
-  const renderPaymentIdForm = useCallback(() => {
-    if (!displayPaymentIdForm) return null;
-    return (
-      <>
-        <XStack pt="$5" />
-        <Form.Field
-          label="Payment ID"
-          optional
-          name="paymentId"
-          rules={{
-            validate: (value) => {
-              if (!value) return undefined;
-              if (
-                !hexUtils.isHexString(hexUtils.addHexPrefix(value)) ||
-                hexUtils.stripHexPrefix(value).length !== 64
-              ) {
-                return intl.formatMessage({
-                  id: ETranslations.form_payment_id_error_text,
-                });
-              }
-            },
-          }}
-        >
-          <TextArea
-            numberOfLines={2}
-            size={media.gtMd ? 'medium' : 'large'}
-            placeholder="Payment ID"
-          />
-        </Form.Field>
-      </>
-    );
-  }, [displayPaymentIdForm, intl, media.gtMd]);
-
-  const renderNoteForm = useCallback(() => {
-    if (!displayNoteForm) return null;
-    const maxLength = noteMaxLength ?? 512;
-    return (
-      <Form.Field
-        label={intl.formatMessage({
-          id: ETranslations.global_Note,
-        })}
-        optional
-        name="note"
-        rules={{
-          maxLength: {
-            value: maxLength,
-            message: intl.formatMessage(
-              {
-                id: ETranslations.send_memo_up_to_length,
-              },
-              {
-                number: maxLength,
-              },
-            ),
-          },
-        }}
-      >
-        <TextArea
-          numberOfLines={2}
-          size={media.gtMd ? 'medium' : 'large'}
-          placeholder={intl.formatMessage({
-            id: ETranslations.global_Note,
-          })}
-        />
-      </Form.Field>
-    );
-  }, [displayNoteForm, intl, media.gtMd, noteMaxLength]);
-
-  const renderDataInput = useCallback(() => {
-    if (isNFT) {
-      return renderNFTDataInputForm();
-    }
-    if (displayAmountFormItem) {
+  const renderDataInput = useCallback(
+    (requestFocusVisibility: IFocusVisibilityRequest) => {
       return (
         <>
-          {renderTokenDataInputForm()}
-          {renderMemoForm()}
-          {renderPaymentIdForm()}
-          {renderNoteForm()}
+          {renderMemoForm(requestFocusVisibility)}
+          {renderPaymentIdForm(requestFocusVisibility)}
+          {renderNoteForm(requestFocusVisibility)}
         </>
       );
-    }
-    return null;
-  }, [
-    isNFT,
-    displayAmountFormItem,
-    renderNFTDataInputForm,
-    renderTokenDataInputForm,
-    renderMemoForm,
-    renderPaymentIdForm,
-    renderNoteForm,
-  ]);
+    },
+    [renderMemoForm, renderPaymentIdForm, renderNoteForm],
+  );
 
   useEffect(() => {
     if (token || nft) {
@@ -974,22 +1298,34 @@ function SendDataInputContainer() {
     }
   }, [networkId, token, nft, isNFT, currentAccount.networkId]);
 
+  // Prefetch common modal bundles after mount
   useEffect(() => {
-    if (
-      !isNil(tokenDetails?.balance) &&
-      form.getFieldState('amount').isTouched
-    ) {
-      void form.trigger('amount');
-    }
-  }, [form, tokenDetails?.balance]);
-
-  const addressInputAccountSelectorArgs = useMemo<{ num: number } | undefined>(
-    () =>
-      addressBookEnabledNetworkIds.includes(currentAccount.networkId)
-        ? { num: 0, clearNotMatch: true }
-        : undefined,
-    [addressBookEnabledNetworkIds, currentAccount.networkId],
-  );
+    const timer = setTimeout(() => {
+      void Promise.all([
+        import(
+          /* webpackPrefetch: true */ '@onekeyhq/kit/src/views/Receive/pages/ReceiveToken'
+        ),
+        import(
+          /* webpackPrefetch: true */ '@onekeyhq/kit/src/views/AddressBook/pages/ListItem'
+        ),
+        import(
+          /* webpackPrefetch: true */ '@onekeyhq/kit/src/views/ScanQrCode/pages/ScanQrCodeModal'
+        ),
+        // TODO(6.7.0): Remove this legacy SendModal confirmation prefetch.
+        // Active confirmation flows use SignatureConfirmModal -> TxConfirm.
+        import(
+          /* webpackPrefetch: true */ '@onekeyhq/kit/src/views/Send/pages/SendConfirm/SendConfirmContainer'
+        ),
+        import(
+          /* webpackPrefetch: true */ '@onekeyhq/kit/src/views/Send/pages/SendConfirmFromDApp/SendConfirmFromDApp'
+        ),
+        import(
+          /* webpackPrefetch: true */ '@onekeyhq/kit/src/views/Send/pages/SendConfirmFromSwap/SendConfirmFromSwap'
+        ),
+      ]);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, []);
 
   const handleAddressInputChangeType = useCallback(
     (type: EInputAddressChangeType) => {
@@ -998,18 +1334,384 @@ function SendDataInputContainer() {
     [],
   );
 
+  const enableAllowListValidation = useMemo(
+    () => !networkUtils.isLightningNetworkByNetworkId(networkId),
+    [networkId],
+  );
+
+  const fillRecipientFromQuickSelect = useCallback(
+    ({
+      selectedAddress,
+      selectedMemo,
+      selectedNote,
+    }: {
+      selectedAddress: string;
+      selectedMemo?: string;
+      selectedNote?: string;
+    }) => {
+      const memoText = normalizeOptionalRecipientText(selectedMemo);
+      form.setValue('memoEncoding', 'utf8');
+      const noteText = normalizeOptionalRecipientText(selectedNote);
+      form.setValue('memo', displayMemoForm ? memoText : '', {
+        shouldValidate: true,
+      });
+      form.setValue('note', noteText || (isNoteOnlyChain ? memoText : ''), {
+        shouldValidate: true,
+      });
+
+      const currentTo = form.getValues('to') as IAddressInputValue | undefined;
+      // Skip resetting when the same address is already resolved,
+      // otherwise we'd wipe the resolved state and the validation
+      // won't re-trigger (same raw text), causing the Next button
+      // to disappear.
+      if (
+        shouldSkipResolvedRecipientUpdate({
+          currentTo,
+          selectedAddress,
+        })
+      ) {
+        return;
+      }
+
+      form.setValue(
+        'to',
+        {
+          raw: selectedAddress,
+          pending: true,
+          resolved: undefined,
+          isContract: undefined,
+          validateError: undefined,
+          similarAddress: undefined,
+        },
+        {
+          shouldDirty: true,
+          shouldTouch: true,
+          shouldValidate: true,
+        },
+      );
+    },
+    [displayMemoForm, isNoteOnlyChain, form],
+  );
+
+  const navigateQuickSelectRecipientToAmount = useCallback(
+    async ({
+      selectedAddress,
+      selectedMemo,
+      selectedNote,
+    }: {
+      selectedAddress: string;
+      selectedMemo?: string;
+      selectedNote?: string;
+    }) => {
+      if (isNavigatingRef.current) return;
+      isNavigatingRef.current = true;
+      setIsSubmitting(true);
+      try {
+        const queryResult =
+          await backgroundApiProxy.serviceAccountProfile.queryAddress({
+            networkId: currentAccount.networkId,
+            accountId: currentAccount.accountId,
+            address: selectedAddress,
+            enableNameResolve: true,
+            enableAddressBook: true,
+            enableWalletName: true,
+            enableAddressContract: true,
+            enableVerifySendFundToSelf: true,
+            enableAllowListValidation,
+            ignoreSimilarAddressInAddressBook: true,
+            enableCheckSimilarAddressInAddressBook: true,
+            tokenAddress: badgeQueryTokenAddress,
+          });
+        if (queryResult.validStatus !== 'valid' || queryResult.similarAddress) {
+          // Address invalid — fall back to input for feedback
+          fillRecipientFromQuickSelect({
+            selectedAddress,
+            selectedMemo,
+            selectedNote,
+          });
+          void form.trigger('to');
+          return;
+        }
+        const resolvedAddress =
+          queryResult.resolveAddress ||
+          queryResult.validAddress ||
+          selectedAddress;
+
+        const { canProceed, hasAcknowledgedWarning } =
+          await confirmCexDepositIfUnsupported({
+            intl,
+            isNFT,
+            networkId: currentAccount.networkId,
+            tokenSymbol: tokenInfo?.symbol,
+            networkName: network?.name,
+            page: 'address',
+            cexSupportedInfo: queryResult.cexSupportedInfo,
+            exchangeDisplayName: getCexDepositWarningFacts({
+              exchangeLabel: queryResult.cexSupportedInfo?.cexLabel,
+              addressBadges: queryResult.addressBadges,
+            }).exchangeName,
+          });
+        if (!canProceed) return;
+
+        defaultLogger.transaction.send.addressInput({
+          addressInputMethod: addressInputChangeType.current,
+        });
+
+        const effectiveNote =
+          selectedNote || (isNoteOnlyChain ? selectedMemo?.trim() : undefined);
+        const recipientMemo = displayMemoForm
+          ? (isZcashMemo ? selectedMemo : selectedMemo?.trim()) || undefined
+          : undefined;
+        if (isZcashMemo && recipientMemo) {
+          if (!resolvedAddress.startsWith('u1')) {
+            throw new OneKeyLocalError({
+              key: ETranslations.privacy_memo_shielded_only__msg,
+            });
+          }
+          encodeZcashMemo(recipientMemo, 'utf8');
+        }
+        const recipientPaymentId = form.getValues('paymentId') || undefined;
+        const recipientNote = effectiveNote || undefined;
+        const nftItem = nfts?.[0];
+
+        if (
+          nftItem &&
+          shouldSkipAmountInputForNFT({
+            isNFT,
+            nft: nftItem,
+          }) &&
+          account
+        ) {
+          const transfersInfo: ITransferInfo[] = [
+            {
+              from: account.address,
+              to: resolvedAddress,
+              amount: '1',
+              nftInfo: {
+                nftId: nftItem.itemId,
+                nftAddress: nftItem.collectionAddress,
+                nftType: nftItem.collectionType,
+              },
+              memo: recipientMemo,
+              paymentId: recipientPaymentId,
+              note: recipientNote,
+            },
+          ];
+          await signatureConfirm.navigationToTxConfirm({
+            transfersInfo,
+            sameModal: true,
+            onSuccess,
+            onFail,
+            onCancel,
+            transferPayload: {
+              amountToSend: '1',
+              isMaxSend: false,
+              isNFT: true,
+              originalRecipient: resolvedAddress,
+              isToContract: queryResult.isContract ?? false,
+              memo: recipientMemo,
+              paymentId: recipientPaymentId,
+              note: recipientNote,
+            },
+            isInternalTransfer: true,
+          });
+          return;
+        }
+
+        pushAmountInput({
+          networkId: currentAccount.networkId,
+          accountId: currentAccount.accountId,
+          isNFT,
+          token: tokenInfo,
+          nfts,
+          recipientAddress: resolvedAddress,
+          recipientIsContract: queryResult.isContract ?? false,
+          recipientMemo,
+          recipientMemoEncoding: isZcashMemo ? 'utf8' : undefined,
+          recipientPaymentId,
+          recipientNote,
+          amount: scannedAmount || sendAmount || undefined,
+          isAllNetworks,
+          hasAcknowledgedCexDepositWarning: hasAcknowledgedWarning,
+          localWalletSourcePool:
+            currentAccount.accountId === accountId &&
+            currentAccount.networkId === networkId
+              ? localWalletSourcePool
+              : undefined,
+          onSuccess,
+          onFail,
+          onCancel,
+        });
+      } catch {
+        // Validation failed — fall back to filling input
+        fillRecipientFromQuickSelect({
+          selectedAddress,
+          selectedMemo,
+          selectedNote,
+        });
+      } finally {
+        isNavigatingRef.current = false;
+        setIsSubmitting(false);
+      }
+    },
+    [
+      currentAccount.accountId,
+      currentAccount.networkId,
+      account,
+      displayMemoForm,
+      isZcashMemo,
+      isNoteOnlyChain,
+      fillRecipientFromQuickSelect,
+      form,
+      enableAllowListValidation,
+      isAllNetworks,
+      accountId,
+      networkId,
+      localWalletSourcePool,
+      isNFT,
+      badgeQueryTokenAddress,
+      nfts,
+      onCancel,
+      onFail,
+      onSuccess,
+      pushAmountInput,
+      signatureConfirm,
+      scannedAmount,
+      sendAmount,
+      tokenInfo,
+      intl,
+      network?.name,
+    ],
+  );
+
+  const handleQuickSelectRecipient = useCallback(
+    ({
+      address: selectedAddress,
+      memo: selectedMemo,
+      note: selectedNote,
+      quickSelectTab,
+      isSearchMode: selectIsSearchMode,
+      searchKeyLength: selectSearchKeyLength,
+      matchCount: selectMatchCount,
+    }: IQuickSelectRecipient) => {
+      const isFromAccount =
+        addressInputChangeType.current ===
+        EInputAddressChangeType.AccountSelector;
+      const isFromAddressBook =
+        addressInputChangeType.current === EInputAddressChangeType.AddressBook;
+
+      let recipientType: 'walletAccount' | 'addressBook' | 'recentRecipient' =
+        'recentRecipient';
+      if (isFromAccount) recipientType = 'walletAccount';
+      else if (isFromAddressBook) recipientType = 'addressBook';
+
+      if (quickSelectTab) {
+        defaultLogger.transaction.send.quickSelectTap({
+          network: currentAccount.networkId,
+          tab: quickSelectTab,
+          recipientType,
+          isSearchMode: selectIsSearchMode ?? false,
+          searchKeyLength: selectSearchKeyLength ?? 0,
+          matchCount: selectMatchCount ?? 0,
+        });
+      }
+
+      if (isFromAccount || isFromAddressBook) {
+        const willSkip = !shouldReviewQuickSelectRecipient({
+          privateTransfer: Boolean(starknetPrivacyKind),
+          vaultSettings,
+          paymentId: form.getValues('paymentId'),
+          selectedMemo,
+          selectedNote,
+        });
+
+        if (quickSelectTab) {
+          defaultLogger.transaction.send.quickSelectNavigation({
+            network: currentAccount.networkId,
+            tab: quickSelectTab,
+            skippedToAmount: willSkip,
+          });
+        }
+
+        if (!willSkip) {
+          fillRecipientFromQuickSelect({
+            selectedAddress,
+            selectedMemo,
+            selectedNote,
+          });
+          return;
+        }
+
+        // Fill form immediately so back-navigation shows the selection.
+        fillRecipientFromQuickSelect({
+          selectedAddress,
+          selectedMemo,
+          selectedNote,
+        });
+
+        void navigateQuickSelectRecipientToAmount({
+          selectedAddress,
+          selectedMemo,
+          selectedNote,
+        });
+        return;
+      }
+
+      // For recent recipients / paste / manual: fill the input
+      // and let the user review before proceeding.
+      if (quickSelectTab) {
+        defaultLogger.transaction.send.quickSelectNavigation({
+          network: currentAccount.networkId,
+          tab: quickSelectTab,
+          skippedToAmount: false,
+        });
+      }
+      fillRecipientFromQuickSelect({
+        selectedAddress,
+        selectedMemo,
+        selectedNote,
+      });
+    },
+    [
+      currentAccount.networkId,
+      fillRecipientFromQuickSelect,
+      navigateQuickSelectRecipientToAmount,
+      form,
+      starknetPrivacyKind,
+      vaultSettings,
+    ],
+  );
+
   return (
-    <Page scrollEnabled safeAreaEnabled>
+    <Page
+      scrollEnabled={false}
+      safeAreaEnabled
+      scrollProps={{
+        keyboardShouldPersistTaps: 'handled',
+      }}
+    >
       <Page.Header
-        title={intl.formatMessage({ id: ETranslations.send_title })}
+        title={intl.formatMessage({
+          id: networkUtils.isLightningNetworkByNetworkId(
+            currentAccount.networkId,
+          )
+            ? ETranslations.send_title
+            : ETranslations.select_address__title,
+        })}
+        headerRight={
+          enableAllowListValidation
+            ? renderAddressSecurityHeaderRightButton
+            : undefined
+        }
       />
-      <Page.Body px="$5" testID="send-recipient-amount-form">
+      <Page.Body px="$0" flex={1} testID="send-recipient-amount-form">
         <AccountSelectorProviderMirror
           config={{
             sceneName: EAccountSelectorSceneName.addressInput, // can replace with other sceneName
             sceneUrl: '',
           }}
           enabledNum={[0]}
+          perfDebugName="send-address-input"
           availableNetworksMap={{
             0: {
               networkIds: [currentAccount.networkId],
@@ -1017,108 +1719,172 @@ function SendDataInputContainer() {
             },
           }}
         >
-          <Form form={form}>
-            {isNFT ? (
-              <Form.Field
-                label={intl.formatMessage({ id: ETranslations.global_nft })}
-                name="nft"
-              >
-                <ListItem
-                  mx="$0"
-                  borderWidth={1}
-                  borderColor="$border"
-                  borderRadius="$2"
-                >
-                  <XStack alignItems="center" gap="$1" flex={1}>
-                    <Token
-                      isNFT
-                      size="lg"
-                      tokenImageUri={nft?.metadata?.image}
-                      networkImageUri={network?.logoURI}
-                    />
-                    <ListItem.Text
-                      flex={1}
-                      primary={nft?.metadata?.name}
-                      secondary={
-                        <SizableText
-                          size="$bodyMd"
-                          color="$textSubdued"
-                          style={{ wordBreak: 'break-all' }}
-                        >
-                          {!isNil(nft?.itemId)
-                            ? `${intl.formatMessage({
-                                id: ETranslations.nft_token_id,
-                              })}: ${accountUtils.shortenAddress({
-                                address: nft.itemId,
-                                leadingLength: 6,
-                              })}`
-                            : ''}
-                        </SizableText>
-                      }
-                    />
-                  </XStack>
-                </ListItem>
-              </Form.Field>
-            ) : null}
-            <Form.Field
-              label={intl.formatMessage({ id: ETranslations.global_recipient })}
-              name="to"
-              rules={{
-                required: true,
-                validate: (value: IAddressInputValue) => {
-                  if (value.pending) {
-                    return;
+          <RecipientQuickSelect
+            accountNetwork={network}
+            pagerHeader={(requestFocusVisibility) => (
+              <Form form={form}>
+                {isNFT ? (
+                  <Form.Field
+                    label={intl.formatMessage({
+                      id: ETranslations.global_nft,
+                    })}
+                    name="nft"
+                  >
+                    <ListItem
+                      mx="$0"
+                      borderWidth={1}
+                      borderColor="$border"
+                      borderRadius="$2"
+                    >
+                      <XStack alignItems="center" gap="$1" flex={1}>
+                        <Token
+                          isNFT
+                          size="lg"
+                          tokenImageUri={nft?.metadata?.image}
+                          networkImageUri={network?.logoURI}
+                          networkId={network?.id}
+                          showNetworkIcon
+                        />
+                        <ListItem.Text
+                          flex={1}
+                          primary={nft?.metadata?.name ?? ''}
+                          secondary={
+                            <SizableText
+                              size="$bodyMd"
+                              color="$textSubdued"
+                              style={
+                                platformEnv.isNative
+                                  ? undefined
+                                  : { wordBreak: 'break-all' }
+                              }
+                            >
+                              {!isNil(nft?.itemId)
+                                ? `${intl.formatMessage({
+                                    id: ETranslations.nft_token_id,
+                                  })}: ${accountUtils.shortenAddress({
+                                    address: nft.itemId,
+                                    leadingLength: 6,
+                                  })}`
+                                : ''}
+                            </SizableText>
+                          }
+                        />
+                      </XStack>
+                    </ListItem>
+                  </Form.Field>
+                ) : null}
+                <AddressInputField
+                  name="to"
+                  labelAddon={addressRiskCheckLabelAddon}
+                  testID={SendTestIDs.recipientInput}
+                  numberOfLines={
+                    networkUtils.isLightningNetworkByNetworkId(
+                      currentAccount.networkId,
+                    )
+                      ? 5
+                      : 2
                   }
-                  if (!value.resolved) {
-                    return (
-                      value.validateError?.message ??
-                      intl.formatMessage({
-                        id: ETranslations.send_address_invalid,
-                      })
-                    );
+                  actionsLayout="recipient"
+                  placeholder={
+                    // Lightning has its own placeholder ("Enter invoice, Lightning Address or LNURL")
+                    networkUtils.isLightningNetworkByNetworkId(
+                      currentAccount.networkId,
+                    )
+                      ? undefined
+                      : intl.formatMessage({
+                          id: ETranslations.search_or_paste_address__desc,
+                        })
                   }
-                },
-              }}
-            >
-              <AddressInput
-                accountId={currentAccount.accountId}
-                networkId={currentAccount.networkId}
-                enableAddressBook
-                enableWalletName
-                enableVerifySendFundToSelf
-                enableAddressInteractionStatus
-                enableAddressContract
-                contacts={addressBookEnabledNetworkIds.includes(
-                  currentAccount.networkId,
-                )}
-                accountSelector={addressInputAccountSelectorArgs}
-                onInputTypeChange={handleAddressInputChangeType}
-              />
-            </Form.Field>
-            {renderDataInput()}
-          </Form>
+                  onScanResult={onScanResult}
+                  accountId={currentAccount.accountId}
+                  networkId={currentAccount.networkId}
+                  enableAddressBook
+                  enableWalletName
+                  enableVerifySendFundToSelf
+                  enableAddressInteractionStatus
+                  recipientOnlyBadges={Boolean(starknetPrivacyKind)}
+                  enableAddressContract
+                  enableAllowListValidation={enableAllowListValidation}
+                  onInputTypeChange={handleAddressInputChangeType}
+                  hideNonBackedUpWallet
+                  ignoreSimilarAddressInAddressBook
+                  enableCheckSimilarAddressInAddressBook
+                  hasQuickSelectMatches={hasQuickSelectMatches}
+                  tokenAddress={badgeQueryTokenAddress}
+                  onFocus={(event) =>
+                    requestFocusVisibility(
+                      getFocusedInputMeasurement(event.target),
+                    )
+                  }
+                />
+                {toSimilarAddress ? (
+                  <Alert
+                    type="warning"
+                    title={intl.formatMessage({
+                      id: ETranslations.wallet_address_poisoning_alert,
+                    })}
+                  />
+                ) : null}
+                {renderDataInput(requestFocusVisibility)}
+              </Form>
+            )}
+            accountId={currentAccount.accountId}
+            networkId={currentAccount.networkId}
+            senderDeriveType={senderDeriveType}
+            senderAddressForm={
+              // Only a chain with both forms (Zcash) has a form to open on.
+              vaultSettings?.localWallet?.addressForms.publicLabel
+                ? vaultSettings.localWallet.pools.find(
+                    (pool) => pool.key === localWalletSourcePool,
+                  )?.kind
+                : undefined
+            }
+            searchKey={toAddressRaw}
+            isSearchMode={!!toAddressRaw?.trim()}
+            activeTab={quickSelectActiveTab}
+            onActiveTabChange={setQuickSelectActiveTab}
+            onInputTypeChange={handleAddressInputChangeType}
+            onMatchStatusChange={setHasQuickSelectMatches}
+            onSelect={handleQuickSelectRecipient}
+            hideTabs={recipientHiddenTabs}
+            keylessWalletsOnly={keylessWalletsOnly}
+          />
         </AccountSelectorProviderMirror>
       </Page.Body>
-      <Page.Footer
-        onConfirm={handleOnConfirm}
-        onConfirmText={intl.formatMessage({
-          id: ETranslations.send_preview_button,
-        })}
-        confirmButtonProps={{
-          disabled: isSubmitDisabled,
-          loading: isSubmitting,
-        }}
-      />
+      {(toResolved && !toPending) || isSubmitting ? (
+        <Page.Footer>
+          <Page.FooterActions
+            onConfirm={handleNavigateToAmountInput}
+            onConfirmText={intl.formatMessage({
+              id: ETranslations.global_next,
+            })}
+            confirmButtonProps={{
+              loading: isSubmitting,
+              // Don't use form.formState.isValid here — the async address
+              // validation (AddressInput queryAddress) can leave isValid stale.
+              // toResolved && !toPending already gates address validity.
+              // Only disable for data-step field errors or in-flight validation.
+              // handleNavigateToAmountInput still calls form.trigger() as a final
+              // guard before navigating.
+              disabled: isNextDisabled,
+            }}
+          />
+        </Page.Footer>
+      ) : null}
     </Page>
   );
 }
 
 const SendDataInputContainerWithProvider = memo(() => (
-  <HomeTokenListProviderMirror>
-    <SendDataInputContainer />
-  </HomeTokenListProviderMirror>
+  <SendConfirmProviderMirror>
+    <HomeTokenListProviderMirror>
+      <SendDataInputContainer />
+    </HomeTokenListProviderMirror>
+  </SendConfirmProviderMirror>
 ));
 SendDataInputContainerWithProvider.displayName =
   'SendDataInputContainerWithProvider';
 
-export { SendDataInputContainer, SendDataInputContainerWithProvider };
+export { SendDataInputContainer };
+
+export default SendDataInputContainerWithProvider;

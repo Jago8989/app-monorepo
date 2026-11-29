@@ -2,10 +2,15 @@ import { memo, useCallback, useMemo } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { ActionList, Divider } from '@onekeyhq/components';
+import {
+  ActionList,
+  Divider,
+  type IActionListProps,
+} from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
+import { useAccountData } from '@onekeyhq/kit/src/hooks/useAccountData';
 import { useAccountSelectorContextData } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
 import type {
   IDBAccount,
@@ -13,52 +18,89 @@ import type {
   IDBUtxoAccount,
   IDBWallet,
 } from '@onekeyhq/kit-bg/src/dbs/local/types';
+import { getVendorProfile } from '@onekeyhq/shared/src/hardware/config/vendorProfile';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
 
+import { AccountManagerTestIDs } from '../../testIDs';
+
+import { AccountCopyButton } from './AccountCopyButton';
 import { AccountExportPrivateKeyButton } from './AccountExportPrivateKeyButton';
 import { AccountMoveToTopButton } from './AccountMoveToTopButton';
 import { AccountRemoveButton } from './AccountRemoveButton';
 import { AccountRenameButton } from './AccountRenameButton';
 
-function AccountEditButtonView({
-  accountsCount,
-  indexedAccount,
-  firstIndexedAccount,
-  account,
-  firstAccount,
-  wallet,
-}: {
+export interface IAccountEditButtonProps {
+  avatarNetworkId?: string;
   accountsCount: number;
   indexedAccount?: IDBIndexedAccount;
   firstIndexedAccount?: IDBIndexedAccount;
   account?: IDBAccount;
   firstAccount?: IDBAccount;
   wallet?: IDBWallet;
-}) {
+  networkId?: string;
+}
+
+export interface IAccountEditActionListOptions {
+  title: string;
+  renderItemsAsync: NonNullable<IActionListProps['renderItemsAsync']>;
+}
+
+export function useAccountEditActionListOptions({
+  avatarNetworkId,
+  accountsCount,
+  indexedAccount,
+  firstIndexedAccount,
+  account,
+  firstAccount,
+  wallet,
+  networkId,
+}: IAccountEditButtonProps): IAccountEditActionListOptions {
   const intl = useIntl();
   const { config } = useAccountSelectorContextData();
   const name = indexedAccount?.name || account?.name || '--';
+  const { network, vaultSettings } = useAccountData({
+    networkId: account?.createAtNetwork ?? networkId,
+  });
   // const { config } = useAccountSelectorContextData();
   // if (!config) {
   //   return null;
   // }
 
   const showRemoveButton = useMemo(() => {
+    if (accountUtils.isQrWallet({ walletId: wallet?.id })) {
+      return false;
+    }
     if (indexedAccount && accountsCount <= 1) {
       return false;
     }
     return true;
-  }, [accountsCount, indexedAccount]);
+  }, [accountsCount, indexedAccount, wallet?.id]);
+
+  const showCopyButton = useMemo(() => {
+    if (network?.isAllNetworks) {
+      return true;
+    }
+
+    if (vaultSettings?.copyAddressDisabled) {
+      return false;
+    }
+
+    if (!account && !indexedAccount?.associateAccount) {
+      return false;
+    }
+
+    return true;
+  }, [account, indexedAccount, network, vaultSettings?.copyAddressDisabled]);
 
   const isImportedAccount = useMemo(
     () =>
       Boolean(
         account &&
-          !indexedAccount &&
-          account?.id &&
-          accountUtils.isImportedAccount({ accountId: account?.id }),
+        !indexedAccount &&
+        account?.id &&
+        accountUtils.isImportedAccount({ accountId: account?.id }),
       ),
     [account, indexedAccount],
   );
@@ -67,9 +109,9 @@ function AccountEditButtonView({
     () =>
       Boolean(
         account &&
-          !indexedAccount &&
-          account?.id &&
-          accountUtils.isWatchingAccount({ accountId: account?.id }),
+        !indexedAccount &&
+        account?.id &&
+        accountUtils.isWatchingAccount({ accountId: account?.id }),
       ),
     [account, indexedAccount],
   );
@@ -146,6 +188,13 @@ function AccountEditButtonView({
       if (accountUtils.isQrWallet({ walletId: wallet?.id })) {
         showExportPublicKey = false;
       }
+      // Third-party HW (Ledger) — no unified verify-and-confirm public key flow
+      if (
+        wallet?.associatedDeviceInfo?.vendor &&
+        getVendorProfile(wallet.associatedDeviceInfo.vendor).isThirdParty
+      ) {
+        showExportPublicKey = false;
+      }
       return {
         showExportPrivateKey: false,
         showExportPublicKey,
@@ -163,42 +212,9 @@ function AccountEditButtonView({
     isImportedAccount,
     isWatchingAccount,
     wallet?.id,
+    wallet?.associatedDeviceInfo?.vendor,
   ]);
 
-  const estimatedContentHeight = useCallback(async () => {
-    let basicHeight = 56;
-    const exportKeysVisible = await getExportKeysVisible();
-    if (exportKeysVisible?.showExportPrivateKey) {
-      basicHeight += 44;
-    }
-
-    if (exportKeysVisible?.showExportPublicKey) {
-      basicHeight += 44;
-    }
-
-    if (exportKeysVisible?.showExportMnemonic) {
-      basicHeight += 44;
-    }
-
-    if (
-      firstIndexedAccount?.id !== indexedAccount?.id ||
-      firstAccount?.id !== account?.id
-    ) {
-      basicHeight += 44;
-    }
-
-    if (showRemoveButton) {
-      basicHeight += 54;
-    }
-    return basicHeight;
-  }, [
-    account?.id,
-    firstAccount?.id,
-    firstIndexedAccount?.id,
-    getExportKeysVisible,
-    indexedAccount?.id,
-    showRemoveButton,
-  ]);
   const renderItems = useCallback(
     async ({
       handleActionListClose,
@@ -220,19 +236,31 @@ function AccountEditButtonView({
             });
             return null;
           })()}
+          {showCopyButton ? (
+            <AccountCopyButton
+              avatarNetworkId={avatarNetworkId}
+              wallet={wallet}
+              indexedAccount={indexedAccount}
+              account={account}
+              onClose={handleActionListClose}
+            />
+          ) : null}
           <AccountRenameButton
             name={name}
+            wallet={wallet}
             indexedAccount={indexedAccount}
             account={account}
             onClose={handleActionListClose}
           />
+
           {exportKeysVisible?.showExportPrivateKey ? (
             <AccountExportPrivateKeyButton
-              testID={`popover-export-private-key-${name}`}
+              testID={AccountManagerTestIDs.exportPrivateKey(name)}
               icon="KeyOutline"
               accountName={name}
               indexedAccount={indexedAccount}
               account={account}
+              wallet={wallet}
               onClose={handleActionListClose}
               label={intl.formatMessage({
                 id: ETranslations.global_export_private_key,
@@ -242,11 +270,12 @@ function AccountEditButtonView({
           ) : null}
           {exportKeysVisible?.showExportPublicKey ? (
             <AccountExportPrivateKeyButton
-              testID={`popover-export-public-key-${name}`}
+              testID={AccountManagerTestIDs.exportPublicKey(name)}
               icon="PasswordOutline"
               accountName={name}
               indexedAccount={indexedAccount}
               account={account}
+              wallet={wallet}
               onClose={handleActionListClose}
               label={intl.formatMessage({
                 id: ETranslations.global_public_key_export,
@@ -256,11 +285,12 @@ function AccountEditButtonView({
           ) : null}
           {exportKeysVisible?.showExportMnemonic ? (
             <AccountExportPrivateKeyButton
-              testID={`popover-export-mnemonic-key-${name}`}
+              testID={AccountManagerTestIDs.exportMnemonicKey(name)}
               icon="Shield2CheckOutline"
               accountName={name}
               indexedAccount={indexedAccount}
               account={account}
+              wallet={wallet}
               onClose={handleActionListClose}
               label={intl.formatMessage({
                 id: ETranslations.global_backup_recovery_phrase,
@@ -291,31 +321,41 @@ function AccountEditButtonView({
       );
     },
     [
-      accountsCount,
-      account,
       config,
-      firstAccount,
-      firstIndexedAccount,
       getExportKeysVisible,
-      indexedAccount,
-      intl,
-      name,
-      showRemoveButton,
+      showCopyButton,
+      avatarNetworkId,
       wallet,
+      indexedAccount,
+      account,
+      name,
+      intl,
+      firstIndexedAccount,
+      firstAccount,
+      showRemoveButton,
+      accountsCount,
     ],
   );
 
+  return {
+    title: name,
+    renderItemsAsync: renderItems,
+  };
+}
+
+function AccountEditButtonView(props: IAccountEditButtonProps) {
+  const { title, renderItemsAsync } = useAccountEditActionListOptions(props);
+
   return (
     <ActionList
-      title={name}
+      title={title}
       renderTrigger={
         <ListItem.IconButton
-          testID={`account-item-edit-button-${name}`}
+          testID={AccountManagerTestIDs.accountEditButton(title)}
           icon="DotHorOutline"
         />
       }
-      renderItemsAsync={renderItems}
-      estimatedContentHeight={estimatedContentHeight}
+      renderItemsAsync={renderItemsAsync}
     />
   );
 }

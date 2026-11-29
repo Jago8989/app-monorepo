@@ -1,12 +1,23 @@
-import type { CoreApi, LowLevelCoreApi } from '@onekeyfe/hd-core';
+import { EHardwareTransportType } from '../../../types';
+import { CoreSDKLoader } from '../coreSdkLoader';
 
-export const importHardwareSDK = async () => {
-  const sdkLib = await import('@onekeyfe/hd-web-sdk');
-  const sdk =
-    // @ts-ignore
-    (sdkLib.HardwareSDKTopLevel as CoreApi) ||
-    sdkLib.default.HardwareSDKTopLevel;
-  return sdk;
+import type {
+  CoreApi,
+  LowLevelCoreApi,
+  UsbDeviceIdentity,
+} from '@onekeyfe/hd-core';
+
+export const probeUsbDeviceIdentities = (_params: {
+  commType: UsbDeviceIdentity['commType'];
+}): Promise<UsbDeviceIdentity[]> => Promise.resolve([]);
+
+export const importHardwareSDK = async ({
+  hardwareTransportType: _hardwareTransportType,
+}: {
+  hardwareTransportType?: EHardwareTransportType;
+}): Promise<CoreApi> => {
+  const { HardwareTopLevelSdk } = await CoreSDKLoader();
+  return HardwareTopLevelSdk();
 };
 
 // background ---> offscreen (hardware method call)
@@ -15,6 +26,15 @@ export const importHardwareSDK = async () => {
 
 // offscreen ---> background (hardware events emit)
 //    offscreenApi -> addHardwareGlobalEventListener -> extJsBridgeOffscreenToBg.request -> serviceHardware.passHardwareEventsFromOffscreenToBackground
-export const importHardwareSDKLowLevel = async () =>
-  (await import('@onekeyhq/kit-bg/src/offscreens/instance/offscreenApiProxy'))
-    .default.hardwareSDKLowLevel as unknown as Promise<LowLevelCoreApi>;
+export const importHardwareSDKLowLevel = async (
+  hardwareTransportType?: EHardwareTransportType,
+): Promise<LowLevelCoreApi> => {
+  const { default: offscreenApiProxy } =
+    await import('@onekeyhq/kit-bg/src/offscreens/instance/offscreenApiProxy');
+  const isDirectTransport =
+    hardwareTransportType === EHardwareTransportType.WEBUSB ||
+    hardwareTransportType === EHardwareTransportType.DesktopWebBle;
+  return isDirectTransport
+    ? offscreenApiProxy.hardwareSDKLowLevel
+    : offscreenApiProxy.hardwareSDKBridgeLowLevel;
+};

@@ -2,62 +2,63 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { isEqual, noop } from 'lodash';
 import { useIntl } from 'react-intl';
+import { type LayoutChangeEvent, type LayoutRectangle } from 'react-native';
 import { useDebouncedCallback } from 'use-debounce';
 
-import type { ISortableSectionListRef } from '@onekeyhq/components';
 import {
-  Icon,
-  InputUnControlled,
+  Alert,
+  Button,
   SectionList,
+  SizableText,
   Stack,
+  Toast,
   useSafeAreaInsets,
   useSafelyScrollToLocation,
 } from '@onekeyhq/components';
+import type { ISortableSectionListRef } from '@onekeyhq/components/src/layouts/SortableSectionList';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
-import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { useCreateQrWallet } from '@onekeyhq/kit/src/components/AccountSelector/hooks/useCreateQrWallet';
+import { useEnabledNetworksCompatibleWithWalletIdInAllNetworks } from '@onekeyhq/kit/src/hooks/useAllNetwork';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
 import {
-  useAccountSelectorActions,
-  useAccountSelectorEditModeAtom,
+  useAccountSelectorStorageReadyAtom,
   useSelectedAccount,
 } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useAccountSelectorActions } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector/actions';
+import qrHiddenCreateGuideDialog from '@onekeyhq/kit/src/views/Onboarding/pages/ConnectHardwareWallet/qrHiddenCreateGuideDialog';
 import type {
   IDBAccount,
   IDBDevice,
   IDBIndexedAccount,
   IDBWallet,
 } from '@onekeyhq/kit-bg/src/dbs/local/types';
-import type { IAccountSelectorAccountsListSectionData } from '@onekeyhq/kit-bg/src/dbs/simple/entity/SimpleDbEntityAccountSelector';
-import {
-  accountSelectorAccountsListIsLoadingAtom,
-  indexedAccountAddressCreationStateAtom,
-} from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type {
+  IAccountSelectorAccountsListSectionData,
+  IAccountSelectorSelectedAccount,
+} from '@onekeyhq/kit-bg/src/dbs/simple/entity/SimpleDbEntityAccountSelector';
+import { accountSelectorAccountsListIsLoadingAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import type { IAccountDeriveTypes } from '@onekeyhq/kit-bg/src/vaults/types';
 import { emptyArray } from '@onekeyhq/shared/src/consts';
-import {
-  WALLET_TYPE_EXTERNAL,
-  WALLET_TYPE_IMPORTED,
-  WALLET_TYPE_WATCHING,
-} from '@onekeyhq/shared/src/consts/dbConsts';
 import {
   EAppEventBusNames,
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
-import { EModalRoutes, EOnboardingPages } from '@onekeyhq/shared/src/routes';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
-import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
+import { swrKeys } from '@onekeyhq/shared/src/utils/swrCacheUtils';
 
+import { HiddenWalletRememberSwitch } from '../../../components/WalletEdit/HiddenWalletRememberSwitch';
 import { useAccountSelectorRoute } from '../../../router/useAccountSelectorRoute';
+import { AccountManagerTestIDs } from '../../../testIDs';
 
 import { AccountSelectorAccountListItem } from './AccountSelectorAccountListItem';
 import { AccountSelectorAddAccountButton } from './AccountSelectorAddAccountButton';
 import { EmptyNoAccountsView, EmptyView } from './EmptyView';
+import { useAccountSelectorValuesLoader } from './useAccountSelectorValuesLoader';
 import { WalletDetailsHeader } from './WalletDetailsHeader';
-import { WalletOptions } from './WalletOptions';
-
-import type { LayoutChangeEvent, LayoutRectangle } from 'react-native';
+import { AccountSearchBar } from './WalletDetailsHeader/AccountSearchBar';
 
 export interface IWalletDetailsProps {
   num: number;
@@ -65,62 +66,133 @@ export interface IWalletDetailsProps {
   device?: IDBDevice | undefined;
 }
 
+function BotWalletDeactivatedBanner({ walletId }: { walletId: string }) {
+  const { result: isBotWalletDeactivated } = usePromiseResult(
+    async () =>
+      backgroundApiProxy.serviceAccount.isBotWalletDeactivated({ walletId }),
+    [walletId],
+    {
+      checkIsFocused: false,
+    },
+  );
+
+  if (!isBotWalletDeactivated) {
+    return null;
+  }
+
+  return (
+    <Alert
+      fullBleed
+      type="warning"
+      title="该 Bot 钱包已停用"
+      description="收款功能已禁用。如需转移资产，请使用发送功能。"
+    />
+  );
+}
+
 function WalletDetailsView({ num }: IWalletDetailsProps) {
   const intl = useIntl();
-  const [editMode, setEditMode] = useAccountSelectorEditModeAtom();
-  const { serviceAccount, serviceAccountSelector, serviceNetwork } =
-    backgroundApiProxy;
+  const { serviceAccountSelector } = backgroundApiProxy;
   const { selectedAccount } = useSelectedAccount({ num });
   const actions = useAccountSelectorActions();
   const listRef = useRef<ISortableSectionListRef<any> | null>(null);
   const route = useAccountSelectorRoute();
-  const linkNetwork = route.params?.linkNetwork;
+  const selectedAccountRef =
+    useRef<IAccountSelectorSelectedAccount>(selectedAccount);
+  selectedAccountRef.current = selectedAccount;
+
+  const linkNetwork: boolean | undefined = route.params?.linkNetwork;
+  const linkNetworkId: string | undefined = route.params?.linkNetworkId;
+  const linkNetworkDeriveType: IAccountDeriveTypes | undefined =
+    route.params?.linkNetworkDeriveType;
+
   const isEditableRouteParams = route.params?.editable;
-  const linkedNetworkId = linkNetwork ? selectedAccount?.networkId : undefined;
+  const keepAllOtherAccounts = route.params?.keepAllOtherAccounts;
+  const allowSelectEmptyAccount = route.params?.allowSelectEmptyAccount;
+  const hideAddress = route.params?.hideAddress;
+  const linkedNetworkId = useMemo(() => {
+    if (linkNetworkId) {
+      return linkNetworkId;
+    }
+    return linkNetwork ? selectedAccount?.networkId : undefined;
+  }, [linkNetworkId, linkNetwork, selectedAccount?.networkId]);
+  const usedDeriveType = useMemo(() => {
+    if (linkNetworkId && linkNetworkDeriveType) {
+      return linkNetworkDeriveType;
+    }
+    return selectedAccount?.deriveType;
+  }, [linkNetworkId, linkNetworkDeriveType, selectedAccount?.deriveType]);
+  const selectedNetworkId = selectedAccount?.networkId;
   const [searchText, setSearchText] = useState('');
+  const { createQrWallet } = useCreateQrWallet();
+  const [storageReady] = useAccountSelectorStorageReadyAtom();
+
+  const accountsListSwrKey = useMemo(() => {
+    if (!selectedAccount?.focusedWallet || !usedDeriveType) return undefined;
+    return swrKeys.accountSelectorList({
+      focusedWallet: selectedAccount.focusedWallet,
+      deriveType: usedDeriveType,
+      linkedNetworkId,
+      selectedNetworkId,
+      keepAllOtherAccounts,
+    });
+  }, [
+    selectedAccount?.focusedWallet,
+    usedDeriveType,
+    linkedNetworkId,
+    selectedNetworkId,
+    keepAllOtherAccounts,
+  ]);
 
   defaultLogger.accountSelector.perf.renderAccountsList({
-    editMode,
     selectedAccount,
   });
-
-  const navigation = useAppNavigation();
 
   // TODO move to hooks
   const isOthers = selectedAccount?.focusedWallet === '$$others';
   const isOthersWallet = Boolean(
     selectedAccount?.focusedWallet &&
-      accountUtils.isOthersWallet({
-        walletId: selectedAccount?.focusedWallet,
-      }),
+    accountUtils.isOthersWallet({
+      walletId: selectedAccount?.focusedWallet,
+    }),
   );
   const isOthersUniversal = isOthers || isOthersWallet;
   // const isOthersUniversal = true;
 
-  const handleSearch = useDebouncedCallback((text: string) => {
-    setSearchText(text?.trim() || '');
-  }, 300);
-
   const {
     result: listDataResult,
     run: reloadAccounts,
-    setResult: setListDataResult,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    setResult: _setListDataResult,
   } = usePromiseResult(
     async () => {
-      if (!selectedAccount?.focusedWallet) {
+      if (!selectedAccount?.focusedWallet || !usedDeriveType) {
+        defaultLogger.accountSelector.listData.listDataMissingParams({
+          focusedWallet: selectedAccount?.focusedWallet,
+          deriveType: usedDeriveType,
+          selectedAccount: selectedAccountRef.current,
+        });
         return Promise.resolve(undefined);
       }
+
       // await timerUtils.wait(1000);
-      return serviceAccountSelector.buildAccountSelectorAccountsListData({
-        focusedWallet: selectedAccount?.focusedWallet,
-        linkedNetworkId,
-        deriveType: selectedAccount.deriveType,
-        othersNetworkId: selectedAccount?.networkId,
-      });
+      const accountSelectorAccountsListData =
+        await serviceAccountSelector.buildAccountSelectorAccountsListData({
+          focusedWallet: selectedAccount?.focusedWallet,
+          linkedNetworkId,
+          selectedNetworkId,
+          deriveType: usedDeriveType,
+          othersNetworkId: selectedAccount?.networkId,
+          keepAllOtherAccounts,
+        });
+
+      return accountSelectorAccountsListData;
     },
     [
+      keepAllOtherAccounts,
       linkedNetworkId,
-      selectedAccount.deriveType,
+      selectedNetworkId,
+      usedDeriveType,
       selectedAccount?.focusedWallet,
       selectedAccount?.networkId,
       serviceAccountSelector,
@@ -129,39 +201,119 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
       // debounced: 100,
       checkIsFocused: false,
       watchLoading: false,
+      swrKey: accountsListSwrKey,
       onIsLoadingChange(loading) {
         // setIsLoading(loading);
         void accountSelectorAccountsListIsLoadingAtom.set(loading);
       },
     },
   );
+
+  // Drives EmptyView's skeleton-vs-no-wallet decision. We're "resolved" when
+  // either: (a) we already have a result (real fetch or SWR cache hit), or
+  // (b) storage finished hydrating and confirmed there's no focused wallet
+  // — i.e. the user truly has none. The early-return path inside the
+  // usePromiseResult method also resolves to undefined, so without (b) the
+  // genuine "no wallets" case would render an infinite skeleton.
+  const hasResolved = useMemo(() => {
+    if (listDataResult !== undefined) return true;
+    if (storageReady && !selectedAccount?.focusedWallet) return true;
+    return false;
+  }, [listDataResult, storageReady, selectedAccount?.focusedWallet]);
+
   const sectionDataOriginal = useMemo(
     () => listDataResult?.sectionData || [],
     [listDataResult?.sectionData],
   );
+  const indexedAccountIdsKey = useMemo(
+    () => sectionDataOriginal.flatMap((s) => s.data.map((item) => item.id)),
+    [sectionDataOriginal],
+  );
+  // Stabilize reference — only produce a new array when content changes
+  const indexedAccountIds = useMemo(
+    () => indexedAccountIdsKey,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [indexedAccountIdsKey.join(',')],
+  );
+
+  // Lazy-load address map only when searching (avoids DB read on every wallet/network switch)
+  const isSearching = !!searchText;
+  const { result: accountAddressMap } = usePromiseResult(
+    async () => {
+      if (!isSearching || linkedNetworkId) return undefined;
+      if (!selectedAccount?.focusedWallet || !indexedAccountIds.length) {
+        return undefined;
+      }
+      return serviceAccountSelector.buildAccountAddressMap({
+        focusedWallet: selectedAccount.focusedWallet,
+        indexedAccountIds,
+      });
+    },
+    [
+      isSearching,
+      linkedNetworkId,
+      selectedAccount?.focusedWallet,
+      indexedAccountIds,
+      serviceAccountSelector,
+    ],
+    {
+      checkIsFocused: false,
+    },
+  );
+  // When address map is expected but not yet loaded, hold off filtering to avoid "no result" flash
+  const isIndexedAccountWallet = accountUtils.isIndexedAccountWallet({
+    walletId: selectedAccount?.focusedWallet,
+  });
+  const addressMapLoading =
+    isSearching &&
+    !linkedNetworkId &&
+    isIndexedAccountWallet &&
+    accountAddressMap === undefined;
+
   const sectionData = useMemo(() => {
-    if (!searchText) {
+    if (!searchText || addressMapLoading) {
       return sectionDataOriginal;
     }
+    const query = searchText.toLowerCase();
     const sectionDataFiltered: IAccountSelectorAccountsListSectionData[] = [];
     sectionDataOriginal.forEach((section) => {
       const { data, ...others } = section;
       sectionDataFiltered.push({
         ...others,
         data:
-          (data as IDBIndexedAccount[])?.filter((item) =>
-            item?.name?.toLowerCase()?.includes(searchText?.toLowerCase()),
-          ) ?? [],
+          (data as IDBIndexedAccount[])?.filter((item) => {
+            if (item.name?.toLowerCase().includes(query)) {
+              return true;
+            }
+            // Prefer inline address when available (set by linked-network queries)
+            const address =
+              (item as unknown as IDBAccount).address ||
+              item.associateAccount?.address ||
+              '';
+            if (address.toLowerCase().includes(query)) {
+              return true;
+            }
+            // Fallback: pre-lowercased addresses from All Network map
+            const addresses = accountAddressMap?.[item.id];
+            if (addresses?.some((addr) => addr.includes(query))) {
+              return true;
+            }
+            return false;
+          }) ?? [],
       });
     });
     return sectionDataFiltered;
-  }, [sectionDataOriginal, searchText]);
+  }, [sectionDataOriginal, searchText, accountAddressMap, addressMapLoading]);
   const sectionDataRef = useRef(sectionData);
   sectionDataRef.current = sectionData;
-  const accountsValue = useMemo(
-    () => listDataResult?.accountsValue || [],
-    [listDataResult?.accountsValue],
-  );
+
+  // Load account values asynchronously in batches via atoms, scoped by selector num
+  useAccountSelectorValuesLoader({
+    num,
+    accountsForValuesQuery: listDataResult?.accountsForValuesQuery,
+    linkedNetworkId,
+  });
+
   const accountsCount = useMemo(
     () => listDataResult?.accountsCount ?? 0,
     [listDataResult?.accountsCount],
@@ -170,6 +322,18 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
     () => listDataResult?.focusedWalletInfo,
     [listDataResult?.focusedWalletInfo],
   );
+
+  const isDeprecatedWallet = useMemo(
+    () => focusedWalletInfo?.wallet?.deprecated,
+    [focusedWalletInfo?.wallet?.deprecated],
+  );
+
+  const { enabledNetworksCompatibleWithWalletId, networkInfoMap } =
+    useEnabledNetworksCompatibleWithWalletIdInAllNetworks({
+      walletId: focusedWalletInfo?.wallet?.id ?? '',
+      networkId: selectedNetworkId,
+      withNetworksInfo: true,
+    });
 
   useEffect(() => {
     const fn = async () => {
@@ -228,7 +392,7 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
   const listViewLayoutRef = useRef(listViewLayout);
   listViewLayoutRef.current = listViewLayout;
 
-  const { scrollToLocation, onLayout: handleLayoutForSectionList } =
+  const { onLayout: handleLayoutForSectionList } =
     useSafelyScrollToLocation(listRef);
 
   const handleLayoutForContainer = useCallback((e: LayoutChangeEvent) => {
@@ -314,7 +478,7 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
   //   }
   // }, [scrollToLocation, sectionData]);
 
-  const { bottom } = useSafeAreaInsets();
+  const { bottom, top } = useSafeAreaInsets();
 
   // const isEmptyData = useMemo(() => {
   //   let count = 0;
@@ -354,9 +518,196 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
     return focusedWalletInfo?.wallet?.name || '';
   }, [focusedWalletInfo, isOthers]);
 
+  const isMockedStandardHwWallet = focusedWalletInfo?.wallet?.isMocked;
+  const isHiddenWallet = !!focusedWalletInfo?.wallet?.passphraseState;
+
   // useCallback cause re-render when unmount, but useMemo not
-  const sectionListMemo = useMemo(
-    () => (
+  const sectionListMemo = useMemo(() => {
+    let sectionListView: React.ReactNode | null = null;
+    const renderSectionListHeader = () => (
+      <Stack>
+        {isOthersUniversal ? null : (
+          <Stack
+            // TODO performance
+            onLayout={(e) => {
+              e?.persist?.();
+              handleLayoutCacheSet('header', () => handleLayoutForHeader(e));
+            }}
+          >
+            {/* <WalletOptions
+              wallet={focusedWalletInfo?.wallet}
+              device={focusedWalletInfo?.device}
+            /> */}
+          </Stack>
+        )}
+        {isDeprecatedWallet ? (
+          <Alert
+            fullBleed
+            type="warning"
+            title={intl.formatMessage({
+              id: ETranslations.wallet_wallet_device_has_been_reset_alert_title,
+            })}
+            description={intl.formatMessage({
+              id: ETranslations.wallet_wallet_device_has_been_reset_alert_desc,
+            })}
+          />
+        ) : null}
+      </Stack>
+    );
+    if (isMockedStandardHwWallet) {
+      sectionListView = (
+        <Stack height="100%">
+          {renderSectionListHeader()}
+          <Stack flex={1} justifyContent="center" alignItems="center">
+            <SizableText size="$bodyLg">
+              {intl.formatMessage({
+                id: ETranslations.no_standard_wallet_desc,
+              })}
+            </SizableText>
+            {isEditableRouteParams ? (
+              <Button
+                testID="account-manager-btn"
+                mt="$6"
+                icon="PlusLargeOutline"
+                onPress={async () => {
+                  if (
+                    accountUtils.isQrWallet({
+                      walletId: focusedWalletInfo.wallet?.id,
+                    })
+                  ) {
+                    qrHiddenCreateGuideDialog.showDialogForCreatingStandardWallet(
+                      {
+                        onConfirm: () => {
+                          void createQrWallet({
+                            isOnboarding: true,
+                          });
+                        },
+                      },
+                    );
+                    return;
+                  }
+                  if (!focusedWalletInfo?.device?.featuresInfo) {
+                    Toast.error({
+                      title: 'Error',
+                      message: 'No device features found',
+                    });
+                    return;
+                  }
+
+                  await actions.current.createHWWalletWithoutHidden({
+                    device: focusedWalletInfo?.device,
+                    features: focusedWalletInfo?.device?.featuresInfo,
+                  });
+                }}
+                disabled={isDeprecatedWallet}
+              >
+                {intl.formatMessage({
+                  id: ETranslations.global_standard_wallet,
+                })}
+              </Button>
+            ) : null}
+          </Stack>
+        </Stack>
+      );
+    } else if (listViewLayout.height) {
+      sectionListView = (
+        <SectionList
+          useFlashList
+          ref={listRef}
+          // TODO performance
+          onLayout={(e) => {
+            e?.persist?.();
+            handleLayoutCacheSet('list', () => handleLayoutForSectionList(e));
+          }}
+          estimatedItemSize={60}
+          initialScrollIndex={initialScrollIndex}
+          getItemLayout={getItemLayout}
+          keyExtractor={(item) =>
+            `${editable ? '1' : '0'}_${
+              (item as IDBIndexedAccount | IDBAccount).id
+            }`
+          }
+          ListEmptyComponent={<EmptyView hasResolved={hasResolved} />}
+          contentContainerStyle={{ pb: '$3' }}
+          extraData={[
+            selectedAccount.indexedAccountId,
+            // editMode,
+            editable,
+          ]}
+          // {...(wallet?.type !== 'others' && {
+          //   ListHeaderComponent: (
+          //     <WalletOptions editMode={editMode} wallet={wallet} />
+          //   ),
+          // })}
+          ListHeaderComponent={renderSectionListHeader()}
+          sections={sectionData ?? (emptyArray as any)}
+          renderSectionHeader={({
+            section,
+          }: {
+            section: IAccountSelectorAccountsListSectionData;
+          }) => (
+            <>
+              {/* If better performance is needed,  */
+              /*  a header component should be extracted and data updates should be subscribed to through context" */}
+              <EmptyNoAccountsView section={section} />
+              {/* No accounts */}
+            </>
+          )}
+          renderItem={({
+            item,
+            section,
+            index,
+          }: {
+            item: IDBIndexedAccount | IDBAccount;
+            section: IAccountSelectorAccountsListSectionData;
+            index: number;
+          }) => (
+            <AccountSelectorAccountListItem
+              num={num}
+              linkedNetworkId={linkedNetworkId}
+              item={item}
+              section={section}
+              index={index}
+              isOthersUniversal={isOthersUniversal}
+              selectedAccount={selectedAccount}
+              linkNetwork={linkNetwork}
+              editable={editable}
+              accountsCount={accountsCount}
+              focusedWalletInfo={focusedWalletInfo}
+              allowSelectEmptyAccount={allowSelectEmptyAccount}
+              mergeDeriveAssetsEnabled={
+                listDataResult?.mergeDeriveAssetsEnabled
+              }
+              hideAddress={hideAddress}
+              enabledNetworksCompatibleWithWalletId={
+                enabledNetworksCompatibleWithWalletId
+              }
+              networkInfoMap={networkInfoMap}
+            />
+          )}
+          renderSectionFooter={({
+            section: _section,
+          }: {
+            section: IAccountSelectorAccountsListSectionData;
+          }) =>
+            // editable mode and not searching, can add account
+            isEditableRouteParams &&
+            !searchText &&
+            focusedWalletInfo?.wallet?.id &&
+            !isMockedStandardHwWallet &&
+            sectionDataOriginal?.length ? (
+              <AccountSelectorAddAccountButton
+                num={num}
+                isOthersUniversal={isOthersUniversal}
+                focusedWalletInfo={focusedWalletInfo}
+              />
+            ) : null
+          }
+        />
+      );
+    }
+
+    return (
       <Stack
         flex={1}
         // TODO performance
@@ -372,153 +723,48 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
           });
           return null;
         })()}
-        {listViewLayout.height ? (
-          <SectionList
-            ref={listRef}
-            // TODO performance
-            onLayout={(e) => {
-              e?.persist?.();
-              handleLayoutCacheSet('list', () => handleLayoutForSectionList(e));
-            }}
-            estimatedItemSize={60}
-            initialScrollIndex={initialScrollIndex}
-            getItemLayout={getItemLayout}
-            keyExtractor={(item) =>
-              `${editable ? '1' : '0'}_${
-                (item as IDBIndexedAccount | IDBAccount).id
-              }`
-            }
-            ListEmptyComponent={<EmptyView />}
-            contentContainerStyle={{ pb: '$3' }}
-            extraData={[selectedAccount.indexedAccountId, editMode]}
-            // {...(wallet?.type !== 'others' && {
-            //   ListHeaderComponent: (
-            //     <WalletOptions editMode={editMode} wallet={wallet} />
-            //   ),
-            // })}
-            ListHeaderComponent={
-              <Stack>
-                {isOthersUniversal ? null : (
-                  <Stack
-                    // TODO performance
-                    onLayout={(e) => {
-                      e?.persist?.();
-                      handleLayoutCacheSet('header', () =>
-                        handleLayoutForHeader(e),
-                      );
-                    }}
-                  >
-                    <WalletOptions
-                      wallet={focusedWalletInfo?.wallet}
-                      device={focusedWalletInfo?.device}
-                    />
-                  </Stack>
-                )}
-                {accountsCount && accountsCount > 0 ? (
-                  <Stack px="$5" py="$2">
-                    <InputUnControlled
-                      leftIconName="SearchOutline"
-                      size="small"
-                      allowClear
-                      placeholder={intl.formatMessage({
-                        id: ETranslations.global_search_account_selector,
-                      })}
-                      defaultValue={searchText}
-                      onChangeText={handleSearch}
-                    />
-                  </Stack>
-                ) : null}
-              </Stack>
-            }
-            sections={sectionData ?? (emptyArray as any)}
-            renderSectionHeader={({
-              section,
-            }: {
-              section: IAccountSelectorAccountsListSectionData;
-            }) => (
-              <>
-                {/* If better performance is needed,  */
-                /*  a header component should be extracted and data updates should be subscribed to through context" */}
-                <EmptyNoAccountsView section={section} />
-                {/* No accounts */}
-              </>
-            )}
-            renderItem={({
-              item,
-              section,
-              index,
-            }: {
-              item: IDBIndexedAccount | IDBAccount;
-              section: IAccountSelectorAccountsListSectionData;
-              index: number;
-            }) => (
-              <AccountSelectorAccountListItem
-                num={num}
-                linkedNetworkId={linkedNetworkId}
-                item={item}
-                section={section}
-                index={index}
-                isOthersUniversal={isOthersUniversal}
-                selectedAccount={selectedAccount}
-                accountsValue={accountsValue}
-                linkNetwork={linkNetwork}
-                editMode={editMode}
-                accountsCount={accountsCount}
-                focusedWalletInfo={focusedWalletInfo}
-              />
-            )}
-            renderSectionFooter={({
-              section,
-            }: {
-              section: IAccountSelectorAccountsListSectionData;
-            }) =>
-              // editable mode and not searching, can add account
-              isEditableRouteParams && !searchText ? (
-                <AccountSelectorAddAccountButton
-                  num={num}
-                  isOthersUniversal={isOthersUniversal}
-                  section={section}
-                  focusedWalletInfo={focusedWalletInfo}
-                />
-              ) : null
-            }
-          />
-        ) : null}
+        {sectionListView}
       </Stack>
-    ),
-    [
-      accountsCount,
-      accountsValue,
-      editMode,
-      editable,
-      focusedWalletInfo,
-      getItemLayout,
-      handleLayoutCacheSet,
-      handleLayoutForContainer,
-      handleLayoutForHeader,
-      handleLayoutForSectionList,
-      handleSearch,
-      initialScrollIndex,
-      intl,
-      isEditableRouteParams,
-      isOthersUniversal,
-      linkNetwork,
-      linkedNetworkId,
-      listViewLayout.height,
-      num,
-      searchText,
-      sectionData,
-      selectedAccount,
-    ],
-  );
+    );
+  }, [
+    accountsCount,
+    actions,
+    allowSelectEmptyAccount,
+    createQrWallet,
+    editable,
+    enabledNetworksCompatibleWithWalletId,
+    focusedWalletInfo,
+    getItemLayout,
+    handleLayoutCacheSet,
+    handleLayoutForContainer,
+    handleLayoutForHeader,
+    handleLayoutForSectionList,
+    hasResolved,
+    hideAddress,
+    initialScrollIndex,
+    intl,
+    isDeprecatedWallet,
+    isEditableRouteParams,
+    isMockedStandardHwWallet,
+    isOthersUniversal,
+    linkNetwork,
+    linkedNetworkId,
+    listDataResult?.mergeDeriveAssetsEnabled,
+    listViewLayout.height,
+    networkInfoMap,
+    num,
+    searchText,
+    sectionData,
+    sectionDataOriginal?.length,
+    selectedAccount,
+  ]);
 
   // Used to find out which deps cause redraws by binary search
   const sectionListMemoMock = useMemo(() => {
     noop([
       accountsCount,
-      accountsValue,
       actions,
-      editMode, // toggle editMode
+      // editMode, // toggle editMode
       editable,
       focusedWalletInfo,
       handleLayoutForHeader,
@@ -538,6 +784,7 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
       // renderAccountValue,
       // sectionData,
       // selectedAccount.deriveType,
+      // usedDeriveType,
       // selectedAccount.indexedAccountId,
       // selectedAccount?.networkId,
       // selectedAccount.othersWalletAccountId,
@@ -547,9 +794,8 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
     return null;
   }, [
     accountsCount,
-    accountsValue,
     actions,
-    editMode,
+    // editMode,
     editable,
     focusedWalletInfo,
     handleLayoutForHeader,
@@ -563,24 +809,58 @@ function WalletDetailsView({ num }: IWalletDetailsProps) {
   ]);
 
   return (
-    <Stack flex={1} pb={bottom} testID="account-selector-accountList">
+    <Stack
+      key={focusedWalletInfo?.wallet?.id}
+      flex={1}
+      pt={platformEnv.isNativeAndroid ? top : undefined}
+      pb={Math.max(bottom, 8)}
+      testID={AccountManagerTestIDs.accountList}
+    >
       <WalletDetailsHeader
         wallet={focusedWalletInfo?.wallet}
         device={focusedWalletInfo?.device}
-        titleProps={{
-          opacity: editMode && editable ? 0 : 1,
-        }}
-        editMode={editMode}
         editable={editable}
         linkedNetworkId={linkedNetworkId}
         num={num}
-        onEditButtonPress={() => {
-          setEditMode((v) => !v);
-        }}
-        {...(!editMode && {
-          title,
-        })}
+        title={title}
       />
+
+      {focusedWalletInfo?.wallet?.id &&
+      accountUtils.isBotWallet({ walletId: focusedWalletInfo.wallet.id }) ? (
+        <BotWalletDeactivatedBanner walletId={focusedWalletInfo.wallet.id} />
+      ) : null}
+
+      {platformEnv.isWebDappMode &&
+      accountUtils.isHwWallet({ walletId: focusedWalletInfo?.wallet?.id }) ? (
+        <Alert
+          type="warning"
+          title={intl.formatMessage({
+            id: ETranslations.global_web_access_for_hardware_wallet_disconnected,
+          })}
+          mx="$5"
+          mb="$2"
+        />
+      ) : null}
+
+      {focusedWalletInfo?.wallet?.id && isHiddenWallet && editable ? (
+        <HiddenWalletRememberSwitch wallet={focusedWalletInfo?.wallet} />
+      ) : null}
+
+      {!platformEnv.isWebDappMode &&
+      !isMockedStandardHwWallet &&
+      sectionDataOriginal?.length &&
+      focusedWalletInfo?.wallet?.id ? (
+        <AccountSearchBar
+          searchText={searchText}
+          onSearchTextChange={setSearchText}
+          num={num}
+          isOthersUniversal={isOthersUniversal}
+          focusedWalletInfo={focusedWalletInfo}
+          editable={editable}
+          currentNetworkId={linkedNetworkId}
+        />
+      ) : null}
+
       {sectionListMemo}
       {sectionListMemoMock}
       {/* <DelayedRender delay={1000}>

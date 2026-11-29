@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useRoute } from '@react-navigation/core';
 import { useIntl } from 'react-intl';
 import { useDebouncedCallback } from 'use-debounce';
 
@@ -21,20 +22,39 @@ import {
   Spinner,
   Stack,
   Switch,
+  Toast,
   XStack,
   YStack,
-  useForm,
 } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
 import { NetworkAvatar } from '@onekeyhq/kit/src/components/NetworkAvatar';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
+import {
+  releaseNodeHostPermission,
+  requestNodeHostPermission,
+} from '@onekeyhq/kit/src/utils/requestNodeHostPermission';
 import useConfigurableChainSelector from '@onekeyhq/kit/src/views/ChainSelector/hooks/useChainSelector';
+import {
+  EAppEventBusNames,
+  appEventBus,
+} from '@onekeyhq/shared/src/eventBus/appEventBus';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import type {
+  EModalSettingRoutes,
+  IModalSettingParamList,
+} from '@onekeyhq/shared/src/routes/setting';
 import uriUtils from '@onekeyhq/shared/src/utils/uriUtils';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 import type { ICustomRpcItem } from '@onekeyhq/shared/types/customRpc';
+
+import { SettingTestIDs } from '../../testIDs';
+import { SETTINGS_PAGE_BODY_INSET_X } from '../Tab/settingsSurface';
+
+import type { RouteProp } from '@react-navigation/core';
 
 type IEditRpcParams = {
   network: IServerNetwork;
@@ -75,8 +95,8 @@ function ListEmptyComponent({
 
   return (
     <Empty
-      mt="$24"
-      icon="BezierNodesOutline"
+      mt="$16"
+      illustration="BlockPencil"
       title={intl.formatMessage({ id: ETranslations.custom_rpc_empty_title })}
       buttonProps={{
         onPress: () => onAddCustomRpc(),
@@ -88,7 +108,9 @@ function ListEmptyComponent({
   );
 }
 
-function DialogContent({
+// Exported so a chain-specific settings page can open the editor for its own
+// network directly.
+export function CustomRpcEditDialogContent({
   network,
   rpcInfo,
   onConfirm,
@@ -103,6 +125,20 @@ function DialogContent({
   const rpcValidRef = useRef(true);
   const [isLoading, setIsLoading] = useState(false);
   const intl = useIntl();
+  // Privacy chains reach their node through a host relay: the extension needs
+  // host permission for it, and phones refuse plain http.
+  const { result: isLocalWalletNetwork } = usePromiseResult(
+    async () =>
+      !!(
+        await backgroundApiProxy.serviceNetwork.getVaultSettings({
+          networkId: network.id,
+        })
+      ).localWallet,
+    [network.id],
+  );
+  const isCleartextPrivacyNode =
+    !!isLocalWalletNetwork &&
+    (form.watch('rpc') ?? '').trim().toLowerCase().startsWith('http://');
 
   return (
     <>
@@ -131,36 +167,78 @@ function DialogContent({
               }),
             },
             validate: (value) => {
+              const errorMessage = intl.formatMessage({
+                id: ETranslations.form_custom_rpc_error_invalid,
+              });
+              if (typeof value !== 'string') {
+                return errorMessage;
+              }
+              const trimmedValue = value.trim();
+              if (!trimmedValue) {
+                return errorMessage;
+              }
               if (!uriUtils.parseUrl(value) || !rpcValidRef.current) {
-                return intl.formatMessage({
-                  id: ETranslations.form_custom_rpc_error_invalid,
-                });
+                return errorMessage;
               }
             },
           }}
         >
-          <Input autoFocus flex={1} />
+          <Input autoFocus flex={1} testID="setting-trimmed-value-input" />
         </Form.Field>
+        {isCleartextPrivacyNode ? (
+          <SizableText size="$bodySm" color="$textCaution">
+            {intl.formatMessage({
+              id: ETranslations.privacy_node_cleartext__msg,
+            })}
+          </SizableText>
+        ) : null}
       </Form>
       <Dialog.Footer
         onConfirm={async ({ preventClose, close }) => {
+          const rpcUrl: string = form.getValues('rpc').trim();
+          if (rpcUrl && rpcInfo && rpcUrl === rpcInfo?.rpc) {
+            return;
+          }
+          if (!rpcUrl) {
+            preventClose();
+            return;
+          }
+          // Before any other await: the permission prompt needs the gesture.
+          if (
+            isLocalWalletNetwork &&
+            !(await requestNodeHostPermission(rpcUrl))
+          ) {
+            Toast.error({
+              title: intl.formatMessage({
+                id: ETranslations.privacy_node_permission_denied__msg,
+              }),
+            });
+            preventClose();
+            return;
+          }
+
           const { serviceCustomRpc } = backgroundApiProxy;
           setIsLoading(true);
-          const rpcUrl: string = form.getValues('rpc');
+
           const networkId = network.id;
           try {
             rpcValidRef.current = true;
             await serviceCustomRpc.measureRpcStatus({
               rpcUrl,
               networkId,
+              validateChainId: true,
             });
             await serviceCustomRpc.addCustomRpc({
-              rpc: rpcUrl,
-              networkId,
-              enabled: rpcInfo?.enabled ?? true,
+              customRpc: {
+                rpc: rpcUrl,
+                networkId,
+                enabled: rpcInfo?.enabled ?? true,
+                updatedAt: undefined,
+                isCustomNetwork: undefined,
+              },
             });
             defaultLogger.setting.page.addCustomRPC({ network: networkId });
-          } catch (e: any) {
+          } catch (_e: any) {
             rpcValidRef.current = false;
             void form.trigger('rpc');
             preventClose();
@@ -181,19 +259,40 @@ function DialogContent({
 
 function CustomRPC() {
   const intl = useIntl();
+  const route =
+    useRoute<
+      RouteProp<IModalSettingParamList, EModalSettingRoutes.SettingCustomRPC>
+    >();
+  const scopedNetworkId = route.params?.networkId;
   const { result: customRpcData, run } = usePromiseResult(async () => {
     const { serviceNetwork, serviceCustomRpc } = backgroundApiProxy;
     const _supportNetworks = await serviceNetwork.getCustomRpcEnabledNetworks();
     const _customRpcNetworks = await serviceCustomRpc.getAllCustomRpc();
+    const scoped = (list: { networkId: string }[]) =>
+      scopedNetworkId
+        ? list.filter((item) => item.networkId === scopedNetworkId)
+        : list;
     return {
-      supportNetworks: _supportNetworks,
-      customRpcNetworks: _customRpcNetworks,
+      supportNetworks: scopedNetworkId
+        ? _supportNetworks.filter((item) => item.id === scopedNetworkId)
+        : _supportNetworks,
+      customRpcNetworks: scoped(
+        _customRpcNetworks,
+      ) as typeof _customRpcNetworks,
     };
-  }, []);
+  }, [scopedNetworkId]);
+
+  useEffect(() => {
+    appEventBus.on(EAppEventBusNames.RefreshCustomRpcList, run);
+    return () => {
+      appEventBus.off(EAppEventBusNames.RefreshCustomRpcList, run);
+    };
+  }, [run]);
+
   const [rpcSpeedMap, setRpcSpeedMap] = useState<
     Record<string, IMeasureRpcItem>
   >({});
-  const previousRpcInfosRef = useRef<ICustomRpcItem[] | undefined>();
+  const previousRpcInfosRef = useRef<ICustomRpcItem[] | undefined>(undefined);
   const measureRpcSpeed = useCallback(async (rpcInfo: ICustomRpcItem) => {
     try {
       const { responseTime } =
@@ -272,7 +371,11 @@ function CustomRPC() {
     ({ network, rpcInfo }: IEditRpcParams) => {
       Dialog.show({
         renderContent: (
-          <DialogContent network={network} rpcInfo={rpcInfo} onConfirm={run} />
+          <CustomRpcEditDialogContent
+            network={network}
+            rpcInfo={rpcInfo}
+            onConfirm={run}
+          />
         ),
       });
     },
@@ -285,21 +388,54 @@ function CustomRPC() {
       showChainSelector({
         networkIds: customRpcData?.supportNetworks?.map((i) => i.id),
         onSelect: (network: IServerNetwork) => {
-          onAddOrEditRpc({ network, rpcInfo: params?.rpcInfo });
+          setTimeout(
+            () => {
+              onAddOrEditRpc({ network, rpcInfo: params?.rpcInfo });
+            },
+            // Prevent screen flicker on native platforms by adding delay
+            platformEnv.isNative ? 350 : 0,
+          );
         },
       });
     },
     [showChainSelector, customRpcData?.supportNetworks, onAddOrEditRpc],
   );
 
+  // Scoped entry (opened from a chain's own settings) skips the chain selector.
   const onAddCustomRpc = useCallback(() => {
+    const scopedNetwork = customRpcData?.supportNetworks?.find(
+      (item) => item.id === scopedNetworkId,
+    );
+    if (scopedNetwork) {
+      onAddOrEditRpc({ network: scopedNetwork });
+      return;
+    }
     onSelectNetwork();
-  }, [onSelectNetwork]);
+  }, [
+    customRpcData?.supportNetworks,
+    onAddOrEditRpc,
+    onSelectNetwork,
+    scopedNetworkId,
+  ]);
 
   const onDeleteCustomRpc = useCallback(
     async (item: ICustomRpcItem) => {
       defaultLogger.setting.page.deleteCustomRPC({ network: item.networkId });
-      await backgroundApiProxy.serviceCustomRpc.deleteCustomRpc(item.networkId);
+      await backgroundApiProxy.serviceCustomRpc.deleteCustomRpc({
+        customRpc: item,
+      });
+      const { localWallet } =
+        await backgroundApiProxy.serviceNetwork.getVaultSettings({
+          networkId: item.networkId,
+        });
+      if (localWallet) {
+        const remaining =
+          await backgroundApiProxy.serviceCustomRpc.getAllCustomRpc();
+        await releaseNodeHostPermission(
+          item.rpc,
+          remaining.map((other) => other.rpc),
+        );
+      }
       setTimeout(() => {
         void run();
       }, 200);
@@ -364,6 +500,7 @@ function CustomRPC() {
       Array.isArray(customRpcData?.customRpcNetworks) &&
       customRpcData.customRpcNetworks.length > 0 ? (
         <IconButton
+          testID={SettingTestIDs.customRpcAddButton}
           title={intl.formatMessage({ id: ETranslations.custom_rpc_cta_label })}
           variant="tertiary"
           icon="PlusLargeOutline"
@@ -384,20 +521,21 @@ function CustomRPC() {
   }
 
   return (
-    <Page>
+    <Page testID={SettingTestIDs.customRpcPage}>
       <Page.Header
         title={intl.formatMessage({ id: ETranslations.custom_rpc_title })}
         headerRight={headerRight}
       />
-      <Page.Body>
+      <Page.Body px={SETTINGS_PAGE_BODY_INSET_X}>
         <ListView
           data={customRpcData.customRpcNetworks}
           estimatedItemSize={60}
           keyExtractor={(item) => item.networkId}
           renderItem={({ item }) => (
-            <ListItem testID="CustomRpcItemContainer">
+            <ListItem testID={SettingTestIDs.customRpcItem}>
               <Switch
-                disabled={item.isCustomNetwork}
+                testID="setting-switch"
+                disabled={item.network.isCustomNetwork}
                 size={ESwitchSize.small}
                 value={item.enabled}
                 onChange={() => onToggleCustomRpcEnabledState(item)}
@@ -426,7 +564,11 @@ function CustomRPC() {
               <ActionList
                 title={intl.formatMessage({ id: ETranslations.global_more })}
                 renderTrigger={
-                  <IconButton icon="DotHorOutline" variant="tertiary" />
+                  <IconButton
+                    icon="DotHorOutline"
+                    variant="tertiary"
+                    testID="setting-icon-btn"
+                  />
                 }
                 items={[
                   {
@@ -447,14 +589,19 @@ function CustomRPC() {
                     destructive: true,
                     icon: 'DeleteOutline',
                     onPress: async () => onDeleteCustomRpc(item),
+                    disabled: item.network.isCustomNetwork,
                   },
                 ]}
               />
             </ListItem>
           )}
-          ListHeaderComponent={<ListHeaderComponent />}
+          ListHeaderComponent={
+            <>
+              <ListHeaderComponent />
+            </>
+          }
           ListEmptyComponent={
-            <ListEmptyComponent onAddCustomRpc={() => onSelectNetwork()} />
+            <ListEmptyComponent onAddCustomRpc={() => onAddCustomRpc()} />
           }
         />
       </Page.Body>

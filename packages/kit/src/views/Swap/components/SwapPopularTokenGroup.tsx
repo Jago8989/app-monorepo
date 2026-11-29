@@ -3,31 +3,36 @@ import { memo } from 'react';
 import { StyleSheet } from 'react-native';
 
 import { Image, SizableText, XStack } from '@onekeyhq/components';
-import { equalTokenNoCaseSensitive } from '@onekeyhq/shared/src/utils/tokenUtils';
 import type { ISwapToken } from '@onekeyhq/shared/types/swap/types';
 
 interface ISwapPopularTokenGroupProps {
   onSelectToken: (token: ISwapToken) => void;
-  selectedToken?: ISwapToken;
   tokens: ISwapToken[];
+  variant?: 'default' | 'desktop';
 }
 
 const SwapPopularTokenGroup = ({
   onSelectToken,
-  selectedToken,
   tokens,
+  variant = 'default',
 }: ISwapPopularTokenGroupProps) => (
-  <XStack pt="$1" pb="$3" gap="$1.5" flexWrap="wrap">
+  <XStack
+    pt={variant === 'desktop' ? '$1.5' : '$1'}
+    pb={variant === 'desktop' ? '$2' : '$3'}
+    gap={variant === 'desktop' ? '$2' : '$1.5'}
+    flexWrap="wrap"
+  >
     {tokens.map((token) => (
       <XStack
         key={token.contractAddress}
         role="button"
         userSelect="none"
         alignItems="center"
-        px="$1.5"
+        px={variant === 'desktop' ? '$2' : '$1.5'}
+        height={variant === 'desktop' ? 36 : undefined}
         py="$1"
         bg="$bg"
-        borderRadius="$4"
+        borderRadius={variant === 'desktop' ? '$full' : '$4'}
         borderWidth={StyleSheet.hairlineWidth}
         borderColor="$borderSubdued"
         hoverStyle={{
@@ -43,12 +48,6 @@ const SwapPopularTokenGroup = ({
           outlineWidth: 2,
           outlineOffset: 2,
         }}
-        disabled={
-          !!equalTokenNoCaseSensitive({
-            token1: selectedToken,
-            token2: token,
-          })
-        }
         onPress={() => {
           onSelectToken(token);
         }}
@@ -56,14 +55,17 @@ const SwapPopularTokenGroup = ({
           opacity: 0.5,
         }}
       >
-        <Image height="$4.5" width="$4.5" borderRadius="$full">
-          <Image.Source
-            source={{
-              uri: token.logoURI,
-            }}
-          />
-        </Image>
-        <SizableText pl="$1" size="$bodyLgMedium">
+        <Image
+          size={variant === 'desktop' ? '$5' : '$4.5'}
+          borderRadius="$full"
+          source={{
+            uri: token.logoURI,
+          }}
+        />
+        <SizableText
+          pl={variant === 'desktop' ? '$1.5' : '$1'}
+          size={variant === 'desktop' ? '$bodyMdMedium' : '$bodyLgMedium'}
+        >
           {token.symbol}
         </SizableText>
       </XStack>

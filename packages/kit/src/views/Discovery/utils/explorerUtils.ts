@@ -18,7 +18,7 @@ export const captureViewRefs: Record<string, IElement> = {};
 
 if (process.env.NODE_ENV !== 'production') {
   // @ts-ignore
-  global.$$webviewRefs = webviewRefs;
+  globalThis.$$webviewRefs = webviewRefs;
 }
 
 export function getWebviewWrapperRef(id?: string) {
@@ -87,7 +87,7 @@ export function dismissWebviewKeyboard(id?: string) {
       if (deskTopRef) {
         try {
           deskTopRef.executeJavaScript(injectToDismissWebviewKeyboard);
-        } catch (e) {
+        } catch (_e) {
           // if not dom ready, no need to pause websocket
         }
       }

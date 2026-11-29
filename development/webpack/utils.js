@@ -1,9 +1,11 @@
 const uniq = require('lodash/uniq');
+
 const { developmentConsts } = require('../babelTools');
+
 const { EXT_CHANNEL, TARGET_BROWSER } = require('./constant');
 
 exports.createResolveExtensions = function ({ platform, configName }) {
-  return uniq([
+  const result = uniq([
     // .chrome-ext.ts, .firefox-ext.ts
     ...(EXT_CHANNEL && TARGET_BROWSER
       ? ['.ts', '.tsx', '.js', '.jsx'].map(
@@ -24,6 +26,15 @@ exports.createResolveExtensions = function ({ platform, configName }) {
       : []),
     // .ext.ts, .web.ts, .desktop.ts, .android.ts, .ios.ts, .native.ts
     ...['.ts', '.tsx', '.js', '.jsx'].map((ext) => `.${platform}${ext}`),
+    ...(platform === 'web' || platform === 'webEmbed'
+      ? [
+          '.web-only.ts',
+          '.web-only.tsx',
+          '.web-only.mjs',
+          '.web-only.js',
+          '.web-only.jsx',
+        ]
+      : []),
     '.web.ts',
     '.web.tsx',
     '.web.mjs',
@@ -39,4 +50,11 @@ exports.createResolveExtensions = function ({ platform, configName }) {
     '.wasm',
     '.d.ts',
   ]);
+  console.log('createResolveExtensions>>>>>>', platform, configName, result);
+  return result;
+};
+
+exports.getOutputFolder = function () {
+  const buildTargetBrowser = TARGET_BROWSER;
+  return `${buildTargetBrowser}_v3`;
 };

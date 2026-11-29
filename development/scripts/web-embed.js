@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
-const path = require('path');
 const fs = require('fs');
+const path = require('path');
 const { exit } = require('process');
+
+require('../env');
 
 const BASEDIR = path.dirname(__filename);
 const webBuildPath = path.resolve(BASEDIR, '../../apps/web-embed/web-build');
@@ -12,6 +14,11 @@ if (process.env.EAS_BUILD) {
   console.log('build web-embed on EAS_BUILD');
   require('child_process').execSync('yarn app:web-embed:build', {
     stdio: 'inherit',
+    env: {
+      ...process.env,
+      NODE_OPTIONS: '--max-old-space-size=8192',
+      NODE_ENV: 'production',
+    },
   });
   exit(0);
 }

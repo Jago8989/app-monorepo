@@ -1,6 +1,7 @@
 // eslint-disable-next-line max-classes-per-file
 import Realm from 'realm';
 
+import appGlobals from '@onekeyhq/shared/src/appGlobals';
 import {
   DB_MAIN_CONTEXT_ID,
   DEFAULT_VERIFY_STRING,
@@ -12,6 +13,7 @@ import {
   EAppEventBusNames,
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
+import { travelModeManager } from '@onekeyhq/shared/src/travelMode';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
 
 import { V4LocalDbBase } from '../V4LocalDbBase';
@@ -24,15 +26,18 @@ import { V4RealmDBAgent } from './V4RealmDBAgent';
 import type { IV4DBWalletIdSingleton } from '../v4localDBTypes';
 
 export class V4LocalDbRealm extends V4LocalDbBase {
-  override readyDb: Promise<V4RealmDBAgent>;
+  private realDbPromise: Promise<V4RealmDBAgent> | undefined;
 
-  constructor() {
-    super();
-    this.readyDb = this._openDb();
+  protected override getReadyDbForAdmittedOperation(): Promise<V4RealmDBAgent> {
+    return this.getRealDb();
   }
 
-  reset(): Promise<void> {
-    return this.deleteDb();
+  async reset(): Promise<void> {
+    const environment = await travelModeManager.getRuntimeEnvironment();
+    return environment.persistence.run({
+      operation: () => this.deleteDb(),
+      onBlocked: () => undefined,
+    });
   }
 
   // ---------------------------------------------- private methods
@@ -52,7 +57,7 @@ export class V4LocalDbRealm extends V4LocalDbBase {
       },
     });
     if (process.env.NODE_ENV !== 'production') {
-      global.$$realm = realm;
+      appGlobals.$$realmV4 = realm;
       setTimeout(() => {
         appEventBus.emit(EAppEventBusNames.V4RealmInit, undefined);
       }, 3000);
@@ -65,26 +70,24 @@ export class V4LocalDbRealm extends V4LocalDbBase {
 
   private async _initDBRecords(db: V4RealmDBAgent) {
     await db.withTransaction(async () => {
-      await Promise.all([
-        db._getOrAddObjectRecord(EV4LocalDBStoreNames.Context, {
-          id: DB_MAIN_CONTEXT_ID,
-          nextHD: 1,
-          verifyString: DEFAULT_VERIFY_STRING,
-          backupUUID: generateUUID(),
-        }),
-        this._addSingletonWalletRecord({
-          db,
-          walletId: WALLET_TYPE_IMPORTED,
-        }),
-        this._addSingletonWalletRecord({
-          db,
-          walletId: WALLET_TYPE_WATCHING,
-        }),
-        this._addSingletonWalletRecord({
-          db,
-          walletId: WALLET_TYPE_EXTERNAL,
-        }),
-      ]);
+      db._getOrAddObjectRecord(EV4LocalDBStoreNames.Context, {
+        id: DB_MAIN_CONTEXT_ID,
+        nextHD: 1,
+        verifyString: DEFAULT_VERIFY_STRING,
+        backupUUID: generateUUID(),
+      });
+      this._addSingletonWalletRecord({
+        db,
+        walletId: WALLET_TYPE_IMPORTED,
+      });
+      this._addSingletonWalletRecord({
+        db,
+        walletId: WALLET_TYPE_WATCHING,
+      });
+      this._addSingletonWalletRecord({
+        db,
+        walletId: WALLET_TYPE_EXTERNAL,
+      });
     });
   }
 
@@ -101,7 +104,28 @@ export class V4LocalDbRealm extends V4LocalDbBase {
     );
   }
 
-  deleteDb() {
+  private getRealDb(): Promise<V4RealmDBAgent> {
+    this.realDbPromise ??= this._openDb();
+    return this.realDbPromise;
+  }
+
+  async getDbDiagnostics(): Promise<
+    { path: string; schemaVersion: number } | undefined
+  > {
+    const environment = await travelModeManager.getRuntimeEnvironment();
+    return environment.persistence.run({
+      operation: async () => {
+        const db = await this.getRealDb();
+        return {
+          path: db.realm.path,
+          schemaVersion: db.realm.schemaVersion,
+        };
+      },
+      onBlocked: () => undefined,
+    });
+  }
+
+  private deleteDb() {
     try {
       Realm.deleteFile({ path: V4_REALM_DB_NAME });
       return Promise.resolve();

@@ -133,7 +133,9 @@ function CommonAssetContent(props: IProps) {
         {attributes?.length ? (
           <XStack m="$-1" pt="$2.5" flexWrap="wrap">
             {attributes?.map(({ traitType, value, displayType }) =>
-              isObject(value) ? null : (
+              isObject(value) ||
+              isNil(value) ||
+              (traitType === '' && value === '') ? null : (
                 <Stack
                   key={traitType}
                   py="$2"
@@ -148,7 +150,13 @@ function CommonAssetContent(props: IProps) {
                   </SizableText>
                   <SizableText size="$bodyMdMedium">
                     {displayType === ETraitsDisplayType.Date
-                      ? formatDate(new Date(value), {})
+                      ? formatDate(
+                          new Date(
+                            Number(value) *
+                              (String(value).length === 10 ? 1000 : 1),
+                          ),
+                          {},
+                        )
                       : value}
                   </SizableText>
                 </Stack>

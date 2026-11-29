@@ -1,6 +1,8 @@
 import BigNumber from 'bignumber.js';
 import { get } from 'lodash';
 
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
+
 import type {
   ICosmosCw20AssetInfo,
   ICosmosCw20TokenBalance,
@@ -46,9 +48,9 @@ export class CosmwasmQuery implements IQuery {
     );
 
     return axios
-      .get<{ data: unknown }>(
-        `/cosmwasm/wasm/v1/contract/${contractAddress}/smart/${queryBase64}`,
-      )
+      .get<{
+        data: unknown;
+      }>(`/cosmwasm/wasm/v1/contract/${contractAddress}/smart/${queryBase64}`)
       .then((i) => i.data.data);
   }
 
@@ -57,7 +59,7 @@ export class CosmwasmQuery implements IQuery {
     contractAddressArray: string[],
   ): Promise<ICosmosCw20AssetInfo[]> {
     const { axios } = chainInfo;
-    if (!axios) throw new Error('axios is not defined');
+    if (!axios) throw new OneKeyLocalError('axios is not defined');
 
     return Promise.all(
       contractAddressArray.map((contractAddress) =>
@@ -79,7 +81,7 @@ export class CosmwasmQuery implements IQuery {
     address: string[],
   ): Promise<ICosmosCw20TokenBalance[]> {
     const { axios } = chainInfo;
-    if (!axios) throw new Error('axios is not defined');
+    if (!axios) throw new OneKeyLocalError('axios is not defined');
 
     return Promise.all(
       address.map((i) =>
@@ -89,7 +91,7 @@ export class CosmwasmQuery implements IQuery {
           let balance: BigNumber;
           try {
             balance = new BigNumber(get(result, 'balance', '0'));
-          } catch (error) {
+          } catch (_error) {
             balance = new BigNumber(0);
           }
           return {

@@ -3,14 +3,17 @@ import { useCallback } from 'react';
 import { useIntl } from 'react-intl';
 
 import { Toast } from '@onekeyhq/components';
+import { useBrowserAction } from '@onekeyhq/kit/src/states/jotai/contexts/discovery';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { EModalRoutes, EModalSendRoutes } from '@onekeyhq/shared/src/routes';
 import accountUtils from '@onekeyhq/shared/src/utils/accountUtils';
+import networkUtils from '@onekeyhq/shared/src/utils/networkUtils';
 import type { IAccountHistoryTx } from '@onekeyhq/shared/types/history';
 import type { ISendTxOnSuccessData } from '@onekeyhq/shared/types/tx';
 import { EDecodedTxStatus, EReplaceTxType } from '@onekeyhq/shared/types/tx';
 
 import backgroundApiProxy from '../background/instance/backgroundApiProxy';
+import { showBtcSpeedUpTxDialog } from '../components/TxHistoryListView/showBtcSpeedUpTxDialog';
 
 import useAppNavigation from './useAppNavigation';
 import { usePromiseResult } from './usePromiseResult';
@@ -26,6 +29,7 @@ function useReplaceTx({
 }) {
   const navigation = useAppNavigation();
   const intl = useIntl();
+  const { handleOpenWebSite } = useBrowserAction().current;
 
   const canReplaceTx = usePromiseResult(async () => {
     if (!historyTx) return false;
@@ -43,12 +47,42 @@ function useReplaceTx({
 
     if (!vaultSettings.replaceTxEnabled) return false;
 
-    return backgroundApiProxy.serviceHistory.isEarliestLocalPendingTx({
+    return backgroundApiProxy.serviceHistory.canAccelerateTx({
       accountId,
       networkId,
       encodedTx,
+      txId: historyTx.decodedTx.txid,
     });
   }, [historyTx, isConfirmed]).result;
+
+  const { result: cancelTxConfig } = usePromiseResult(async () => {
+    const defaultConfig = {
+      cancelTxEnabled: false,
+      speedUpCancelEnabled: false,
+      checkSpeedUpStateEnabled: false,
+    };
+    if (!historyTx) return defaultConfig;
+    if (isConfirmed) return defaultConfig;
+    const { networkId } = historyTx.decodedTx;
+
+    const vaultSettings =
+      await backgroundApiProxy.serviceNetwork.getVaultSettings({
+        networkId,
+      });
+
+    const checkSpeedUpStateEnabled =
+      await backgroundApiProxy.serviceHistory.checkTxSpeedUpStateEnabled({
+        networkId,
+        accountId: historyTx.decodedTx.accountId,
+        historyTx,
+      });
+
+    return {
+      cancelTxEnabled: vaultSettings.cancelTxEnabled,
+      speedUpCancelEnabled: vaultSettings.speedUpCancelEnabled,
+      checkSpeedUpStateEnabled,
+    };
+  }, [historyTx, isConfirmed]);
 
   const canCancelTx = historyTx
     ? historyTx.replacedType !== EReplaceTxType.Cancel
@@ -75,6 +109,32 @@ function useReplaceTx({
         return;
       }
 
+      // Authoritative bg check (incl. on-chain nonce) before opening the fee
+      // page: if the original tx is already confirmed/replaced, its nonce is
+      // consumed and the replacement would fail (backend 40024). Clean up the
+      // stale pending tx and inform the user instead of proceeding.
+      const availability =
+        await backgroundApiProxy.serviceHistory.checkReplaceTxAvailability({
+          accountId,
+          networkId,
+          historyTx,
+        });
+      if (!availability.available) {
+        if (availability.reason === 'nonceConsumed') {
+          await backgroundApiProxy.serviceHistory.resolveStalePendingReplaceTx({
+            accountId,
+            networkId,
+            txid: decodedTx.txid,
+          });
+          Toast.error({
+            title: intl.formatMessage({
+              id: ETranslations.global_nonce_error_lower,
+            }),
+          });
+        }
+        return;
+      }
+
       const replaceEncodedTx =
         await backgroundApiProxy.serviceSend.buildReplaceEncodedTx({
           accountId,
@@ -85,22 +145,79 @@ function useReplaceTx({
 
       if (!replaceEncodedTx) return;
 
-      navigation.pushModal(EModalRoutes.SendModal, {
-        screen: EModalSendRoutes.SendReplaceTx,
-        params: {
-          accountId,
-          networkId,
-          replaceType,
-          replaceEncodedTx,
-          historyTx,
-          onSuccess,
-        },
-      });
+      if (networkUtils.isBTCNetwork(networkId)) {
+        showBtcSpeedUpTxDialog({
+          title: intl.formatMessage(
+            {
+              id: ETranslations.tx_accelerate_speed_up_with_accelerator_dialog_title,
+            },
+            {
+              accelerator: 'F2Pool',
+            },
+          ),
+          description: intl.formatMessage({
+            id: ETranslations.tx_accelerate_speed_up_with_accelerator_dialog_desc,
+          }),
+          onConfirm: async () => {
+            // https://www.f2pool.com/user/tx-acc?from=onekey&txid={txid}
+            handleOpenWebSite({
+              navigation,
+              useCurrentWindow: false,
+              webSite: {
+                url: `https://www.f2pool.com/user/tx-acc?from=onekey&txid=${decodedTx.txid}`,
+                title: 'F2Pool',
+                logo: undefined,
+                sortIndex: undefined,
+              },
+            });
+          },
+        });
+      } else {
+        navigation.pushModal(EModalRoutes.SendModal, {
+          screen: EModalSendRoutes.SendReplaceTx,
+          params: {
+            accountId,
+            networkId,
+            replaceType,
+            replaceEncodedTx,
+            historyTx,
+            onSuccess,
+          },
+        });
+      }
     },
-    [canReplaceTx, historyTx, intl, navigation, onSuccess],
+    [historyTx, canReplaceTx, intl, handleOpenWebSite, navigation, onSuccess],
   );
 
-  return { canReplaceTx, canCancelTx, handleReplaceTx };
+  const handleCheckSpeedUpState = useCallback(async () => {
+    if (!historyTx) return;
+    const { networkId, txid } = historyTx.decodedTx;
+    if (!cancelTxConfig?.checkSpeedUpStateEnabled) return;
+    if (!networkUtils.isBTCNetwork(networkId)) {
+      return;
+    }
+    // https://www.f2pool.com/user/tx-acc?from=onekey&txid={txid}
+    handleOpenWebSite({
+      navigation,
+      useCurrentWindow: false,
+      webSite: {
+        url: `https://www.f2pool.com/user/tx-acc?query=${txid}`,
+        title: 'F2Pool',
+        logo: undefined,
+        sortIndex: undefined,
+      },
+    });
+  }, [historyTx, cancelTxConfig, handleOpenWebSite, navigation]);
+
+  return {
+    canReplaceTx,
+    canCancelTx,
+    cancelTxEnabled: cancelTxConfig?.cancelTxEnabled,
+    speedUpCancelEnabled: cancelTxConfig?.speedUpCancelEnabled,
+    checkSpeedUpStateEnabled: cancelTxConfig?.checkSpeedUpStateEnabled,
+    handleReplaceTx,
+    handleCheckSpeedUpState,
+  };
 }
 
 export { useReplaceTx };

@@ -1,6 +1,7 @@
 import type { IAddressItem } from '@onekeyhq/kit/src/views/AddressBook/type';
 import { getNetworkIdsMap } from '@onekeyhq/shared/src/config/networkIds';
 import { IMPL_EVM, SEPERATOR } from '@onekeyhq/shared/src/engine/engineConsts';
+import { OneKeyLocalError } from '@onekeyhq/shared/src/errors';
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
 
 import { V4MigrationManagerBase } from './V4MigrationManagerBase';
@@ -26,10 +27,7 @@ export class V4MigrationForAddressBook extends V4MigrationManagerBase {
       return;
     }
 
-    const password =
-      await this.backgroundApi.serviceV4Migration.getMigrationPasswordV5();
-
-    v4items = v4items.sort((a, b) => a.createAt - b.createAt);
+    v4items = v4items.toSorted((a, b) => a.createAt - b.createAt);
 
     const { networkIds: allNetworkIds } =
       await this.backgroundApi.serviceNetwork.getAllNetworkIds();
@@ -66,7 +64,7 @@ export class V4MigrationForAddressBook extends V4MigrationManagerBase {
             v5items.push(v5item);
             return v5item;
           }
-          throw new Error(
+          throw new OneKeyLocalError(
             `network not support: ${v4addressBookItem.networkId}`,
           );
         },
@@ -79,9 +77,6 @@ export class V4MigrationForAddressBook extends V4MigrationManagerBase {
       );
     }
 
-    await this.backgroundApi.serviceAddressBook.bulkSetItemsWithUniq(
-      v5items,
-      password,
-    );
+    await this.backgroundApi.serviceAddressBook.bulkSetItemsWithUniq(v5items);
   }
 }

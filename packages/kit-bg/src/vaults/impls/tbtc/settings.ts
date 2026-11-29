@@ -25,14 +25,6 @@ type IAccountDeriveInfoMapBtc = IAccountDeriveInfoMapBase & {
 };
 // TODO make build method
 const accountDeriveInfo: IAccountDeriveInfoMapBtc = {
-  default: {
-    namePrefix: 'TBTC Nested SegWit',
-    label: 'Nested SegWit',
-    template: `m/49'/${COINTYPE_TBTC}'/${INDEX_PLACEHOLDER}'/0/0`,
-    coinType: COINTYPE_TBTC,
-    coinName: COINNAME_TBTC,
-    addressEncoding: EAddressEncodings.P2SH_P2WPKH,
-  },
   BIP86: {
     namePrefix: 'TBTC Taproot',
     label: 'Taproot',
@@ -41,6 +33,16 @@ const accountDeriveInfo: IAccountDeriveInfoMapBtc = {
     coinName: COINNAME_TBTC,
     addressEncoding: EAddressEncodings.P2TR,
   },
+
+  default: {
+    namePrefix: 'TBTC Nested SegWit',
+    label: 'Nested SegWit',
+    template: `m/49'/${COINTYPE_TBTC}'/${INDEX_PLACEHOLDER}'/0/0`,
+    coinType: COINTYPE_TBTC,
+    coinName: COINNAME_TBTC,
+    addressEncoding: EAddressEncodings.P2SH_P2WPKH,
+  },
+
   BIP84: {
     namePrefix: 'TBTC Native SegWit',
     label: 'Native SegWit',
@@ -62,6 +64,8 @@ const accountDeriveInfo: IAccountDeriveInfoMapBtc = {
 
 const settings: IVaultSettings = {
   ...settingsBtc,
+  // Clear inherited [ledger] — testnet not exposed for third-party vendors.
+  supportedThirdPartyVendors: undefined,
   accountDeriveInfo,
   impl: IMPL_TBTC,
   coinTypeDefault: COINTYPE_TBTC,
@@ -89,6 +93,10 @@ const settings: IVaultSettings = {
       },
     },
   },
+  stakingResultPollingInterval: 60,
+
+  createAllDeriveTypeAccountsByDefault: false,
+  enabledInternalSignAndVerify: false,
 };
 
 export default Object.freeze(settings);

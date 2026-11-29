@@ -2,19 +2,12 @@ import { useCallback, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import {
-  Button,
-  Divider,
-  Page,
-  Stack,
-  Switch,
-  Toast,
-} from '@onekeyhq/components';
+import { Button, Dialog, Page, Toast, YStack } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
-import { ListItem } from '@onekeyhq/kit/src/components/ListItem';
-import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
+import { MultipleClickStack } from '@onekeyhq/kit/src/components/MultipleClickStack';
 import { useCloudBackupPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
 
 import BackupDeviceList from '../../components/BackupDeviceList';
@@ -23,16 +16,15 @@ import { useBackupToggleDialog } from '../../components/useBackupToggleDialog';
 export default function Home() {
   const intl = useIntl();
   const backupToggleDialog = useBackupToggleDialog();
-  const [{ isEnabled, isInProgress }] = useCloudBackupPersistAtom();
+  const [{ isInProgress }] = useCloudBackupPersistAtom();
   const [submitError, setSubmitError] = useState('');
 
-  const navigation = useAppNavigation();
-
-  const backupNowOnPress = useCallback(async () => {
+  const _backupNowOnPress = useCallback(async () => {
     await backupToggleDialog.maybeShow(true);
     setSubmitError('');
     try {
-      await backgroundApiProxy.serviceCloudBackup.backupNow();
+      console.log('backupNowOnPress');
+      // await backgroundApiProxy.serviceCloudBackup.backupNow();
     } catch (e) {
       setSubmitError('Sync failed, please retry.');
       Toast.error({
@@ -41,12 +33,21 @@ export default function Home() {
         title: `${e?.message ?? e}`,
       });
     }
+    defaultLogger.setting.page.backup({
+      backupMethod: platformEnv.isNativeAndroid ? 'Google' : 'iCloud',
+    });
   }, [backupToggleDialog]);
 
-  const renderBackupStatus = useCallback(() => {
+  const _renderBackupStatus = useCallback(() => {
     if (isInProgress) {
       return (
-        <Button disabled bg="transparent" p="0" loading>
+        <Button
+          disabled
+          bg="transparent"
+          p="0"
+          loading
+          testID="cloud-backup-_render-backup-status-btn"
+        >
           {intl.formatMessage({ id: ETranslations.global_syncing })}
         </Button>
       );
@@ -54,6 +55,7 @@ export default function Home() {
     if (submitError) {
       return (
         <Button
+          testID="cloud-backup-_render-backup-status-btn"
           disabled
           bg="transparent"
           p="0"
@@ -66,6 +68,7 @@ export default function Home() {
     }
     return (
       <Button
+        testID="cloud-backup-_render-backup-status-btn"
         disabled
         bg="transparent"
         p="0"
@@ -87,57 +90,27 @@ export default function Home() {
         })}
       />
       <Page.Body>
-        <BackupDeviceList
-          ListHeaderComponent={
-            <>
-              <ListItem
-                title={intl.formatMessage({
-                  id: platformEnv.isNativeAndroid
-                    ? ETranslations.backup_backup_to_google_drive
-                    : ETranslations.backup_backup_to_icloud,
-                })}
+        <BackupDeviceList />
+        <MultipleClickStack
+          height="$10"
+          showDevBgColor
+          debugComponent={
+            <YStack gap="$2">
+              <Button
+                testID="cloud-backup-btn"
+                onPress={async () => {
+                  const metaData =
+                    await backgroundApiProxy.serviceCloudBackup.getMetaDataFromCloud();
+                  Dialog.debugMessage({
+                    debugMessage: metaData,
+                  });
+                }}
               >
-                <Stack
-                  pointerEvents="box-only"
-                  onPress={async () => {
-                    await backupToggleDialog.maybeShow(!isEnabled);
-                    if (!isEnabled) {
-                      await backupNowOnPress();
-                    } else if (platformEnv.isNativeAndroid) {
-                      navigation.pop();
-                    }
-                  }}
-                >
-                  <Switch value={isEnabled} />
-                </Stack>
-              </ListItem>
-              {isEnabled ? (
-                <ListItem
-                  pt="$3"
-                  title={intl.formatMessage({
-                    id: platformEnv.isNativeAndroid
-                      ? ETranslations.backup_google_drive_status
-                      : ETranslations.backup_icloud_status,
-                  })}
-                >
-                  {renderBackupStatus()}
-                </ListItem>
-              ) : null}
-              <Divider pt="$6" />
-            </>
+                getMetaDataFromCloud
+              </Button>
+            </YStack>
           }
         />
-        <Stack m="$5">
-          <Button
-            mt="$4"
-            borderRadius="$3"
-            py="$3"
-            disabled={isInProgress}
-            onPress={backupNowOnPress}
-          >
-            {intl.formatMessage({ id: ETranslations.backup_backup_now })}
-          </Button>
-        </Stack>
       </Page.Body>
     </Page>
   );

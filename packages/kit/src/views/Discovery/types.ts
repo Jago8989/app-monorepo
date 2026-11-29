@@ -16,7 +16,10 @@ export interface IBrowserHistory {
 export interface IBrowserBookmark {
   title: string;
   url: string;
-  logo?: string;
+  logo: string | undefined;
+  sortIndex: number | undefined;
+  titleMatch?: IFuseResultMatch;
+  urlMatch?: IFuseResultMatch;
 }
 
 export interface IBrowserRiskWhiteList {
@@ -31,7 +34,7 @@ export interface IGotoSiteFnParams {
   isNewWindow?: boolean;
   isInPlace?: boolean;
   id?: string;
-  userTriggered?: boolean;
+  siteMode?: ESiteMode;
 }
 
 export interface IMatchDAppItemType {
@@ -68,9 +71,15 @@ export type IOnWebviewNavigation = ({
   handlePhishingUrl,
 }: IOnWebviewNavigationFnParams) => void;
 
+export enum ESiteMode {
+  desktop = 'desktop',
+  mobile = 'mobile',
+}
+
 export interface IWebTab {
   id: string;
   url: string;
+  displayUrl?: string; // URL for address bar display and UI functions (sharing, external browser)
   isActive?: boolean;
   title?: string;
   customTitle?: string;
@@ -84,6 +93,8 @@ export interface IWebTab {
   canGoForward?: boolean;
   refReady?: boolean;
   timestamp?: number;
+  siteMode?: ESiteMode;
+  type?: 'normal' | 'home';
 }
 
 export interface IWebTabsAtom {
@@ -92,19 +103,23 @@ export interface IWebTabsAtom {
 }
 
 export interface IMobileBottomOptionsProps {
-  disabled: boolean;
   isBookmark: boolean;
   onBookmarkPress: (bookmark: boolean) => void;
-  onRefresh: () => void;
   onShare: () => void;
   onCopyUrl: () => void;
   isPinned: boolean;
   onPinnedPress: (pinned: boolean) => void;
   onBrowserOpen: () => void;
-  onGoBackHomePage: () => void;
-  onCloseTab: () => void;
+  onMinimize: () => void;
   displayDisconnectOption: boolean;
   onDisconnect: () => void;
+  siteMode?: ESiteMode;
+  // Page actions folded into the menu by the mobile bottom bar.
+  canGoForward: boolean;
+  onGoForward: () => void;
+  isTranslated: boolean;
+  onTranslatePress: () => void;
+  onRequestSiteMode: (siteMode: ESiteMode) => void;
 }
 
 export interface IMobileTabListOptionsProps {
@@ -119,3 +134,8 @@ export interface IMobileTabListEventProps {
   onShare: () => void;
   onPinnedPress: (id: string, pinned: boolean) => void;
 }
+
+export {
+  ETranslateEngine,
+  ETranslateDisplayMode,
+} from '@onekeyhq/shared/types/discovery';

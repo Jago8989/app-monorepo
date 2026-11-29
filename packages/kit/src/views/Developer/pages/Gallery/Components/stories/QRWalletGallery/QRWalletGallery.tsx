@@ -2,16 +2,12 @@ import { networks as BitcoinJsNetworks, Psbt } from 'bitcoinjs-lib';
 import { range } from 'lodash';
 
 import { Button, Stack } from '@onekeyhq/components';
-import { decodedPsbt } from '@onekeyhq/core/src/chains/btc/sdkBtc/providerUtils';
-import coreChainApi from '@onekeyhq/core/src/instance/coreChainApi';
+// decodedPsbt and coreChainApi loaded dynamically to avoid kit->core value import
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
 import useScanQrCode from '@onekeyhq/kit/src/views/ScanQrCode/hooks/useScanQrCode';
-import {
-  EQRCodeHandlerNames,
-  type IAnimationValue,
-} from '@onekeyhq/kit-bg/src/services/ServiceScanQRCode/utils/parseQRCode/type';
+import type { IAnimationValue } from '@onekeyhq/kit-bg/src/services/ServiceScanQRCode/utils/parseQRCode/type';
 import { airGapUrUtils, getAirGapSdk } from '@onekeyhq/qr-wallet-sdk';
 import { OneKeyRequestDeviceQR } from '@onekeyhq/qr-wallet-sdk/src/OneKeyRequestDeviceQR';
 import {
@@ -21,6 +17,7 @@ import {
 import { generateUUID } from '@onekeyhq/shared/src/utils/miscUtils';
 import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
+import { EQRCodeHandlerNames } from '@onekeyhq/shared/types/qrCode';
 
 import { Layout } from '../utils/Layout';
 
@@ -57,8 +54,7 @@ function CustomAppRequestDeviceQR() {
           console.log(airGapUrUtils.urToQrcode(ur));
 
           // TODO startTwoWayQrcodeScan
-          appEventBus.emit(EAppEventBusNames.ShowQrcode, {
-            drawType: 'animated',
+          appEventBus.emit(EAppEventBusNames.ShowAirGapQrcode, {
             valueUr: airGapUrUtils.urToJson({ ur }),
             // promiseId,
           });
@@ -92,8 +88,7 @@ function CustomAppRequestDeviceQR() {
           console.log(airGapUrUtils.urToQrcode(ur));
 
           // TODO startTwoWayQrcodeScan
-          appEventBus.emit(EAppEventBusNames.ShowQrcode, {
-            drawType: 'animated',
+          appEventBus.emit(EAppEventBusNames.ShowAirGapQrcode, {
             valueUr: airGapUrUtils.urToJson({ ur }),
             // promiseId,
           });
@@ -107,7 +102,7 @@ function CustomAppRequestDeviceQR() {
           const scanResult = await startScan({
             handlers: [EQRCodeHandlerNames.animation],
             qrWalletScene: true,
-            autoHandleResult: false,
+            autoExecuteParsedAction: false,
           });
           const animatedData = scanResult.data as IAnimationValue;
           const qrcode = animatedData.fullData || scanResult.raw || '';
@@ -126,7 +121,15 @@ function CustomAppRequestDeviceQR() {
               const psbt = Psbt.fromHex(psbtHex);
               console.log('psbt before finalize', psbt);
               await timerUtils.wait(1000);
+              // eslint-disable-next-line @typescript-eslint/no-shadow
+              const { decodedPsbt } =
+                // oxlint-disable-next-line no-restricted-imports -- Developer-only Core API test harness.
+                await import('@onekeyhq/core/src/chains/btc/sdkBtc/providerUtils');
               const tx = decodedPsbt({ psbt, psbtNetwork: network });
+              const coreChainApi =
+                // oxlint-disable-next-line no-restricted-imports -- Developer-only Core API test harness.
+                (await import('@onekeyhq/core/src/instance/coreChainApi'))
+                  .default;
               const signedTx = await coreChainApi.btc.hd.extractPsbtToSignedTx({
                 psbt,
               });
@@ -174,6 +177,7 @@ export function QRWalletGalleryDemo() {
 
 const QRWalletGallery = () => (
   <Layout
+    getFilePath={() => __CURRENT_FILE_PATH__}
     description="--"
     suggestions={['--']}
     boundaryConditions={['--']}

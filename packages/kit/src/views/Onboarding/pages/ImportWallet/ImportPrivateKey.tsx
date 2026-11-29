@@ -2,12 +2,13 @@ import { useMemo } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { Toast } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import useAppNavigation from '@onekeyhq/kit/src/hooks/useAppNavigation';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
-import { useAccountSelectorActions } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
+import { useUserWalletProfile } from '@onekeyhq/kit/src/hooks/useUserWalletProfile';
+import { useAccountSelectorActions } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector/actions';
+import { toastSuccessWhenImportAddressOrPrivateKey } from '@onekeyhq/kit/src/utils/toastExistingWalletSwitch';
 import type { IValidateGeneralInputParams } from '@onekeyhq/kit-bg/src/vaults/types';
 import { WALLET_TYPE_IMPORTED } from '@onekeyhq/shared/src/consts/dbConsts';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
@@ -34,6 +35,7 @@ function ImportPrivateKey() {
 
   const actions = useAccountSelectorActions();
   const navigation = useAppNavigation();
+  const { isSoftwareWalletOnlyUser } = useUserWalletProfile();
 
   const { result: networkIds } = usePromiseResult(
     async () => {
@@ -61,12 +63,10 @@ function ImportPrivateKey() {
         id: ETranslations.form_private_key_error_invalid,
       })}
       validationParams={validationParams}
-      onConfirm={async (form) => {
-        const values = form.getValues();
+      onConfirm={async (values) => {
         if (!values.input || !values.networkId) {
           return;
         }
-        console.log('add imported account', values);
         const input =
           await backgroundApiProxy.servicePassword.encodeSensitiveText({
             text: fixInputImportSingleChain(values.input),
@@ -78,15 +78,14 @@ function ImportPrivateKey() {
           name: values.accountName,
           shouldCheckDuplicateName: true,
         });
-        console.log(r, values);
-        // global.success
 
         const accountId = r?.accounts?.[0]?.id;
-        if (accountId) {
-          Toast.success({
-            title: intl.formatMessage({ id: ETranslations.global_success }),
-          });
-        }
+
+        toastSuccessWhenImportAddressOrPrivateKey({
+          isOverrideAccounts: r?.isOverrideAccounts,
+          accountId,
+        });
+
         void actions.current.updateSelectedAccountForSingletonAccount({
           num: 0,
           networkId: values.networkId,
@@ -94,8 +93,13 @@ function ImportPrivateKey() {
           othersWalletAccountId: accountId,
         });
         navigation.popStack();
-        defaultLogger.account.wallet.importWallet({
-          importMethod: 'privatekey',
+        defaultLogger.account.wallet.walletAdded({
+          status: 'success',
+          addMethod: 'ImportWallet',
+          details: {
+            importType: 'privateKey',
+          },
+          isSoftwareWalletOnlyUser,
         });
       }}
       networkIds={networkIds}

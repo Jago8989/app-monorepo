@@ -1,63 +1,91 @@
+import { memo, useCallback, useEffect, useRef } from 'react';
+
 import { useIntl } from 'react-intl';
 
 import {
-  Heading,
-  Markdown,
+  LinearGradient,
   Page,
   ScrollView,
-  YStack,
-  useMedia,
+  useTheme,
 } from '@onekeyhq/components';
+import { Markdown } from '@onekeyhq/components/src/content/Markdown';
+import { displayWhatsNewVersion } from '@onekeyhq/shared/src/appUpdate';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import { defaultLogger } from '@onekeyhq/shared/src/logger/logger';
 
-import { useAppChangeLog } from '../../../components/UpdateReminder/hooks';
+import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
+import { useAppChangeLog } from '../../../components/AppUpdate';
+import useAppNavigation from '../../../hooks/useAppNavigation';
 import { ViewUpdateHistory } from '../components/ViewUpdateHistory';
+
+const FooterGradient = memo(() => {
+  const theme = useTheme();
+  return (
+    <LinearGradient
+      position="absolute"
+      top={-24}
+      left={0}
+      right={0}
+      height={25}
+      colors={[`${theme.bgApp.val}00`, theme.bgApp.val]}
+      start={[0, 0]}
+      end={[0, 1]}
+      pointerEvents="none"
+    />
+  );
+});
+
+FooterGradient.displayName = 'FooterGradient';
 
 function WhatsNew() {
   const intl = useIntl();
-  const { version = '' } = platformEnv;
-  const changeLog = useAppChangeLog(version);
+  const changeLog = useAppChangeLog();
+  const navigation = useAppNavigation();
+  const mountTimeRef = useRef(Date.now());
+
+  useEffect(() => {
+    const mountTime = mountTimeRef.current;
+    return () => {
+      defaultLogger.app.appUpdate.whatsNewClosed({
+        durationMs: Date.now() - mountTime,
+      });
+    };
+  }, []);
+  const handleClose = useCallback(() => {
+    setTimeout(() => {
+      void backgroundApiProxy.serviceAppUpdate.fetchAppUpdateInfo(true);
+    }, 250);
+  }, []);
   return (
-    <Page>
+    <Page onClose={handleClose}>
       <Page.Header
-        title={intl.formatMessage({ id: ETranslations.settings_whats_new })}
+        title={intl.formatMessage(
+          { id: ETranslations.update_changelog_updated_title },
+          {
+            ver: displayWhatsNewVersion(),
+          },
+        )}
       />
-      <Page.Body m="$5">
-        <YStack gap="$3">
-          <>
-            {intl
-              .formatMessage(
-                { id: ETranslations.update_whats_new_in_onekey_version },
-                {
-                  version,
-                },
-              )
-              .split('\n')
-              .map((text) => (
-                <Heading key={text} size="$heading2xl">
-                  {text}
-                </Heading>
-              ))}
-          </>
-        </YStack>
+      <Page.Body mx="$5">
         {changeLog ? (
           <ScrollView
-            mt="$7"
             contentInsetAdjustmentBehavior="automatic"
-            contentContainerStyle={{ pb: '$5' }}
+            contentContainerStyle={{ pb: '$8' }}
           >
             <Markdown>{changeLog}</Markdown>
             <ViewUpdateHistory />
           </ScrollView>
         ) : null}
       </Page.Body>
-      <Page.Footer
-        onCancelText={intl.formatMessage({ id: ETranslations.global_got_it })}
-        onCancel={(close) => {
-          close();
-        }}
-      />
+      <Page.Footer>
+        <FooterGradient />
+        <Page.FooterActions
+          onConfirmText={intl.formatMessage({
+            id: ETranslations.global_done,
+          })}
+          onConfirm={navigation.pop}
+        />
+      </Page.Footer>
     </Page>
   );
 }

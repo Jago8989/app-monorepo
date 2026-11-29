@@ -7,7 +7,8 @@ import type {
   IRequestInvoiceArgs,
   IVerifyMessageArgs,
 } from '../../types/lightning/webln';
-import type { Web3WalletTypes } from '@walletconnect/web3wallet';
+import type { IAddCustomTokenRouteParams } from '../../types/token';
+import type { WalletKitTypes } from '@reown/walletkit';
 
 export enum EDAppConnectionModal {
   'ConnectionModal' = 'ConnectionModal',
@@ -15,6 +16,7 @@ export enum EDAppConnectionModal {
   'WalletConnectSessionProposalModal' = 'WalletConnectSessionProposalModal',
   'SignMessageModal' = 'SignMessageModal',
   'AddCustomNetworkModal' = 'AddCustomNetworkModal',
+  'AddCustomTokenModal' = 'AddCustomTokenModal',
   'CurrentConnectionModal' = 'CurrentConnectionModal',
   'DefaultWalletSettingsModal' = 'DefaultWalletSettingsModal',
 
@@ -23,13 +25,21 @@ export enum EDAppConnectionModal {
   VerifyMessage = 'VerifyMessage',
   // Nostr
   NostrSignEventModal = 'NostrSignEventModal',
+  // Cosmos Enigma
+  CosmosEnigmaUnlockModal = 'CosmosEnigmaUnlockModal',
+  // Risk WhiteList
+  RiskWhiteListModal = 'RiskWhiteListModal',
+  // Clipboard Permission
+  ClipboardPermissionModal = 'ClipboardPermissionModal',
+  // BTC deriveContextHash
+  DeriveContextHashModal = 'DeriveContextHashModal',
 }
 
 export type IDAppConnectionModalParamList = {
   [EDAppConnectionModal.ConnectionModal]: undefined;
   [EDAppConnectionModal.ConnectionList]: undefined;
   [EDAppConnectionModal.WalletConnectSessionProposalModal]: {
-    proposal: Web3WalletTypes.SessionProposal;
+    proposal: WalletKitTypes.SessionProposal;
   };
   [EDAppConnectionModal.SignMessageModal]: {
     unsignedMessage: IUnsignedMessage;
@@ -40,10 +50,8 @@ export type IDAppConnectionModalParamList = {
   [EDAppConnectionModal.AddCustomNetworkModal]: {
     networkInfo: IAddEthereumChainParameter;
   };
-  [EDAppConnectionModal.CurrentConnectionModal]: {
-    origin: string;
-    faviconUrl: string;
-  };
+  [EDAppConnectionModal.AddCustomTokenModal]: IAddCustomTokenRouteParams;
+  [EDAppConnectionModal.CurrentConnectionModal]: undefined;
   [EDAppConnectionModal.DefaultWalletSettingsModal]: undefined;
   // WebLN
   [EDAppConnectionModal.MakeInvoice]: IRequestInvoiceArgs & {
@@ -61,5 +69,24 @@ export type IDAppConnectionModalParamList = {
     walletId: string;
     accountId: string;
     networkId: string;
+  };
+  // Cosmos Enigma
+  [EDAppConnectionModal.CosmosEnigmaUnlockModal]: {
+    walletId: string;
+    accountId: string;
+    networkId: string;
+  };
+  // Risk WhiteList
+  [EDAppConnectionModal.RiskWhiteListModal]: {
+    url: string;
+  };
+  // Clipboard Permission
+  [EDAppConnectionModal.ClipboardPermissionModal]: {
+    clipboardType: 'read' | 'write';
+    textNonce?: string;
+  };
+  // appName/context kept in ServiceDApp's in-memory store, not the route.
+  [EDAppConnectionModal.DeriveContextHashModal]: {
+    nonce: string;
   };
 };

@@ -1,18 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { useIntl } from 'react-intl';
 
-import { Button, Divider, Empty, ListView, Page } from '@onekeyhq/components';
+import {
+  Button,
+  Divider,
+  Empty,
+  ListView,
+  Page,
+  SizableText,
+} from '@onekeyhq/components';
+import { MultipleClickStack } from '@onekeyhq/kit/src/components/MultipleClickStack';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
-import type {
-  IConnectionItemWithStorageType,
-  IConnectionStorageType,
-} from '@onekeyhq/shared/types/dappConnection';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import type { IConnectionStorageType } from '@onekeyhq/shared/types/dappConnection';
 
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
 import { usePromiseResult } from '../../../hooks/usePromiseResult';
 import { useShouldUpdateConnectedAccount } from '../../Discovery/hooks/useDAppNotifyChanges';
+import { SETTINGS_PAGE_BODY_INSET_X } from '../../Setting/pages/Tab/settingsSurface';
 import ConnectionListItem from '../components/ConnectionList/ConnectionListItem';
+import { WalletConnectDiagnosticsPanel } from '../components/WalletConnectDiagnosticsPanel';
+import { DAppConnectionTestIDs } from '../testIDs';
 
 const ItemSeparatorComponent = () => <Divider />;
 
@@ -21,7 +30,7 @@ function ConnectionListEmpty() {
   return (
     <Empty
       flex={1}
-      icon="LinkSolid"
+      illustration="Connection"
       title={intl.formatMessage({
         id: ETranslations.explore_no_dapps_connected,
       })}
@@ -32,50 +41,48 @@ function ConnectionListEmpty() {
   );
 }
 
+const { serviceDApp } = backgroundApiProxy;
+
 function ConnectionList() {
   const intl = useIntl();
-  const { serviceDApp } = backgroundApiProxy;
-  const [data, setData] = useState<IConnectionItemWithStorageType[]>([]);
-  const [page, setPage] = useState(0);
-  const pageSize = 6;
-  const { result, run } = usePromiseResult(
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const renderHeaderTitle = useCallback(
+    () => (
+      <MultipleClickStack
+        testID="dapp-connection-diagnostics-trigger"
+        onPress={() => setShowDiagnostics(true)}
+      >
+        <SizableText size="$headingLg" numberOfLines={1}>
+          {intl.formatMessage({ id: ETranslations.explore_dapp_connections })}
+        </SizableText>
+      </MultipleClickStack>
+    ),
+    [intl],
+  );
+  const { result: data, run } = usePromiseResult(
     async () => serviceDApp.getAllConnectedList(),
-    [serviceDApp],
+    [],
     {
+      initResult: [],
       checkIsFocused: false,
     },
   );
 
-  useEffect(() => {
-    setData(() => {
-      const startIndex = page * pageSize;
-      const endIndex = startIndex + pageSize;
-      return (result ?? []).slice(0, endIndex);
-    });
-  }, [result, page]);
-
-  const loadMoreItems = useCallback(async () => {
-    const nextPage = page + 1;
-    const startIndex = nextPage * pageSize;
-    const endIndex = startIndex + pageSize;
-    const moreItems = (result ?? []).slice(startIndex, endIndex);
-
-    if (moreItems.length > 0) {
-      setData((currentData) => [...currentData, ...moreItems]);
-      setPage(nextPage);
-    }
-  }, [result, page]);
-
   const handleDAppDisconnect = useCallback(
-    async (origin: string, storageType: IConnectionStorageType) => {
+    async (
+      origin: string,
+      storageType: IConnectionStorageType,
+      walletConnectTopic?: string,
+    ) => {
       await serviceDApp.disconnectWebsite({
         origin,
         storageType,
+        walletConnectTopic,
         entry: 'SettingModal',
       });
       void run();
     },
-    [run, serviceDApp],
+    [run],
   );
 
   const renderHeaderRight = useCallback(
@@ -83,6 +90,7 @@ function ConnectionList() {
       <Button
         variant="tertiary"
         size="medium"
+        testID={DAppConnectionTestIDs.ConnectionListRemoveAllButton}
         onPress={async () => {
           await serviceDApp.disconnectAllWebsites();
           void run();
@@ -91,55 +99,58 @@ function ConnectionList() {
         {intl.formatMessage({ id: ETranslations.explore_remove_all })}
       </Button>
     ),
-    [run, serviceDApp, intl],
+    [run, intl],
   );
 
   const { handleAccountInfoChanged } = useShouldUpdateConnectedAccount();
 
   return (
-    <Page>
+    <Page testID={DAppConnectionTestIDs.ConnectionList}>
       <Page.Header
         title={intl.formatMessage({
           id: ETranslations.explore_dapp_connections,
         })}
+        headerTitle={renderHeaderTitle}
         headerRight={() => renderHeaderRight()}
       />
-      <Page.Body>
+      <Page.Body px={SETTINGS_PAGE_BODY_INSET_X}>
         <ListView
           contentContainerStyle={{
-            flex: 1,
+            flex: platformEnv.isNative || showDiagnostics ? undefined : 1,
+            pb: '$10',
           }}
           estimatedItemSize={199}
           scrollEnabled
           data={data}
+          ListHeaderComponent={
+            showDiagnostics ? <WalletConnectDiagnosticsPanel /> : null
+          }
           ListEmptyComponent={ConnectionListEmpty}
-          keyExtractor={(item) => item.origin}
+          keyExtractor={(item) => item.walletConnectTopic ?? item.origin}
           renderItem={({ item }) => (
             <ConnectionListItem
               item={item}
               handleDisconnect={handleDAppDisconnect}
               handleAccountChanged={({
                 origin,
+                walletConnectTopic,
                 num,
                 handleAccountChangedParams,
                 prevAccountInfo,
-              }) => {
-                void handleAccountInfoChanged({
+              }) =>
+                handleAccountInfoChanged({
                   origin,
+                  walletConnectTopic,
                   accountSelectorNum: num,
                   prevAccountInfo,
                   accountChangedParams: handleAccountChangedParams,
                   storageType: prevAccountInfo.storageType,
                   afterUpdate: () => run(),
-                });
-              }}
+                })
+              }
             />
           )}
           ItemSeparatorComponent={ItemSeparatorComponent}
-          onEndReached={() => {
-            void loadMoreItems();
-          }}
-          onEndReachedThreshold={1}
         />
       </Page.Body>
     </Page>

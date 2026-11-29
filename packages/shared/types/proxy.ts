@@ -3,6 +3,9 @@ export interface IProxyRequestParam {
   method: string;
   params: any;
   url?: string;
+  data?: any;
+  /** Forwarded upstream by routes that take request headers. */
+  headers?: Record<string, string>;
 }
 
 export interface IProxyRequestItem {
@@ -35,6 +38,10 @@ export interface IRpcProxyResponse<T> {
       id: string;
       jsonrpc: string;
       result: T;
+      error?: {
+        code: number;
+        message: string;
+      };
     }>;
   };
 }

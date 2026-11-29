@@ -1,6 +1,3 @@
-// eslint-disable-next-line no-restricted-syntax
-// import React from 'react';
-
 import { useState } from 'react';
 
 import { Button } from '@onekeyhq/components';
@@ -18,9 +15,8 @@ function NotificationGallery() {
   const [icon, setIcon] = useState<string | undefined>(undefined);
   return (
     <Layout
-      description=".."
-      suggestions={['...']}
-      boundaryConditions={['...']}
+      getFilePath={() => __CURRENT_FILE_PATH__}
+      componentName="Notification"
       elements={[
         {
           title: 'Default',
@@ -130,7 +126,7 @@ function NotificationGallery() {
               </Button>
               <Button
                 onPress={() => {
-                  window.desktopApi.callDevOnlyApi({
+                  void globalThis.desktopApiProxy.dev.callDevOnlyApi({
                     module: 'shell',
                     method: 'openExternal',
                     params: [

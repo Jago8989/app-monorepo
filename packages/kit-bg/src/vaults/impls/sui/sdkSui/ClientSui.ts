@@ -1,3 +1,3 @@
-import { JsonRpcProvider } from '@mysten/sui.js';
+import { SuiJsonRpcClient } from '@mysten/sui/jsonRpc';
 
-export class OneKeySuiClient extends JsonRpcProvider {}
+export class OneKeySuiClient extends SuiJsonRpcClient {}

@@ -1,31 +1,44 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 
-import { StyleSheet } from 'react-native';
+import { useIntl } from 'react-intl';
 
 import type { IIconProps } from '@onekeyhq/components';
-import {
-  Icon,
-  Image,
-  SizableText,
-  Skeleton,
-  XStack,
-} from '@onekeyhq/components';
+import { Icon, Image, SizableText, XStack } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
+import type { IDappSourceInfo } from '@onekeyhq/shared/types';
 import {
   EHostSecurityLevel,
   type IHostSecurity,
 } from '@onekeyhq/shared/types/discovery';
 
-function DAppSiteMark({
-  origin,
+import { DAppConnectionTestIDs } from '../../testIDs';
+
+function shouldHideDAppSiteRiskStyle(urlSecurityInfo?: IHostSecurity) {
+  return (
+    urlSecurityInfo?.level === EHostSecurityLevel.High ||
+    urlSecurityInfo?.level === EHostSecurityLevel.Medium
+  );
+}
+
+function DAppSiteMarkInner({
+  origin: requestOrigin,
+  sourceInfo,
   urlSecurityInfo,
   favicon,
+  hideRiskStyle,
 }: {
   origin: string;
+  sourceInfo?: IDappSourceInfo;
   urlSecurityInfo?: IHostSecurity;
   favicon?: string; // for WalletConnect
+  hideRiskStyle?: boolean;
 }) {
+  const intl = useIntl();
+  const origin = sourceInfo?.isWalletConnectRequest
+    ? (sourceInfo.displayOrigin ?? '')
+    : requestOrigin;
   const content = useMemo(() => {
     try {
       return new URL(origin).host;
@@ -34,31 +47,30 @@ function DAppSiteMark({
     }
   }, [origin]);
   const { result: faviconUri } = usePromiseResult(
-    async () => backgroundApiProxy.serviceDiscovery.buildWebsiteIconUrl(origin),
+    async () =>
+      origin
+        ? backgroundApiProxy.serviceDiscovery.buildWebsiteIconUrl(origin)
+        : undefined,
     [origin],
+    { undefinedResultIfReRun: true },
   );
   const riskyStyle = useMemo<{
-    bg: string;
-    borderColor: string;
     textColor: string;
     iconName: IIconProps['name'] | null;
     iconColor: IIconProps['color'] | null;
   }>(() => {
     const defaultStyle = {
-      bg: '$bgSubdued',
-      borderColor: '$borderSubdued',
       textColor: '$textSubdued',
       iconName: null,
       iconColor: null,
     };
-    if (!urlSecurityInfo?.level) {
+    if (hideRiskStyle || !urlSecurityInfo?.level) {
       return defaultStyle;
     }
     switch (urlSecurityInfo?.level) {
       case EHostSecurityLevel.Security: {
+        if (!origin) return defaultStyle;
         return {
-          bg: '$bgSubdued',
-          borderColor: '$border',
           textColor: '$text',
           iconName: 'BadgeVerifiedSolid',
           iconColor: '$iconSuccess',
@@ -66,8 +78,6 @@ function DAppSiteMark({
       }
       case EHostSecurityLevel.High: {
         return {
-          bg: '$bgCriticalSubdued',
-          borderColor: '$borderCritical',
           textColor: '$textCritical',
           iconName: 'ErrorSolid',
           iconColor: '$iconCritical',
@@ -75,8 +85,6 @@ function DAppSiteMark({
       }
       case EHostSecurityLevel.Medium: {
         return {
-          bg: '$bgCautionSubdued',
-          borderColor: '$borderCaution',
           textColor: '$textCaution',
           iconName: 'ErrorSolid',
           iconColor: '$iconCaution',
@@ -86,50 +94,55 @@ function DAppSiteMark({
         return defaultStyle;
       }
     }
-  }, [urlSecurityInfo?.level]);
+  }, [hideRiskStyle, origin, urlSecurityInfo?.level]);
 
   return (
     <XStack
-      px="$2"
-      py="$1"
-      bg={riskyStyle.bg}
-      borderColor={riskyStyle.borderColor}
-      borderWidth={StyleSheet.hairlineWidth}
-      borderRadius="$2"
+      testID={DAppConnectionTestIDs.SiteMark}
       alignItems="center"
       alignSelf="flex-start"
-      borderCurve="continuous"
-      gap="$2"
+      gap="$1.5"
     >
-      <Image w="$6" h="$6" bg="$bgSubdued" borderRadius="$1">
-        <Image.Source source={{ uri: favicon || faviconUri }} />
-        <Image.Fallback>
-          <Icon size="$6" name="GlobusOutline" color="$iconSubdued" />
-        </Image.Fallback>
-        <Image.Loading>
-          <Skeleton width="100%" height="100%" />
-        </Image.Loading>
-      </Image>
+      {origin ? (
+        <Image
+          size="$5"
+          bg="$bgSubdued"
+          borderRadius={6}
+          borderCurve="continuous"
+          source={{
+            uri: sourceInfo?.isWalletConnectRequest
+              ? faviconUri
+              : favicon || faviconUri,
+          }}
+          fallback={
+            <Image.Fallback>
+              <Icon size="$5" name="GlobusOutline" color="$iconSubdued" />
+            </Image.Fallback>
+          }
+        />
+      ) : (
+        <Icon size="$5" name="GlobusOutline" color="$iconSubdued" />
+      )}
       <SizableText
-        flex={1}
-        size="$bodyLgMedium"
+        size="$bodyMd"
         color={riskyStyle.textColor}
         style={{
           wordBreak: 'break-all',
         }}
       >
-        {content}
+        {content || intl.formatMessage({ id: ETranslations.global_unverified })}
       </SizableText>
       {riskyStyle.iconName && riskyStyle.iconColor ? (
         <Icon
-          pt="$0.5"
           name={riskyStyle.iconName}
           color={riskyStyle.iconColor}
-          size="$5"
+          size="$4.5"
         />
       ) : null}
     </XStack>
   );
 }
 
-export { DAppSiteMark };
+const DAppSiteMark = memo(DAppSiteMarkInner);
+
+export { DAppSiteMark, shouldHideDAppSiteRiskStyle };

@@ -1,94 +1,97 @@
-import type { PropsWithChildren, ReactElement } from 'react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ElementRef, PropsWithChildren, RefObject } from 'react';
+import {
+  Suspense,
+  forwardRef,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
-import { StyleSheet } from 'react-native';
-import { useMedia, withStaticProperties } from 'tamagui';
+import { Pressable, StyleSheet } from 'react-native';
+import { globalRef } from 'react-native-draggable-flatlist/src/context/globalRef';
 
+import { useMedia } from '@onekeyhq/components/src/hooks/useStyle';
+import {
+  getTokenValue,
+  useThemeName,
+  withStaticProperties,
+} from '@onekeyhq/components/src/shared/tamagui';
+import { ANIMATE_ONLY_TRANSFORM } from '@onekeyhq/components/src/utils/animationConstants';
+import platformEnv from '@onekeyhq/shared/src/platformEnv';
 import { listItemPressStyle } from '@onekeyhq/shared/src/style';
 
 import { IconButton } from '../../actions/IconButton';
 import { ListView } from '../../layouts/ListView';
-import { Icon, SizableText, Stack, XStack, YStack } from '../../primitives';
+import { SizableText, Stack, XStack, YStack } from '../../primitives';
+import { Haptics, ImpactFeedbackStyle } from '../../primitives/Haptics';
+import { useScrollContentRegistration } from '../ScrollContentRegistration';
 
-import type { IListViewProps, IListViewRef } from '../../layouts';
-import type { ISizableTextProps, IStackProps } from '../../primitives';
+import { Column, MemoHeaderColumn } from './components';
+
+import type { ITableProps } from './types';
+import type { IListViewRef } from '../../layouts';
+import type {
+  IRenderItemParams,
+  ISortableListViewProps,
+} from '../../layouts/SortableListView';
+import type { IXStackProps } from '../../primitives';
 import type {
   ListRenderItemInfo,
   NativeScrollEvent,
   NativeSyntheticEvent,
 } from 'react-native';
 
-function Column<T>({
-  children,
-  width,
-  showSortIcon,
-  order,
-  onPress,
-  cursor,
-  name,
-  align = 'left',
-  ...props
-}: PropsWithChildren<
-  {
-    name: string;
-    showSortIcon?: boolean;
-    order?: 'asc' | 'desc' | undefined;
-    align?: ITableColumn<T>['align'];
-    onPress?: () => void;
-  } & Omit<IStackProps, 'onPress'>
->) {
-  const jc = useMemo(() => {
-    if (align === 'left') {
-      return 'flex-start';
-    }
-    if (align === 'right') {
-      return 'flex-end';
-    }
-    return 'center';
-  }, [align]);
+const DEFAULT_ROW_HEIGHT = 60;
+const defaultEstimatedListSize = { width: 370, height: 525 };
 
-  const renderSortIcon = useCallback(() => {
-    if (showSortIcon && order) {
-      return (
-        <Icon
-          cursor={cursor}
-          name={
-            order === 'desc'
-              ? 'ChevronDownSmallOutline'
-              : 'ChevronTopSmallOutline'
-          }
-          color="$iconSubdued"
-          size="$4"
-        />
-      );
-    }
-    return null;
-  }, [cursor, order, showSortIcon]);
-  return (
-    <XStack
-      key={name}
-      testID={`list-column-${name}`}
-      jc={jc}
-      ai="center"
-      alignItems="center"
-      width={width}
-      onPress={onPress}
-      cursor={cursor}
-      userSelect="none"
-      {...props}
-    >
-      {jc === 'flex-end' ? renderSortIcon() : null}
-      {typeof children === 'string' ? (
-        <SizableText color="$textSubdued" size="$bodySmMedium">
-          {children}
-        </SizableText>
-      ) : (
-        children
-      )}
-      {jc === 'flex-start' ? renderSortIcon() : null}
-    </XStack>
-  );
-}
+type ISortableListViewRuntime = typeof import('../../layouts/SortableListView');
+
+let sortableListViewRuntime: ISortableListViewRuntime | undefined;
+
+const SortableListViewLazyComponent = lazy(() =>
+  import('../../layouts/SortableListView').then((module) => {
+    sortableListViewRuntime = module;
+    return {
+      default: module.SortableListView as React.ComponentType<
+        ISortableListViewProps<any> & { ref?: React.Ref<any> }
+      >,
+    };
+  }),
+);
+
+const LazySortableListView = forwardRef<any, ISortableListViewProps<any>>(
+  (props, ref) => (
+    <Suspense fallback={null}>
+      <SortableListViewLazyComponent {...props} ref={ref} />
+    </Suspense>
+  ),
+);
+
+LazySortableListView.displayName = 'LazySortableListView';
+
+const resolveNumericStyleValue = (value: unknown) => {
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value !== 'string') {
+    return 0;
+  }
+
+  if (value.startsWith('$')) {
+    const tokenValue = getTokenValue(
+      value as Parameters<typeof getTokenValue>[0],
+      'space',
+    );
+    return typeof tokenValue === 'number' ? tokenValue : 0;
+  }
+
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
 
 const renderContent = (text?: string) => (
   <SizableText size="$bodyMd" color="$textSubdued" userSelect="none">
@@ -96,48 +99,158 @@ const renderContent = (text?: string) => (
   </SizableText>
 );
 
-export interface ITableColumn<T> {
-  title: string;
-  dataIndex: string;
-  titleProps?: ISizableTextProps;
-  columnProps?: Omit<IStackProps, 'onPress' | 'onLongPress'>;
-  columnWidth?: IStackProps['width'];
-  renderSkeleton?: () => ReactElement;
-  render?: (text: any, record: T, index: number) => ReactElement;
-  // The specify which way that column is aligned. default value is left
-  align?: 'left' | 'right' | 'center';
-}
-
 function TableRow<T>({
-  item,
-  index,
   columns,
+  dataSet,
+  drag,
+  index,
+  item,
   onRow,
-  rowProps,
   pressStyle = false,
+  rowProps,
   showSkeleton = false,
+  draggable = false,
+  isActive = false,
+  scrollAtRef,
 }: {
-  pressStyle?: boolean;
-  item: T;
-  index: number;
   columns: ITableProps<T>['columns'];
+  dataSet?: Record<string, any>;
+  drag?: () => void;
+  draggable?: boolean;
+  index: number;
+  item: T;
   onHeaderRow?: ITableProps<T>['onHeaderRow'];
-  showSkeleton?: boolean;
   onRow?: ITableProps<T>['onRow'];
+  pressStyle?: boolean;
   rowProps?: ITableProps<T>['rowProps'];
+  showSkeleton?: boolean;
+  isActive?: boolean;
+  scrollAtRef?: RefObject<number>;
 }) {
+  const { md } = useMedia();
+  const themeName = useThemeName();
+  const isDarkMode = themeName?.includes('dark');
   const onRowEvents = useMemo(() => onRow?.(item, index), [index, item, onRow]);
+  const hasRowActions = Boolean(
+    onRowEvents?.onPress ||
+    onRowEvents?.onLongPress ||
+    onRowEvents?.onContextMenu ||
+    draggable,
+  );
+  const mergedRowProps = useMemo(
+    () => ({
+      ...rowProps,
+      ...onRowEvents?.rowProps,
+    }),
+    [onRowEvents?.rowProps, rowProps],
+  );
+  const itemPressStyle =
+    pressStyle && hasRowActions ? listItemPressStyle : undefined;
+  const isDragging = pressStyle && isActive;
+  const pressTimeRef = useRef(0);
+
+  const handlePressIn = useCallback(() => {
+    pressTimeRef.current = Date.now();
+  }, []);
+
+  const getTimeDiff = useCallback(() => Date.now() - pressTimeRef.current, []);
+
   const handlePress = useCallback(() => {
-    onRowEvents?.onPress?.();
+    if (platformEnv.isNative) {
+      onRowEvents?.onPress?.();
+    } else if (getTimeDiff() < 350) {
+      onRowEvents?.onPress?.();
+    }
+  }, [getTimeDiff, onRowEvents]);
+
+  const handleContextMenu = useCallback(
+    (e: { preventDefault: () => void; clientX?: number; clientY?: number }) => {
+      if (onRowEvents?.onContextMenu) {
+        e.preventDefault();
+        onRowEvents.onContextMenu(
+          e.clientX !== null &&
+            e.clientX !== undefined &&
+            e.clientY !== null &&
+            e.clientY !== undefined
+            ? { x: e.clientX, y: e.clientY }
+            : undefined,
+        );
+      }
+    },
+    [onRowEvents],
+  );
+
+  const handleLongPress = useCallback(() => {
+    if (platformEnv.isNative) {
+      if (draggable) {
+        drag?.();
+        setTimeout(() => {
+          if (
+            globalRef.translationY === 0 &&
+            Date.now() - (scrollAtRef?.current || 0) > 100
+          ) {
+            Haptics.impact(ImpactFeedbackStyle.Medium);
+            globalRef.reset();
+            onRowEvents?.onLongPress?.();
+          }
+        }, 650);
+      } else {
+        onRowEvents?.onLongPress?.();
+      }
+    } else if (getTimeDiff() >= 350) {
+      onRowEvents?.onLongPress?.();
+    }
+  }, [drag, draggable, getTimeDiff, scrollAtRef, onRowEvents]);
+
+  const nativeScaleAnimationProps: IXStackProps = platformEnv.isNativeIOS
+    ? {
+        scale: isDragging ? 0.9 : 1,
+        animateOnly: ANIMATE_ONLY_TRANSFORM,
+        transition: 'quick',
+      }
+    : {};
+
+  // On native, use Pressable for scroll-vs-tap disambiguation (same as ListItem).
+  const useNativePressable =
+    platformEnv.isNative && !!onRowEvents?.onPress && !showSkeleton;
+
+  // Track native press state for visual feedback (bg='$bgActive').
+  const [nativePressed, setNativePressed] = useState(false);
+  const handleNativePressIn = useCallback(() => {
+    setNativePressed(true);
+    onRowEvents?.onPressIn?.();
   }, [onRowEvents]);
-  const itemPressStyle = pressStyle ? listItemPressStyle : undefined;
-  return (
+  const handleNativePressOut = useCallback(() => {
+    setNativePressed(false);
+    onRowEvents?.onPressOut?.();
+  }, [onRowEvents]);
+
+  const content = (
     <XStack
-      minHeight={60}
-      onPress={handlePress}
+      minHeight={DEFAULT_ROW_HEIGHT}
+      bg="$bgApp"
       borderRadius="$3"
-      {...itemPressStyle}
-      {...rowProps}
+      dataSet={!platformEnv.isNative && draggable ? dataSet : undefined}
+      onPressIn={
+        !platformEnv.isNative && hasRowActions ? handlePressIn : undefined
+      }
+      onPress={!useNativePressable && hasRowActions ? handlePress : undefined}
+      onLongPress={
+        !useNativePressable && md && hasRowActions ? handleLongPress : undefined
+      }
+      {...(!platformEnv.isNative && {
+        onContextMenu: hasRowActions ? (handleContextMenu as any) : undefined,
+      })}
+      {...(!platformEnv.isNative &&
+        draggable && {
+          cursor: isDragging ? 'grabbing' : 'grab',
+        })}
+      {...nativeScaleAnimationProps}
+      {...(!useNativePressable ? (itemPressStyle as IXStackProps) : undefined)}
+      {...(mergedRowProps as IXStackProps)}
+      {...(nativePressed || (isDragging && isDarkMode)
+        ? { bg: '$bgActive' }
+        : undefined)}
     >
       {columns.map((column) => {
         if (!column) {
@@ -157,7 +270,7 @@ function TableRow<T>({
             name={dataIndex}
             align={align}
             width={columnWidth}
-            {...columnProps}
+            {...(columnProps as any)}
           >
             {showSkeleton
               ? renderSkeleton?.()
@@ -172,6 +285,510 @@ function TableRow<T>({
         );
       })}
     </XStack>
+  );
+
+  if (useNativePressable) {
+    return (
+      <Pressable
+        onPress={handlePress}
+        onLongPress={md ? handleLongPress : undefined}
+        onPressIn={handleNativePressIn}
+        onPressOut={handleNativePressOut}
+        unstable_pressDelay={50}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+
+  return content;
+}
+
+const MemoTableRow = memo(TableRow) as typeof TableRow;
+
+function DeferredTableRow({
+  children,
+  height,
+}: PropsWithChildren<{ height: number }>) {
+  const placeholderRef = useRef<ElementRef<typeof Stack> | null>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const element = placeholderRef.current;
+    if (visible || !element) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: `${height * 2}px 0px` },
+    );
+    observer.observe(element as HTMLElement);
+    return () => observer.disconnect();
+  }, [height, visible]);
+
+  // Keep mounted rows alive so scrolling back preserves their local state.
+  return visible ? children : <Stack ref={placeholderRef} height={height} />;
+}
+
+function TableHeaderRow<T>({
+  columns,
+  onHeaderRow,
+  rowProps,
+  headerRowProps,
+}: {
+  columns: ITableProps<T>['columns'];
+  onHeaderRow?: ITableProps<T>['onHeaderRow'];
+  rowProps?: ITableProps<T>['rowProps'];
+  headerRowProps?: ITableProps<T>['headerRowProps'];
+}) {
+  const initialSelectedColumn = useMemo(() => {
+    if (!onHeaderRow) return '';
+    for (let i = 0; i < columns.length; i += 1) {
+      const col = columns[i];
+      if (col) {
+        const ev = onHeaderRow(col, i);
+        if (ev?.initialSortOrder) {
+          return col.dataIndex;
+        }
+      }
+    }
+    return '';
+  }, [columns, onHeaderRow]);
+  const [selectedColumnName, setSelectedColumnName] = useState(
+    initialSelectedColumn,
+  );
+  return (
+    <XStack
+      {...(rowProps as IXStackProps)}
+      {...(headerRowProps as IXStackProps)}
+    >
+      {columns.map((column, index) =>
+        column ? (
+          <MemoHeaderColumn
+            key={column.dataIndex}
+            selectedColumnName={selectedColumnName}
+            onChangeSelectedName={setSelectedColumnName}
+            column={column as any}
+            index={index}
+            onHeaderRow={onHeaderRow}
+          />
+        ) : null,
+      )}
+    </XStack>
+  );
+}
+
+function BasicTable<T>({
+  dataSource: dataSourceOriginal,
+  estimatedDataLength,
+  columns,
+  extraData,
+  TableHeaderComponent,
+  TableFooterComponent,
+  TableEmptyComponent,
+  onHeaderRow,
+  onRow,
+  rowProps,
+  keyExtractor,
+  contentContainerStyle,
+  headerRowProps,
+  renderScrollComponent,
+  onDragBegin,
+  onDragEnd,
+  showHeader = true,
+  estimatedItemSize = DEFAULT_ROW_HEIGHT,
+  estimatedListSize = defaultEstimatedListSize,
+  stickyHeader = true,
+  stickyHeaderHiddenOnScroll = false,
+  showBackToTopButton = false,
+  draggable = false,
+  tabIntegrated,
+  onEndReached,
+  onEndReachedThreshold,
+  scrollEnabled = true,
+  useFlashList = false,
+  showSkeleton = false,
+  deferOffscreenRows = false,
+  skeletonCount = 3,
+}: ITableProps<T>) {
+  const { gtMd } = useMedia();
+  const [isShowBackToTopButton, setIsShowBackToTopButton] = useState(false);
+  const listViewRef = useRef<IListViewRef<unknown> | null>(null);
+  const tableRootRef = useRef<HTMLElement | null>(null);
+  const isShowBackToTopButtonRef = useRef(isShowBackToTopButton);
+  isShowBackToTopButtonRef.current = isShowBackToTopButton;
+  const scrollAtRef = useRef(0);
+  const registerContent = useScrollContentRegistration();
+
+  const dataSource = useMemo(() => {
+    if (showSkeleton) {
+      return new Array(skeletonCount).fill({} as T) as T[];
+    }
+    return dataSourceOriginal;
+  }, [dataSourceOriginal, showSkeleton, skeletonCount]);
+
+  const handleScrollOffsetChange = useCallback((offset: number) => {
+    const isShow = offset > 0;
+    if (isShowBackToTopButtonRef.current !== isShow) {
+      setIsShowBackToTopButton(isShow);
+    }
+    scrollAtRef.current = Date.now();
+  }, []);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      handleScrollOffsetChange(event.nativeEvent.contentOffset.y);
+    },
+    [handleScrollOffsetChange],
+  );
+
+  const handleScrollToTop = useCallback(() => {
+    if (listViewRef.current) {
+      listViewRef.current?.scrollToOffset({ offset: 0, animated: true });
+    }
+  }, []);
+
+  const enableBackToTopButton = showBackToTopButton && isShowBackToTopButton;
+
+  const headerRow = useMemo(
+    () =>
+      showHeader ? (
+        <TableHeaderRow
+          columns={columns}
+          rowProps={rowProps}
+          headerRowProps={headerRowProps}
+          onHeaderRow={onHeaderRow}
+        />
+      ) : null,
+    [columns, headerRowProps, onHeaderRow, rowProps, showHeader],
+  );
+
+  const renderPlaceholder = useCallback(
+    () => <XStack h={DEFAULT_ROW_HEIGHT} borderRadius="$3" />,
+    [],
+  );
+
+  const handleDragBegin = useCallback(
+    (index: number) => {
+      Haptics.impact(ImpactFeedbackStyle.Medium);
+      onDragBegin?.(index);
+    },
+    [onDragBegin],
+  );
+
+  const itemSize = useMemo<number | undefined>(() => {
+    if (typeof estimatedItemSize === 'undefined') {
+      return undefined;
+    }
+    return typeof estimatedItemSize === 'number'
+      ? estimatedItemSize
+      : (getTokenValue(estimatedItemSize, 'size') as number);
+  }, [estimatedItemSize]);
+  const resolvedRowHeight = useMemo(() => {
+    const rowStyle = rowProps as Record<string, unknown> | undefined;
+    const rowStyleHeight = resolveNumericStyleValue(
+      rowStyle?.height ?? rowStyle?.minHeight,
+    );
+    return Math.max(
+      itemSize ?? DEFAULT_ROW_HEIGHT,
+      rowStyleHeight || DEFAULT_ROW_HEIGHT,
+    );
+  }, [itemSize, rowProps]);
+
+  const handleRenderItem = useCallback(
+    ({ item, index }: ListRenderItemInfo<T>) => {
+      const row = (
+        <MemoTableRow
+          pressStyle={!showSkeleton}
+          showSkeleton={showSkeleton}
+          scrollAtRef={scrollAtRef}
+          item={item}
+          index={index}
+          columns={columns}
+          onRow={showSkeleton ? undefined : onRow}
+          rowProps={rowProps}
+        />
+      );
+      // A tab-integrated list spans its entire data set rather than the
+      // viewport, so FlatList alone cannot avoid mounting offscreen cells.
+      return platformEnv.isRuntimeBrowser &&
+        deferOffscreenRows &&
+        !showSkeleton &&
+        index >= 10 ? (
+        <DeferredTableRow height={resolvedRowHeight}>{row}</DeferredTableRow>
+      ) : (
+        row
+      );
+    },
+    [
+      columns,
+      deferOffscreenRows,
+      onRow,
+      resolvedRowHeight,
+      rowProps,
+      showSkeleton,
+    ],
+  );
+
+  // On native, when tabIntegrated the header row MUST be inside the list
+  // (as ListHeaderComponent) so it participates in the collapsible tab scroll.
+  // On web, the header must stay outside the list because SortableListView uses
+  // absolute positioning for items, which would overlap ListHeaderComponent.
+  const effectiveStickyHeader =
+    stickyHeader && (!tabIntegrated || !platformEnv.isNative);
+
+  const webTabIntegratedListHeight = useMemo(() => {
+    if (!tabIntegrated || platformEnv.isNative || scrollEnabled) {
+      return undefined;
+    }
+
+    const contentStyle = contentContainerStyle as
+      | Record<string, unknown>
+      | undefined;
+    const paddingTop = resolveNumericStyleValue(
+      contentStyle?.paddingTop ?? contentStyle?.paddingVertical,
+    );
+    const paddingBottom = resolveNumericStyleValue(
+      contentStyle?.paddingBottom ?? contentStyle?.paddingVertical,
+    );
+    const headerHeight =
+      TableHeaderComponent || (!effectiveStickyHeader && showHeader)
+        ? DEFAULT_ROW_HEIGHT
+        : 0;
+    const footerHeight = TableFooterComponent
+      ? DEFAULT_ROW_HEIGHT + resolvedRowHeight
+      : 0;
+    const emptyHeight =
+      dataSource.length === 0 && TableEmptyComponent ? DEFAULT_ROW_HEIGHT : 0;
+    const dataHeight =
+      (estimatedDataLength ?? dataSource.length) * resolvedRowHeight;
+
+    return Math.max(
+      400,
+      paddingTop +
+        paddingBottom +
+        headerHeight +
+        footerHeight +
+        emptyHeight +
+        dataHeight,
+    );
+  }, [
+    TableEmptyComponent,
+    TableFooterComponent,
+    TableHeaderComponent,
+    contentContainerStyle,
+    dataSource.length,
+    effectiveStickyHeader,
+    estimatedDataLength,
+    resolvedRowHeight,
+    scrollEnabled,
+    showHeader,
+    tabIntegrated,
+  ]);
+  const webTabIntegratedRootHeight = useMemo(() => {
+    if (!webTabIntegratedListHeight) {
+      return undefined;
+    }
+    const stickyHeaderHeight =
+      effectiveStickyHeader && showHeader ? DEFAULT_ROW_HEIGHT : 0;
+    return webTabIntegratedListHeight + stickyHeaderHeight;
+  }, [effectiveStickyHeader, showHeader, webTabIntegratedListHeight]);
+
+  useEffect(() => {
+    if (
+      !tabIntegrated ||
+      platformEnv.isNative ||
+      scrollEnabled ||
+      !registerContent ||
+      !webTabIntegratedRootHeight
+    ) {
+      return undefined;
+    }
+
+    const element = tableRootRef.current;
+    if (!element) return undefined;
+    return registerContent(element, webTabIntegratedRootHeight);
+  }, [
+    dataSource.length,
+    registerContent,
+    scrollEnabled,
+    tabIntegrated,
+    webTabIntegratedRootHeight,
+  ]);
+
+  const renderSortableItem = useCallback(
+    ({ item, drag, dragProps, index, isActive }: IRenderItemParams<T>) => {
+      const row = (
+        <MemoTableRow
+          pressStyle={!showSkeleton}
+          isActive={isActive}
+          draggable={draggable}
+          dataSet={dragProps}
+          showSkeleton={showSkeleton}
+          drag={drag}
+          scrollAtRef={scrollAtRef}
+          item={item}
+          index={index}
+          columns={columns}
+          onRow={showSkeleton ? undefined : onRow}
+          rowProps={rowProps}
+        />
+      );
+      if (platformEnv.isNative) {
+        const ShadowDecorator =
+          sortableListViewRuntime?.SortableListView.ShadowDecorator;
+        if (!ShadowDecorator) {
+          return row;
+        }
+        return <ShadowDecorator>{row}</ShadowDecorator>;
+      }
+      return row;
+    },
+    [columns, draggable, onRow, rowProps, showSkeleton],
+  );
+
+  const getItemLayout = useCallback(
+    (_: any, index: number) => ({
+      length: resolvedRowHeight,
+      offset: index * resolvedRowHeight,
+      index,
+    }),
+    [resolvedRowHeight],
+  );
+
+  const listHeaderComponent = useMemo(
+    () => (
+      <>
+        {TableHeaderComponent}
+        {effectiveStickyHeader ? null : headerRow}
+      </>
+    ),
+    [TableHeaderComponent, effectiveStickyHeader, headerRow],
+  );
+
+  const list = useMemo(
+    () =>
+      draggable ? (
+        <LazySortableListView
+          enabled
+          tabIntegrated={tabIntegrated}
+          useFlashList={useFlashList}
+          scrollEnabled={scrollEnabled}
+          height={webTabIntegratedListHeight}
+          ref={listViewRef as any}
+          contentContainerStyle={contentContainerStyle}
+          stickyHeaderHiddenOnScroll={stickyHeaderHiddenOnScroll}
+          // @ts-ignore
+          estimatedListSize={estimatedListSize}
+          onScrollOffsetChange={handleScrollOffsetChange}
+          onScroll={handleScroll}
+          scrollEventThrottle={100}
+          data={dataSource}
+          renderItem={renderSortableItem}
+          getItemLayout={getItemLayout}
+          renderPlaceholder={renderPlaceholder}
+          ListHeaderComponent={listHeaderComponent}
+          onDragBegin={handleDragBegin}
+          onDragEnd={onDragEnd}
+          keyExtractor={keyExtractor}
+          ListFooterComponent={TableFooterComponent}
+          ListEmptyComponent={TableEmptyComponent}
+          extraData={extraData}
+          renderScrollComponent={renderScrollComponent}
+          onEndReached={onEndReached}
+          onEndReachedThreshold={onEndReachedThreshold}
+        />
+      ) : (
+        <ListView
+          useFlashList={useFlashList}
+          scrollEnabled={scrollEnabled}
+          height={webTabIntegratedListHeight}
+          ref={listViewRef as any}
+          contentContainerStyle={contentContainerStyle}
+          stickyHeaderHiddenOnScroll={stickyHeaderHiddenOnScroll}
+          estimatedItemSize={estimatedItemSize}
+          // @ts-ignore
+          estimatedListSize={estimatedListSize}
+          onScroll={handleScroll}
+          scrollEventThrottle={100}
+          data={dataSource}
+          renderItem={handleRenderItem}
+          keyExtractor={showSkeleton ? undefined : keyExtractor}
+          ListHeaderComponent={listHeaderComponent}
+          ListFooterComponent={TableFooterComponent}
+          ListEmptyComponent={TableEmptyComponent}
+          extraData={extraData}
+          renderScrollComponent={renderScrollComponent}
+          onEndReached={onEndReached}
+          onEndReachedThreshold={onEndReachedThreshold}
+        />
+      ),
+    [
+      draggable,
+      scrollEnabled,
+      contentContainerStyle,
+      stickyHeaderHiddenOnScroll,
+      estimatedListSize,
+      handleScrollOffsetChange,
+      handleScroll,
+      dataSource,
+      renderSortableItem,
+      getItemLayout,
+      renderPlaceholder,
+      listHeaderComponent,
+      handleDragBegin,
+      onDragEnd,
+      keyExtractor,
+      showSkeleton,
+      TableFooterComponent,
+      TableEmptyComponent,
+      extraData,
+      renderScrollComponent,
+      onEndReached,
+      onEndReachedThreshold,
+      useFlashList,
+      estimatedItemSize,
+      handleRenderItem,
+      tabIntegrated,
+      webTabIntegratedListHeight,
+    ],
+  );
+
+  return effectiveStickyHeader ? (
+    <YStack ref={tableRootRef as any} flex={1}>
+      {headerRow}
+      {list}
+      {enableBackToTopButton ? (
+        <Stack
+          position="absolute"
+          bg="$bg"
+          borderRadius="$full"
+          bottom={gtMd ? '$8' : '$4'}
+          right={gtMd ? '$8' : '$4'}
+        >
+          {/* Internal table scroll-to-top control. */}
+          {/* oxlint-disable-next-line onekey/require-testid */}
+          <IconButton
+            title=""
+            borderWidth={StyleSheet.hairlineWidth}
+            borderColor="$transparent"
+            iconColor="$icon"
+            icon="AlignTopOutline"
+            onPress={handleScrollToTop}
+          />
+        </Stack>
+      ) : null}
+    </YStack>
+  ) : (
+    list
   );
 }
 
@@ -195,293 +812,6 @@ function TableSkeletonRow<T = any>({
     />
   );
 }
-export interface ITableProps<T> {
-  showHeader?: boolean;
-  showBackToTopButton?: boolean;
-  dataSource: T[];
-  columns: ITableColumn<T>[];
-  renderScrollComponent?: IListViewProps<T>['renderScrollComponent'];
-  TableHeaderComponent?: IListViewProps<T>['ListHeaderComponent'];
-  TableFooterComponent?: IListViewProps<T>['ListFooterComponent'];
-  TableEmptyComponent?: IListViewProps<T>['ListEmptyComponent'];
-  extraData?: IListViewProps<T>['extraData'];
-  stickyHeader?: boolean;
-  stickyHeaderHiddenOnScroll?: IListViewProps<T>['stickyHeaderHiddenOnScroll'];
-  estimatedListSize?: { width: number; height: number };
-  estimatedItemSize?: IListViewProps<T>['estimatedItemSize'];
-  rowProps?: Omit<IStackProps, 'onPress' | 'onLongPress'>;
-  headerRowProps?: Omit<IStackProps, 'onPress' | 'onLongPress'>;
-  onHeaderRow?: (
-    column: ITableColumn<T>,
-    index: number,
-  ) =>
-    | {
-        onPress?: () => void;
-        onSortTypeChange?: (sortOrder: 'asc' | 'desc' | undefined) => void;
-      }
-    | undefined;
-  onRow?: (
-    record: T,
-    index: number,
-  ) =>
-    | {
-        onPress?: () => void;
-      }
-    | undefined;
-}
-
-function HeaderColumn<T>({
-  column,
-  index,
-  onHeaderRow,
-  selectedColumnName,
-  onChangeSelectedName,
-}: {
-  column: ITableColumn<T>;
-  index: number;
-  selectedColumnName: string;
-  onChangeSelectedName: (columnName: string) => void;
-  onHeaderRow?: ITableProps<T>['onHeaderRow'];
-}) {
-  const {
-    title,
-    dataIndex,
-    columnWidth = 40,
-    align,
-    columnProps,
-    titleProps,
-  } = column;
-  const events = onHeaderRow?.(column, index);
-  const enableSortType = !!events?.onSortTypeChange;
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | undefined>();
-
-  useEffect(() => {
-    if (selectedColumnName !== dataIndex) {
-      setSortOrder(undefined);
-    }
-  }, [dataIndex, selectedColumnName]);
-  const handleColumnPress = useCallback(() => {
-    events?.onPress?.();
-    if (!enableSortType) {
-      return;
-    }
-    setTimeout(() => {
-      onChangeSelectedName(dataIndex);
-    });
-    let order: 'asc' | 'desc' | undefined = 'desc';
-    if (sortOrder === 'desc') {
-      order = 'asc';
-    } else if (sortOrder === 'asc') {
-      order = undefined;
-    }
-    setSortOrder(order);
-    setTimeout(() => {
-      events?.onSortTypeChange?.(order);
-    });
-  }, [dataIndex, enableSortType, events, onChangeSelectedName, sortOrder]);
-  const cursor = enableSortType ? 'pointer' : undefined;
-  const showSortIcon = enableSortType && dataIndex === selectedColumnName;
-
-  const textAlign = useMemo(() => {
-    if (align === 'right') {
-      return 'right';
-    }
-    return undefined;
-  }, [align]);
-
-  return (
-    <Column
-      align={align}
-      showSortIcon={showSortIcon}
-      key={dataIndex}
-      name={dataIndex}
-      width={columnWidth}
-      order={sortOrder}
-      onPress={handleColumnPress}
-      cursor={cursor}
-      {...columnProps}
-    >
-      <SizableText
-        color="$textSubdued"
-        size="$bodySmMedium"
-        textAlign={textAlign}
-        {...titleProps}
-      >
-        {title}
-      </SizableText>
-    </Column>
-  );
-}
-
-const MemoHeaderColumn = memo(HeaderColumn);
-
-function TableHeaderRow<T>({
-  columns,
-  onHeaderRow,
-  rowProps,
-  headerRowProps,
-}: {
-  columns: ITableProps<T>['columns'];
-  onHeaderRow?: ITableProps<T>['onHeaderRow'];
-  rowProps?: ITableProps<T>['rowProps'];
-  headerRowProps?: ITableProps<T>['headerRowProps'];
-}) {
-  const [selectedColumnName, setSelectedColumnName] = useState('');
-  return (
-    <XStack {...rowProps} {...headerRowProps}>
-      {columns.map((column, index) =>
-        column ? (
-          <MemoHeaderColumn
-            key={column.dataIndex}
-            selectedColumnName={selectedColumnName}
-            onChangeSelectedName={setSelectedColumnName}
-            column={column as any}
-            index={index}
-            onHeaderRow={onHeaderRow}
-          />
-        ) : null,
-      )}
-    </XStack>
-  );
-}
-
-function BasicTable<T>({
-  dataSource,
-  columns,
-  extraData,
-  TableHeaderComponent,
-  TableFooterComponent,
-  TableEmptyComponent,
-  onHeaderRow,
-  onRow,
-  rowProps,
-  headerRowProps,
-  renderScrollComponent,
-  showHeader = true,
-  estimatedItemSize = 60,
-  estimatedListSize = { width: 370, height: 525 },
-  stickyHeader = true,
-  stickyHeaderHiddenOnScroll = false,
-  showBackToTopButton = false,
-}: ITableProps<T>) {
-  const { gtMd } = useMedia();
-  const [isShowBackToTopButton, setIsShowBackToTopButton] = useState(false);
-  const listViewRef = useRef<IListViewRef<unknown> | null>(null);
-  const isShowBackToTopButtonRef = useRef(isShowBackToTopButton);
-  isShowBackToTopButtonRef.current = isShowBackToTopButton;
-  const handleScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const isShow = event.nativeEvent.contentOffset.y > 0;
-      if (isShowBackToTopButtonRef.current !== isShow) {
-        setIsShowBackToTopButton(isShow);
-      }
-    },
-    [],
-  );
-
-  const handleScrollToTop = useCallback(() => {
-    if (listViewRef.current) {
-      listViewRef.current?.scrollToOffset({ offset: 0, animated: true });
-    }
-  }, []);
-
-  const handleRenderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<T>) => (
-      <TableRow
-        pressStyle
-        item={item}
-        index={index}
-        columns={columns}
-        onRow={onRow}
-        rowProps={rowProps}
-      />
-    ),
-    [columns, onRow, rowProps],
-  );
-
-  const enableBackToTopButton = showBackToTopButton && isShowBackToTopButton;
-
-  const headerRow = useMemo(
-    () =>
-      showHeader ? (
-        <TableHeaderRow
-          columns={columns}
-          rowProps={rowProps}
-          headerRowProps={headerRowProps}
-          onHeaderRow={onHeaderRow}
-        />
-      ) : null,
-    [columns, headerRowProps, onHeaderRow, rowProps, showHeader],
-  );
-  const list = useMemo(
-    () => (
-      <ListView
-        ref={listViewRef}
-        stickyHeaderHiddenOnScroll={stickyHeaderHiddenOnScroll}
-        estimatedItemSize={estimatedItemSize}
-        // @ts-ignore
-        estimatedListSize={estimatedListSize}
-        onScroll={showBackToTopButton ? handleScroll : undefined}
-        scrollEventThrottle={100}
-        data={dataSource}
-        renderItem={handleRenderItem}
-        ListHeaderComponent={
-          <>
-            {TableHeaderComponent}
-            {stickyHeader ? null : headerRow}
-          </>
-        }
-        ListFooterComponent={TableFooterComponent}
-        ListEmptyComponent={TableEmptyComponent}
-        extraData={extraData}
-        renderScrollComponent={renderScrollComponent}
-      />
-    ),
-    [
-      TableEmptyComponent,
-      TableFooterComponent,
-      TableHeaderComponent,
-      dataSource,
-      estimatedItemSize,
-      estimatedListSize,
-      extraData,
-      handleRenderItem,
-      handleScroll,
-      headerRow,
-      renderScrollComponent,
-      showBackToTopButton,
-      stickyHeader,
-      stickyHeaderHiddenOnScroll,
-    ],
-  );
-
-  return stickyHeader ? (
-    <YStack flex={1}>
-      {headerRow}
-      {list}
-      {enableBackToTopButton ? (
-        <Stack
-          position="absolute"
-          bg="$bg"
-          borderRadius="$full"
-          bottom={gtMd ? '$8' : '$4'}
-          right={gtMd ? '$8' : '$4'}
-        >
-          <IconButton
-            title=""
-            borderWidth={StyleSheet.hairlineWidth}
-            borderColor="$transparent"
-            iconColor="$icon"
-            icon="AlignTopOutline"
-            onPress={handleScrollToTop}
-          />
-        </Stack>
-      ) : null}
-    </YStack>
-  ) : (
-    list
-  );
-}
 
 function TableSkeleton<T>({
   count,
@@ -494,11 +824,11 @@ function TableSkeleton<T>({
 }) {
   return (
     <YStack>
-      {new Array(count).fill(0).map((i) => (
+      {new Array(count).fill(0).map((_, index) => (
         <TableSkeletonRow
-          index={i}
+          index={index}
           columns={columns}
-          key={i}
+          key={index}
           rowProps={rowProps}
         />
       ))}
@@ -508,6 +838,11 @@ function TableSkeleton<T>({
 
 export const Table = withStaticProperties(BasicTable, {
   Row: TableRow,
+  HeaderRow: TableHeaderRow,
   Skeleton: TableSkeleton,
   SkeletonRow: TableSkeletonRow,
 });
+
+// Export types
+export type { ITableProps, ITableColumn } from './types';
+export { ETableSortType } from './types';

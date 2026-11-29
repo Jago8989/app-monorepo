@@ -2,10 +2,15 @@
 import BigNumber from 'bignumber.js';
 
 import type { IEncodedTxScdo } from '@onekeyhq/core/src/chains/scdo/types';
-import type { IEncodedTx, IUnsignedTxPro } from '@onekeyhq/core/src/types';
+import type {
+  IEncodedTx,
+  ISignedTxPro,
+  IUnsignedTxPro,
+} from '@onekeyhq/core/src/types';
 import {
   NotImplemented,
   OneKeyInternalError,
+  OneKeyLocalError,
 } from '@onekeyhq/shared/src/errors';
 import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import type {
@@ -16,6 +21,10 @@ import type {
   IXprvtValidation,
   IXpubValidation,
 } from '@onekeyhq/shared/types/address';
+import type {
+  IMeasureRpcStatusParams,
+  IMeasureRpcStatusResult,
+} from '@onekeyhq/shared/types/customRpc';
 import {
   EDecodedTxActionType,
   EDecodedTxStatus,
@@ -33,11 +42,13 @@ import { KeyringHardware } from './KeyringHardware';
 import { KeyringHd } from './KeyringHd';
 import { KeyringImported } from './KeyringImported';
 import { KeyringWatching } from './KeyringWatching';
+import { ClientScdo } from './sdkScdo/ClientScdo';
 import { decodeTransferPayload, encodeTransferPayload } from './utils';
 
 import type { IDBWalletType } from '../../../dbs/local/types';
 import type { KeyringBase } from '../../base/KeyringBase';
 import type {
+  IBroadcastTransactionByCustomRpcParams,
   IBuildAccountAddressDetailParams,
   IBuildDecodedTxParams,
   IBuildEncodedTxParams,
@@ -79,12 +90,12 @@ export default class Vault extends VaultBase {
   ): Promise<IEncodedTx> {
     const { transfersInfo } = params;
     if (!transfersInfo || !transfersInfo.length) {
-      throw new Error('transfersInfo is required');
+      throw new OneKeyLocalError('transfersInfo is required');
     }
     const transfer = transfersInfo[0];
     const tokenInfo = transfer.tokenInfo;
     if (!tokenInfo) {
-      throw new Error('tokenInfo is required');
+      throw new OneKeyLocalError('tokenInfo is required');
     }
 
     let amount = new BigNumber(transfer.amount)
@@ -263,6 +274,35 @@ export default class Vault extends VaultBase {
     };
   }
 
+  _checkIsNativeTransfer(encodedTx: IEncodedTxScdo) {
+    return (
+      encodedTx.Payload === null ||
+      encodedTx.Payload === undefined ||
+      encodedTx.Payload === ''
+    );
+  }
+
+  override async buildEstimateFeeParams({
+    encodedTx,
+  }: {
+    encodedTx: IEncodedTxScdo | undefined;
+  }) {
+    if (!encodedTx) {
+      return { encodedTx };
+    }
+
+    const newEncodedTx = { ...encodedTx };
+
+    // try using value=0 to calculate native transfer gas limit to avoid maximum transfer failure.
+    if (this._checkIsNativeTransfer(encodedTx)) {
+      newEncodedTx.Amount = 0;
+    }
+
+    return Promise.resolve({
+      encodedTx: newEncodedTx,
+    });
+  }
+
   override async validateAddress(address: string): Promise<IAddressValidation> {
     // from https://github.com/SCDOLAB/scdo.js/blob/88059eb9e0d527cd80715206745c55fb88e3bddd/src/utils.js#L304
     return {
@@ -299,5 +339,40 @@ export default class Vault extends VaultBase {
     params: IValidateGeneralInputParams,
   ): Promise<IGeneralInputValidation> {
     throw new NotImplemented();
+  }
+
+  override async getCustomRpcEndpointStatus(
+    params: IMeasureRpcStatusParams,
+  ): Promise<IMeasureRpcStatusResult> {
+    const client = new ClientScdo({ url: params.rpcUrl });
+    const start = performance.now();
+    const { blockHeight } = await client.getBlockHeight();
+    return {
+      responseTime: Math.floor(performance.now() - start),
+      bestBlockNumber: blockHeight,
+    };
+  }
+
+  override async broadcastTransactionFromCustomRpc(
+    params: IBroadcastTransactionByCustomRpcParams,
+  ): Promise<ISignedTxPro> {
+    const { customRpcInfo, signedTx } = params;
+    const rpcUrl = customRpcInfo.rpc;
+    if (!rpcUrl) {
+      throw new OneKeyInternalError('Invalid rpc url');
+    }
+    const client = new ClientScdo({ url: rpcUrl });
+    const tx = JSON.parse(
+      Buffer.from(signedTx.rawTx, 'base64').toString('utf8'),
+    );
+    await client.broadcastTransaction(tx);
+    console.log('broadcastTransaction END:', {
+      txid: signedTx.txid,
+      rawTx: signedTx.rawTx,
+    });
+    return {
+      ...params.signedTx,
+      txid: signedTx.txid,
+    };
   }
 }

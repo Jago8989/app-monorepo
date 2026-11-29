@@ -5,6 +5,7 @@ import {
   IMPL_COSMOS,
   INDEX_PLACEHOLDER,
 } from '@onekeyhq/shared/src/engine/engineConsts';
+import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { EEarnProviderEnum } from '@onekeyhq/shared/types/earn';
 
 import { EDBAccountType } from '../../../dbs/local/consts';
@@ -23,6 +24,7 @@ export type IAccountDeriveTypesCosmos = keyof IAccountDeriveInfoMapCosmos;
 const accountDeriveInfo: IAccountDeriveInfoMapCosmos = {
   default: {
     namePrefix: 'COSMOS',
+    labelKey: ETranslations.bip44__standard,
     template: `m/44'/${COINTYPE_COSMOS}'/0'/0/${INDEX_PLACEHOLDER}`,
     coinType: COINTYPE_COSMOS,
   },
@@ -61,6 +63,11 @@ const settings: IVaultSettings = {
 
   withMemo: true,
   memoMaxLength: 512,
+
+  customRpcEnabled: true,
+
+  skipFixFeeInfoDecimal: true,
+  preCheckDappTxFeeInfoRequired: true,
 
   accountDeriveInfo,
   networkInfo: {
@@ -113,6 +120,21 @@ const settings: IVaultSettings = {
       curve: 'secp256k1',
       nativeTokenAddress: 'utia',
     },
+    'cosmos--bbn-1': {
+      addressPrefix: 'bbn',
+      curve: 'secp256k1',
+      nativeTokenAddress: 'ubbn',
+    },
+    'cosmos--bbn-test-5': {
+      addressPrefix: 'bbn',
+      curve: 'secp256k1',
+      nativeTokenAddress: 'ubbn',
+    },
+    'cosmos--noble-1': {
+      addressPrefix: 'noble',
+      curve: 'secp256k1',
+      nativeTokenAddress: 'uusdc',
+    },
   },
 
   stakingConfig: {
@@ -130,9 +152,22 @@ const settings: IVaultSettings = {
             },
           },
         },
+        [EEarnProviderEnum.Stakefish]: {
+          supportedSymbols: ['ATOM'],
+          configs: {
+            'ATOM': {
+              enabled: true,
+              tokenAddress: 'uatom',
+              displayProfit: true,
+              usePublicKey: true,
+              claimWithAmount: true,
+            },
+          },
+        },
       },
     },
   },
+  stakingResultPollingInterval: 5,
 };
 
 export default Object.freeze(settings);

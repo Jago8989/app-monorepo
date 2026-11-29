@@ -1,13 +1,37 @@
-const { execSync } = require('child_process');
+/* cspell:words GOMEMLIMIT tsgo */
+const { execSync, execFileSync } = require('child_process');
+const path = require('path');
 const { exit } = require('process');
+
 const { parse } = require('@aivenio/tsc-output-parser');
+
+const getTimestamp = () => new Date().toLocaleTimeString();
+const startTime = Date.now();
+
+// CI runs tsc in its own job, so the lint checks job sets this to run the rest
+// of `yarn lint` without a second full type check.
+if (process.env.ONEKEY_LINT_SKIP_TSC === 'true') {
+  console.log(
+    `[${getTimestamp()}] TypeScript check skipped (ONEKEY_LINT_SKIP_TSC=true).`,
+  );
+  exit(0);
+}
+
+console.log(`[${getTimestamp()}] TypeScript check started...`);
+
+const getDuration = () => ((Date.now() - startTime) / 1000).toFixed(2);
+const failToExit = () => {
+  console.log(
+    `[${getTimestamp()}] TypeScript check failed. (${getDuration()}s)`,
+  );
+  exit(1);
+};
 
 function handleProblems(result) {
   let basicErrorCount = 0;
   const basicErrors = [];
 
   for (const problem of parse(result)) {
-    const message = problem.value.message.value;
     basicErrorCount += 1;
     basicErrors.push(problem);
   }
@@ -20,18 +44,55 @@ function handleProblems(result) {
         )
         .join('\n'),
     );
-    exit(1);
+    failToExit();
   }
 }
 
+const tsConfigPath = path.join(__dirname, '../../tsconfig.json');
 try {
-  const result = execSync(
-    `sh -c 'npx tsc --noEmit --tsBuildInfoFile \"$(yarn config get cacheFolder)\"/.app-mono-ts-cache'`,
+  const cacheFolder = execSync('yarn config get cacheFolder')
+    .toString('utf-8')
+    .trim();
+  console.log(`[${getTimestamp()}] Using tsconfig: ${tsConfigPath}`);
+  console.log(`[${getTimestamp()}] Using cache folder: ${cacheFolder}`);
+  const tsBuildInfoPath = path.join(cacheFolder, '.app-mono-ts-cache');
+  const typescriptPackage = require.resolve('typescript/package.json');
+  const tscEntry = path.join(path.dirname(typescriptPackage), 'bin', 'tsc');
+  const result = execFileSync(
+    process.execPath,
+    [
+      tscEntry,
+      '-p',
+      tsConfigPath,
+      '--noEmit',
+      '--tsBuildInfoFile',
+      tsBuildInfoPath,
+    ],
+    {
+      // Cap Go heap growth in the TypeScript 7 native compiler (tsgo) so 16 GB CI runners do
+      // not get terminated with SIGTERM (exit code 143) under memory pressure,
+      // while leaving enough headroom above the ~8 GB live AST heap to avoid GC thrashing.
+      env: {
+        ...process.env,
+        GOMEMLIMIT: process.env.GOMEMLIMIT || '11GiB',
+      },
+    },
   ).toString('utf-8');
   console.log(result);
 } catch (error) {
-  const errorMsg = error.stdout.toString('utf-8');
-  handleProblems(errorMsg);
+  const stdout = error.stdout?.toString('utf-8') ?? '';
+  const stderr = error.stderr?.toString('utf-8') ?? '';
+  const compilerOutput = [stdout, stderr].filter(Boolean).join('\n');
+  if (compilerOutput) {
+    handleProblems(compilerOutput);
+    console.error(compilerOutput);
+  } else {
+    console.error(error.message);
+  }
+  failToExit();
 }
 
+console.log(
+  `[${getTimestamp()}] TypeScript check completed. (${getDuration()}s)`,
+);
 exit(0);

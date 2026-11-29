@@ -6,10 +6,13 @@ import hexUtils from '@onekeyhq/shared/src/utils/hexUtils';
 import { KeyringHdBase } from '../../base/KeyringHdBase';
 
 import {
+  createSignedExternalMessage,
   getAccountVersion,
+  getWalletContractInstance,
   serializeUnsignedTransaction,
 } from './sdkTon/utils';
 
+import type { IWallet } from './sdkTon/utils';
 import type { IDBAccount } from '../../../dbs/local/types';
 import type {
   IExportAccountSecretKeysParams,
@@ -48,19 +51,41 @@ export class KeyringHd extends KeyringHdBase {
     const encodedTx = params.unsignedTx.encodedTx as IEncodedTxTon;
     const account = await this.vault.getAccount();
     const version = getAccountVersion(account.id);
-    const serializeUnsignedTx = await serializeUnsignedTransaction({
+
+    const contract = getWalletContractInstance({
       version,
-      encodedTx,
+      publicKey: account.pub ?? '',
       backgroundApi: this.vault.backgroundApi,
       networkId: this.vault.networkId,
+    }) as unknown as IWallet;
+
+    const serializeUnsignedTx = await serializeUnsignedTransaction({
+      contract,
+      encodedTx,
     });
+
     params.unsignedTx.rawTxUnsigned = hexUtils.hexlify(
-      await serializeUnsignedTx.signingMessage.toBoc(),
+      serializeUnsignedTx.signingMessage.toBoc(),
       {
         noPrefix: true,
       },
     );
-    return this.baseSignTransaction(params);
+
+    const signedTx = await this.baseSignTransaction(params);
+
+    const externalMessage = await createSignedExternalMessage({
+      contract,
+      encodedTx,
+      signature: signedTx.signature ?? '',
+      signingMessage: serializeUnsignedTx.signingMessage,
+    });
+
+    return {
+      ...signedTx,
+      rawTx: Buffer.from(
+        externalMessage.message.toBoc({ idx: false }),
+      ).toString('base64'),
+    };
   }
 
   override async signMessage(params: ISignMessageParams): Promise<string[]> {

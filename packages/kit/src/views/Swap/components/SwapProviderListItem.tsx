@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useState } from 'react';
 
 import BigNumber from 'bignumber.js';
 import { MotiView } from 'moti';
@@ -18,10 +18,17 @@ import {
 } from '@onekeyhq/components';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import { numberFormat } from '@onekeyhq/shared/src/utils/numberUtils';
+import { formatSwapQuoteDuration } from '@onekeyhq/shared/src/utils/swapQuoteDurationUtils';
 import type {
   IFetchQuoteResult,
   ISwapToken,
 } from '@onekeyhq/shared/types/swap/types';
+
+import {
+  getSwapDisplayAmount,
+  getSwapRawInputAmount,
+} from '../utils/swapAmountUtils';
+import { getSwapQuoteLimitMessage } from '../utils/swapErrorUtils';
 
 import { SwapProviderIcon } from './SwapProviderIcon';
 import SwapRoutePaths from './SwapRoutePaths';
@@ -37,6 +44,9 @@ export type ISwapProviderListItemProps = {
   toToken?: ISwapToken;
   selected?: boolean;
   disabled?: boolean;
+  autoOpenRoute?: boolean;
+  autoOpenRouteTrigger?: unknown;
+  routeCollapseTrigger?: unknown;
 } & IListItemProps;
 const SwapProviderListItem = ({
   providerResult,
@@ -46,9 +56,13 @@ const SwapProviderListItem = ({
   toToken,
   selected,
   disabled,
+  autoOpenRoute,
+  autoOpenRouteTrigger,
+  routeCollapseTrigger,
   ...rest
 }: ISwapProviderListItemProps) => {
   const intl = useIntl();
+  const { estTime, estimatedTime } = providerResult;
   const networkFeeComponent = useMemo(() => {
     if (providerResult.fee?.estimatedFeeFiatValue) {
       return (
@@ -83,20 +97,8 @@ const SwapProviderListItem = ({
   }, [currencySymbol, intl, providerResult.fee?.estimatedFeeFiatValue]);
 
   const estimatedTimeComponent = useMemo(() => {
-    if (providerResult.estimatedTime) {
-      const timeInSeconds = new BigNumber(providerResult.estimatedTime);
-      const oneMinuteInSeconds = new BigNumber(60);
-      let displayTime;
-      if (timeInSeconds.isLessThan(oneMinuteInSeconds)) {
-        displayTime = '< 1min';
-      } else {
-        // Divide by 60 and round up to the nearest whole number
-        const timeInMinutes = timeInSeconds
-          .dividedBy(60)
-          .integerValue(BigNumber.ROUND_UP)
-          .toNumber();
-        displayTime = `${timeInMinutes}min`;
-      }
+    const displayTime = formatSwapQuoteDuration({ estTime, estimatedTime });
+    if (displayTime) {
       return (
         <XStack gap="$1" alignItems="center">
           <Tooltip
@@ -123,41 +125,20 @@ const SwapProviderListItem = ({
       );
     }
     return null;
-  }, [intl, providerResult.estimatedTime]);
-
-  const protocolFeeComponent = useMemo(
-    () => (
-      <XStack gap="$1" alignItems="center">
-        <Tooltip
-          renderTrigger={
-            <Icon name="HandCoinsOutline" size="$4" color="$iconSubdued" />
-          }
-          renderContent={
-            <SizableText size="$bodySm" color="$text">
-              {intl.formatMessage({
-                id: ETranslations.provider_protocol_fee,
-              })}
-            </SizableText>
-          }
-          placement="bottom-start"
-        />
-
-        <NumberSizeableText
-          size="$bodyMd"
-          color="$textSubdued"
-          formatter="value"
-          formatterOptions={{
-            currency: currencySymbol,
-          }}
-        >
-          {providerResult.fee?.protocolFees ?? 0}
-        </NumberSizeableText>
-      </XStack>
-    ),
-    [currencySymbol, intl, providerResult.fee?.protocolFees],
-  );
+  }, [estTime, estimatedTime, intl]);
 
   const leftMainLabel = useMemo(() => {
+    const limitMessage = getSwapQuoteLimitMessage({
+      intl,
+      limit: providerResult.limit,
+      fromTokenAmount:
+        fromToken && fromTokenAmount
+          ? getSwapRawInputAmount(fromTokenAmount, fromToken, 'down')
+          : fromTokenAmount,
+      fromTokenSymbol: fromToken?.symbol,
+      fromTokenBalanceMultiplier: fromToken?.balanceMultiplier,
+    });
+    if (limitMessage) return limitMessage;
     if (disabled) {
       return (
         providerResult?.errorMessage ||
@@ -166,57 +147,44 @@ const SwapProviderListItem = ({
         })
       );
     }
-    if (providerResult.limit) {
-      const fromTokenAmountBN = new BigNumber(fromTokenAmount ?? 0);
-      if (providerResult.limit.min) {
-        const minBN = new BigNumber(providerResult.limit.min);
-        if (fromTokenAmountBN.lt(minBN)) {
-          return intl.formatMessage(
-            { id: ETranslations.provider_min_amount_required },
-            {
-              amount: numberFormat(providerResult.limit.min, {
-                formatter: 'balance',
-              }) as string,
-              token: fromToken?.symbol ?? 'unknown',
-            },
-          );
-        }
-      }
-      if (providerResult.limit.max) {
-        const maxBN = new BigNumber(providerResult.limit.max);
-        if (fromTokenAmountBN.gt(maxBN)) {
-          return intl.formatMessage(
-            { id: ETranslations.provider_max_amount_required },
-            {
-              amount: numberFormat(providerResult.limit.max, {
-                formatter: 'balance',
-              }) as string,
-              token: fromToken?.symbol ?? 'unknown',
-            },
-          );
-        }
-      }
-    }
     if (providerResult.toAmount) {
-      return `${
-        numberFormat(providerResult.toAmount, {
-          formatter: 'balance',
-        }) as string
-      } ${toToken?.symbol ?? 'unknown'}`;
+      const displayToAmount =
+        getSwapDisplayAmount(
+          providerResult.toAmount,
+          toToken?.balanceMultiplier,
+        ) ?? '';
+      const toAmountBN = new BigNumber(displayToAmount);
+      return `${numberFormat(displayToAmount, {
+        formatter: toAmountBN.gte(1_000_000) ? 'marketCap' : 'balance',
+      })} ${toToken?.symbol ?? 'unknown'}`;
     }
     return '';
   }, [
     disabled,
-    fromToken?.symbol,
+    fromToken,
     fromTokenAmount,
     intl,
     providerResult?.errorMessage,
     providerResult.limit,
     providerResult.toAmount,
     toToken?.symbol,
+    toToken?.balanceMultiplier,
   ]);
 
-  const [routeOpen, setRouteOpen] = useState(false);
+  const providerKey = `${providerResult.info.provider}-${providerResult.info.providerName}`;
+  const [routeOpen, setRouteOpen] = useState(Boolean(autoOpenRoute));
+
+  useLayoutEffect(() => {
+    if (autoOpenRoute) {
+      setRouteOpen(true);
+    }
+  }, [autoOpenRoute, autoOpenRouteTrigger, providerKey]);
+
+  useLayoutEffect(() => {
+    if (!autoOpenRoute) {
+      setRouteOpen(false);
+    }
+  }, [autoOpenRoute, providerKey, routeCollapseTrigger]);
 
   const routeContent = useMemo<IRouteRows>(() => {
     const routeRows: IRouteRows =
@@ -252,15 +220,12 @@ const SwapProviderListItem = ({
 
   const routeComponents = useMemo(() => {
     const routesData = providerResult.routesData;
-    if (providerResult.protocolNoRouterInfo) {
-      return (
-        <SizableText size="$bodySm" color="$textSubdued" mt="$3.5">
-          {providerResult.protocolNoRouterInfo}
-        </SizableText>
-      );
-    }
-    if (!routesData?.[0]?.subRoutes?.[0]?.length) {
-      return (
+    const hasRouteData = Boolean(routesData?.[0]?.subRoutes?.[0]?.length);
+    let routeContentComponent = null;
+    if (hasRouteData) {
+      routeContentComponent = <SwapRoutePaths routeContent={routeContent} />;
+    } else if (!providerResult.protocolNoRouterInfo) {
+      routeContentComponent = (
         <SizableText size="$bodySm" color="$textSubdued" mt="$3.5">
           {intl.formatMessage({
             id: ETranslations.provider_route_no_information,
@@ -268,7 +233,16 @@ const SwapProviderListItem = ({
         </SizableText>
       );
     }
-    return <SwapRoutePaths routeContent={routeContent} />;
+    return (
+      <Stack>
+        {routeContentComponent}
+        {providerResult.protocolNoRouterInfo ? (
+          <SizableText size="$bodySm" color="$textSubdued" mt="$3.5">
+            {providerResult.protocolNoRouterInfo}
+          </SizableText>
+        ) : null}
+      </Stack>
+    );
   }, [
     intl,
     providerResult.protocolNoRouterInfo,
@@ -323,6 +297,7 @@ const SwapProviderListItem = ({
         {providerResult.isBest ||
         providerResult.receivedBest ||
         providerResult.minGasCost ||
+        providerResult.approvedInfo?.isApproved ||
         providerResult.isAntiMEV ? (
           <XStack flexWrap="wrap" justifyContent="flex-end" m={-3} flex={1}>
             {providerResult.isBest ? (
@@ -361,6 +336,15 @@ const SwapProviderListItem = ({
                 </Badge>
               </Stack>
             ) : null}
+            {providerResult.approvedInfo?.isApproved ? (
+              <Stack p={3}>
+                <Badge badgeType="info">
+                  {intl.formatMessage({
+                    id: ETranslations.provider_label_approved,
+                  })}
+                </Badge>
+              </Stack>
+            ) : null}
           </XStack>
         ) : null}
       </XStack>
@@ -369,7 +353,6 @@ const SwapProviderListItem = ({
           <XStack gap="$3.5" alignItems="center">
             {networkFeeComponent}
             {estimatedTimeComponent}
-            {protocolFeeComponent}
             <XStack
               role="button"
               borderRadius="$2"
@@ -417,10 +400,12 @@ const SwapProviderListItem = ({
                         rotate: '0deg',
                       },
                     })}
-                transition={{
-                  type: 'timing',
-                  duration: 150,
-                }}
+                transition={
+                  {
+                    type: 'timing',
+                    duration: 150,
+                  } as any
+                }
               >
                 <Icon
                   name={

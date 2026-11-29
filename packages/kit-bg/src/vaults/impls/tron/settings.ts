@@ -5,6 +5,7 @@ import {
   INDEX_PLACEHOLDER,
 } from '@onekeyhq/shared/src/engine/engineConsts';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import { EHardwareVendor } from '@onekeyhq/shared/types/device';
 
 import { EDBAccountType } from '../../../dbs/local/consts';
 
@@ -28,6 +29,13 @@ const settings: IVaultSettings = {
   hardwareAccountEnabled: true,
   externalAccountEnabled: false,
   watchingAccountEnabled: true,
+  qrAccountEnabled: true,
+
+  supportedThirdPartyVendors: [
+    EHardwareVendor.ledger,
+    EHardwareVendor.trezor,
+    EHardwareVendor.keystone,
+  ],
 
   supportExportedSecretKeys: [
     ECoreApiExportedSecretKeyType.privateKey,
@@ -50,6 +58,8 @@ const settings: IVaultSettings = {
   estimatedFeePollingInterval: 6,
   editApproveAmountEnabled: true,
 
+  customRpcEnabled: true,
+
   accountDeriveInfo,
   networkInfo: {
     default: {
@@ -61,7 +71,12 @@ const settings: IVaultSettings = {
   cannotSendToSelf: true,
 
   hasResource: true,
+  hasRewardCenter: true,
   resourceKey: ETranslations.global_energy_bandwidth,
+
+  payWithTokenEnabled: true,
+
+  bulkSendMaxTransfersPerTx: 200,
 };
 
 export default Object.freeze(settings);

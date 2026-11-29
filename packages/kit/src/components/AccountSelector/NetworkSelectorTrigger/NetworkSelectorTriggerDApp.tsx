@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import { useCallback } from 'react';
 
+import type { IXStackProps } from '@onekeyhq/components';
 import {
   Icon,
   SizableText,
@@ -8,8 +9,10 @@ import {
   XStack,
   useMedia,
 } from '@onekeyhq/components';
+import { EShortcutEvents } from '@onekeyhq/shared/src/shortcuts/shortcuts.enum';
 import type { IServerNetwork } from '@onekeyhq/shared/types';
 
+import { useShortcutsOnRouteFocused } from '../../../hooks/useShortcutsOnRouteFocused';
 import { useAccountSelectorSyncLoadingAtom } from '../../../states/jotai/contexts/accountSelector';
 import { NetworkAvatar } from '../../NetworkAvatar';
 import { useMockAccountSelectorLoading } from '../hooks/useAccountSelectorTrigger';
@@ -105,42 +108,62 @@ export const NetworkSelectorTriggerDappConnectionCmp = ({
   </XStack>
 );
 
-export const NetworkSelectorTriggerDappConnection = XStack.styleable<{
+export interface INetworkSelectorTriggerDappConnectionProps extends IXStackProps {
   num: number;
   beforeShowTrigger?: () => Promise<void>;
   loadingDuration?: number;
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-}>(({ num, disabled, beforeShowTrigger, loadingDuration, ...rest }, _: any) => {
-  const { isLoading: mockIsLoading } =
-    useMockAccountSelectorLoading(loadingDuration);
-  const [syncLoading] = useAccountSelectorSyncLoadingAtom();
-  const isLoading = syncLoading?.[num]?.isLoading || mockIsLoading;
+}
+export const NetworkSelectorTriggerDappConnection = XStack.styleable<
+  INetworkSelectorTriggerDappConnectionProps,
+  any,
+  any
+>(
+  (
+    {
+      num,
+      disabled,
+      beforeShowTrigger,
+      loadingDuration,
+    }: INetworkSelectorTriggerDappConnectionProps,
+    _: any,
+  ) => {
+    const { isLoading: mockIsLoading } =
+      useMockAccountSelectorLoading(loadingDuration);
+    const [syncLoading] = useAccountSelectorSyncLoadingAtom();
+    const isLoading = syncLoading?.[num]?.isLoading || mockIsLoading;
 
-  const {
-    activeAccount: { network },
-    showChainSelector,
-    networkIds,
-  } = useNetworkSelectorTrigger({ num });
+    const {
+      activeAccount: { network },
+      showChainSelector,
+      networkIds,
+    } = useNetworkSelectorTrigger({ num });
 
-  const triggerDisabled =
-    isLoading || disabled || (networkIds ?? []).length <= 1;
+    const triggerDisabled =
+      isLoading || disabled || (networkIds ?? []).length <= 1;
 
-  const handlePress = useCallback(async () => {
-    await beforeShowTrigger?.();
-    showChainSelector();
-  }, [beforeShowTrigger, showChainSelector]);
+    const handlePress = useCallback(async () => {
+      await beforeShowTrigger?.();
+      showChainSelector();
+    }, [beforeShowTrigger, showChainSelector]);
 
-  return (
-    <NetworkSelectorTriggerDappConnectionCmp
-      handlePress={handlePress}
-      network={network}
-      isLoading={isLoading}
-      triggerDisabled={triggerDisabled}
-    />
-  );
-});
+    return (
+      <NetworkSelectorTriggerDappConnectionCmp
+        handlePress={handlePress}
+        network={network}
+        isLoading={isLoading}
+        triggerDisabled={triggerDisabled}
+      />
+    );
+  },
+);
 
-export function NetworkSelectorTriggerBrowserSingle({ num }: { num: number }) {
+export function NetworkSelectorTriggerBrowserSingle({
+  num,
+  recordNetworkHistoryEnabled,
+}: {
+  num: number;
+  recordNetworkHistoryEnabled?: boolean;
+}) {
   const {
     activeAccount: { network },
     showChainSelector,
@@ -151,14 +174,34 @@ export function NetworkSelectorTriggerBrowserSingle({ num }: { num: number }) {
 
   const triggerDisabled = (networkIds ?? []).length <= 1;
   const handlePress = useCallback(async () => {
-    showChainSelector();
-  }, [showChainSelector]);
+    showChainSelector({ recordNetworkHistoryEnabled });
+  }, [showChainSelector, recordNetworkHistoryEnabled]);
+
+  useShortcutsOnRouteFocused(EShortcutEvents.NetworkSelector, handlePress);
+
+  if (!network) {
+    return (
+      <>
+        {media.gtMd ? (
+          <Skeleton.Group show>
+            <XStack gap="$2" alignItems="center">
+              <Skeleton w="$6" h="$6" borderRadius="$full" />
+              <Skeleton.BodyMd />
+            </XStack>
+          </Skeleton.Group>
+        ) : (
+          <Skeleton w="$6" h="$6" borderRadius="$full" />
+        )}
+      </>
+    );
+  }
 
   return (
     <XStack
       role="button"
       alignItems="center"
       p="$1.5"
+      m="$-1.5"
       borderRadius="$2"
       hoverStyle={
         triggerDisabled

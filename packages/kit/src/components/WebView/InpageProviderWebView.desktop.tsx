@@ -10,7 +10,6 @@ import {
 
 import { useWebViewBridge } from '@onekeyfe/onekey-cross-webview';
 
-// eslint-disable-next-line import/order
 import { Progress, Spinner, Stack } from '@onekeyhq/components';
 
 import { DesktopWebView } from './DesktopWebView';
@@ -27,6 +26,9 @@ const InpageProviderWebView: FC<IInpageProviderWebViewProps> = forwardRef(
       receiveHandler,
       allowpopups,
       isSpinnerLoading,
+      displayProgressBar,
+      disableBridge,
+      partition,
       onDidStartLoading,
       onDidStartNavigation,
       onDidFinishLoad,
@@ -34,8 +36,10 @@ const InpageProviderWebView: FC<IInpageProviderWebViewProps> = forwardRef(
       onDidFailLoad,
       onPageTitleUpdated,
       onPageFaviconUpdated,
-      // onNewWindow,
+      onLoadEnd,
       onDomReady,
+      onOpenWindow,
+      onShouldStartLoadWithRequest,
     }: IInpageProviderWebViewProps,
     ref: any,
   ) => {
@@ -81,6 +85,9 @@ const InpageProviderWebView: FC<IInpageProviderWebViewProps> = forwardRef(
     }, [onDidStopLoading]);
 
     const progressLoading = useMemo(() => {
+      if (!displayProgressBar) {
+        return null;
+      }
       if (showProgress) {
         if (isSpinnerLoading) {
           // should be absolute position, otherwise android will crashed!
@@ -114,7 +121,16 @@ const InpageProviderWebView: FC<IInpageProviderWebViewProps> = forwardRef(
         );
       }
       return null;
-    }, [isSpinnerLoading, progress, showProgress]);
+    }, [displayProgressBar, isSpinnerLoading, progress, showProgress]);
+
+    const handleNewWindow = useCallback(
+      (e: { url?: string }) => {
+        if (onOpenWindow && e.url) {
+          onOpenWindow({ nativeEvent: { targetUrl: e.url } });
+        }
+      },
+      [onOpenWindow],
+    );
 
     return (
       <Stack flex={1}>
@@ -125,6 +141,8 @@ const InpageProviderWebView: FC<IInpageProviderWebViewProps> = forwardRef(
           src={src}
           onSrcChange={onSrcChange}
           receiveHandler={receiveHandler}
+          disableBridge={disableBridge}
+          partition={partition}
           // Warning: any string work, any bool not work
           // @ts-expect-error
           allowpopups={allowpopups.toString()}
@@ -132,15 +150,17 @@ const InpageProviderWebView: FC<IInpageProviderWebViewProps> = forwardRef(
             // we can resize desktop to vertical only in DEV env currently
             undefined
           }
-          onDidStartLoading={() => innerOnDidStartLoading}
+          onDidStartLoading={innerOnDidStartLoading}
           onDidStartNavigation={onDidStartNavigation}
           onDidFinishLoad={onDidFinishLoad}
+          onLoadEnd={onLoadEnd}
           onDidStopLoading={innerOnStopLoading}
           onDidFailLoad={onDidFailLoad}
           onPageTitleUpdated={onPageTitleUpdated}
           onPageFaviconUpdated={onPageFaviconUpdated}
-          // onNewWindow={onNewWindow}
           onDomReady={onDomReady}
+          onNewWindow={onOpenWindow ? handleNewWindow : undefined}
+          onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         />
       </Stack>
     );

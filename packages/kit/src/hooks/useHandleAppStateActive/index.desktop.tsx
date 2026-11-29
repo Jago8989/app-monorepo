@@ -8,7 +8,7 @@ export const useHandleAppStateActive: IUseHandleAppStateActive = (
   onHandler,
   handlers,
 ) => {
-  const appState = useRef<IDesktopAppState>();
+  const appState = useRef<IDesktopAppState>(undefined);
   useEffect(() => {
     if (!onHandler) return;
     const handleAppStateChange = (nextState: IDesktopAppState) => {
@@ -24,6 +24,6 @@ export const useHandleAppStateActive: IUseHandleAppStateActive = (
       }
       appState.current = nextState;
     };
-    return window.desktopApi.onAppState(handleAppStateChange);
+    return globalThis.desktopApi?.onAppState?.(handleAppStateChange);
   }, [handlers, onHandler]);
 };

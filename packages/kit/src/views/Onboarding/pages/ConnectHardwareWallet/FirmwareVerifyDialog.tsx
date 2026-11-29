@@ -1,36 +1,69 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { HardwareErrorCode } from '@onekeyfe/hd-shared';
+import { noop } from 'lodash';
 import { useIntl } from 'react-intl';
-import { Linking, StyleSheet } from 'react-native';
 
-import type { IButtonProps } from '@onekeyhq/components';
 import {
+  Anchor,
   Button,
   Dialog,
+  HeightTransition,
+  Icon,
   SizableText,
   Spinner,
   Stack,
+  XStack,
   YStack,
   useDialogInstance,
 } from '@onekeyhq/components';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
-import { useHelpLink } from '@onekeyhq/kit/src/hooks/useHelpLink';
+import { MultipleClickStack } from '@onekeyhq/kit/src/components/MultipleClickStack';
+import { showIntercom } from '@onekeyhq/kit/src/views/Intercom/client';
 import type { IDBDevice } from '@onekeyhq/kit-bg/src/dbs/local/types';
-import { FIRMWARE_CONTACT_US_URL } from '@onekeyhq/shared/src/config/appConfig';
-import type {
-  OneKeyError,
-  OneKeyServerApiError,
+import { useDevSettingsPersistAtom } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
+import {
+  type OneKeyError,
+  type OneKeyServerApiError,
 } from '@onekeyhq/shared/src/errors';
+import { DefectiveFirmware } from '@onekeyhq/shared/src/errors/errors/hardwareErrors';
 import { EOneKeyErrorClassNames } from '@onekeyhq/shared/src/errors/types/errorTypes';
 import {
   EAppEventBusNames,
   appEventBus,
 } from '@onekeyhq/shared/src/eventBus/appEventBus';
+import { isLegacyHardwareUiActive } from '@onekeyhq/shared/src/hardware/deviceStageOwnership';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import platformEnv from '@onekeyhq/shared/src/platformEnv';
+import deviceUtils from '@onekeyhq/shared/src/utils/deviceUtils';
+import type {
+  IDeviceVerifyVersionCompareResult,
+  IOneKeyDeviceFeatures,
+} from '@onekeyhq/shared/types/device';
+
+import { useDeviceStageFirmwareVerify } from './useDeviceStageFirmwareVerify';
 
 import type { SearchDevice } from '@onekeyfe/hd-core';
+
+const AUTO_CLOSE_DELAY_MS = 1200;
+
+function useAutoClose(callback: () => void, enabled: boolean) {
+  const callbackRef = useRef(callback);
+  callbackRef.current = callback;
+  const hasClosedRef = useRef(false);
+
+  useEffect(() => {
+    if (enabled && !hasClosedRef.current) {
+      const timer = setTimeout(() => {
+        if (!hasClosedRef.current) {
+          hasClosedRef.current = true;
+          callbackRef.current();
+        }
+      }, AUTO_CLOSE_DELAY_MS);
+      return () => clearTimeout(timer);
+    }
+  }, [enabled]);
+}
 
 type IFirmwareAuthenticationState =
   | 'unknown'
@@ -41,19 +74,27 @@ type IFirmwareAuthenticationState =
 export enum EFirmwareAuthenticationDialogContentType {
   default = 'default',
   verifying = 'verifying',
+  verification_verify = 'verification_verify',
   verification_successful = 'verification_successful',
   network_error = 'network_error',
   unofficial_device_detected = 'unofficial_device_detected',
   verification_temporarily_unavailable = 'verification_temporarily_unavailable',
   error_fallback = 'error_fallback',
+  unofficial_firmware_detected = 'unofficial_firmware_detected',
+  defective_firmware_detected = 'defective_firmware_detected',
 }
+
+const FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG =
+  'firmwareVerifySkipDeviceCancel';
 
 function useFirmwareVerifyBase({
   device,
   skipDeviceCancel,
+  useNewProcess,
 }: {
   device: SearchDevice | IDBDevice;
   skipDeviceCancel?: boolean;
+  useNewProcess?: boolean;
 }) {
   const [result, setResult] = useState<IFirmwareAuthenticationState>('unknown'); // unknown, official, unofficial, error
   const [errorObj, setErrorObj] = useState<{ code: number; message?: string }>({
@@ -62,6 +103,9 @@ function useFirmwareVerifyBase({
   const [contentType, setContentType] = useState(
     EFirmwareAuthenticationDialogContentType.default,
   );
+  const [versionCompareResult, setVersionCompareResult] = useState<
+    IDeviceVerifyVersionCompareResult | undefined
+  >(undefined);
   const dialogInstance = useDialogInstance();
   useEffect(() => {
     const callback = () => {
@@ -88,8 +132,26 @@ function useFirmwareVerifyBase({
       console.log('firmwareAuthenticate >>>> ', authResult);
       if (authResult.verified) {
         setResult('official');
+        // Set certificate to success first
+        setVersionCompareResult({
+          certificate: { isMatch: true, format: authResult.result?.data ?? '' },
+        } as unknown as IDeviceVerifyVersionCompareResult);
         setContentType(
-          EFirmwareAuthenticationDialogContentType.verification_successful,
+          useNewProcess
+            ? EFirmwareAuthenticationDialogContentType.verification_verify
+            : EFirmwareAuthenticationDialogContentType.verification_successful,
+        );
+      } else if (authResult.result?.code === 10_104) {
+        setResult('error');
+        setErrorObj({ code: authResult.result?.code || -99_999 });
+        setContentType(EFirmwareAuthenticationDialogContentType.network_error);
+      } else if (
+        [10_106, 10_107].includes(authResult.result?.code ?? -99_999)
+      ) {
+        setResult('error');
+        setErrorObj({ code: authResult.result?.code || -99_999 });
+        setContentType(
+          EFirmwareAuthenticationDialogContentType.verification_temporarily_unavailable,
         );
       } else {
         setResult('unofficial');
@@ -97,6 +159,32 @@ function useFirmwareVerifyBase({
         setContentType(
           EFirmwareAuthenticationDialogContentType.unofficial_device_detected,
         );
+      }
+
+      if (useNewProcess && authResult.verified) {
+        // verify firmware hash
+        const latestFeatures =
+          await backgroundApiProxy.serviceHardware.getFirmwareVerificationFeatures(
+            {
+              connectId: device?.connectId ?? '',
+              deviceType: device.deviceType,
+            },
+          );
+        const verifyResult =
+          await backgroundApiProxy.serviceHardware.verifyFirmwareHash({
+            deviceType: device.deviceType,
+            onekeyFeatures: latestFeatures,
+          });
+        console.log('=====>>>> verifyResult: ', verifyResult);
+        setVersionCompareResult(verifyResult);
+        const hasUnverifiedFirmware = Object.entries(verifyResult).some(
+          ([, value]: [string, { isMatch: boolean }]) => !value.isMatch,
+        );
+        if (hasUnverifiedFirmware) {
+          setContentType(
+            EFirmwareAuthenticationDialogContentType.unofficial_firmware_detected,
+          );
+        }
       }
     } catch (error) {
       setResult('error');
@@ -107,17 +195,37 @@ function useFirmwareVerifyBase({
         EOneKeyErrorClassNames.OneKeyServerApiError
       ) {
         const { code, message } = error as OneKeyError;
-        setContentType(EFirmwareAuthenticationDialogContentType.error_fallback);
+        setContentType(
+          EFirmwareAuthenticationDialogContentType.verification_temporarily_unavailable,
+        );
         setErrorObj({ code, message });
         return;
       }
 
       // Handle local exceptions
       const { code, message } = error as OneKeyError;
+
+      // Handle DefectiveFirmware error specifically
+      if (error instanceof DefectiveFirmware) {
+        setContentType(
+          EFirmwareAuthenticationDialogContentType.defective_firmware_detected,
+        );
+        setErrorObj({ code, message });
+        return;
+      }
+
       switch (code) {
         case HardwareErrorCode.ActionCancelled:
+        case HardwareErrorCode.CallQueueActionCancelled:
         case HardwareErrorCode.NewFirmwareForceUpdate:
-          void dialogInstance.close();
+          void dialogInstance.close({
+            flag: FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG,
+          });
+          break;
+        case HardwareErrorCode.BleUnavailableWhileUsbConnected:
+          void dialogInstance.close({
+            flag: FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG,
+          });
           break;
         case HardwareErrorCode.NetworkError:
         case HardwareErrorCode.BridgeNetworkError:
@@ -136,6 +244,12 @@ function useFirmwareVerifyBase({
           );
           setErrorObj({ code, message });
           break;
+        case HardwareErrorCode.DefectiveFirmware:
+          setContentType(
+            EFirmwareAuthenticationDialogContentType.defective_firmware_detected,
+          );
+          setErrorObj({ code, message });
+          return;
         default:
           setContentType(
             EFirmwareAuthenticationDialogContentType.error_fallback,
@@ -150,32 +264,251 @@ function useFirmwareVerifyBase({
         skipDeviceCancel,
       });
     }
-  }, [device, dialogInstance, skipDeviceCancel]);
+  }, [device, dialogInstance, skipDeviceCancel, useNewProcess]);
 
   useEffect(() => {
     setTimeout(async () => {
       await verify();
     }, 50);
-    // setTimeout(() => {
-    //   setIsConfirmOnDevice(true);
-    //   setTimeout(() => {
-    //     setResult('official');
-    //   }, 3000);
-    // }, 3000);
   }, [verify]);
 
   const reset = useCallback(() => {
     setResult('unknown');
   }, []);
 
-  return { result, reset, verify, contentType, setContentType, errorObj };
+  return {
+    result,
+    reset,
+    verify,
+    contentType,
+    setContentType,
+    errorObj,
+    versionCompareResult,
+  };
+}
+
+export type IHashInfo = {
+  certificate: string;
+  firmware: string;
+  bluetooth: string;
+  bootloader: string;
+  securityElement: string;
+};
+
+type IVerifyHashRowStatus = 'error' | 'success' | 'loading' | 'init';
+function VerifyHashRow({
+  title,
+  status,
+  result,
+  releaseUrl,
+}: {
+  title: string;
+  status: IVerifyHashRowStatus;
+  result: string;
+  releaseUrl?: string;
+}) {
+  const intl = useIntl();
+  const icon = useMemo(() => {
+    if (status === 'loading') {
+      return (
+        <Stack width="$6" height="$6" ai="center" jc="center">
+          <Spinner size="small" />
+        </Stack>
+      );
+    }
+    if (status === 'success') {
+      return <Icon name="CheckRadioSolid" size="$6" color="$iconSuccess" />;
+    }
+    if (status === 'init') {
+      return (
+        <Stack width="$6" height="$6" ai="center" jc="center">
+          <Stack
+            w="$5"
+            h="$5"
+            borderWidth={2}
+            borderColor="$icon"
+            opacity={0.2}
+            borderRadius="$full"
+          />
+        </Stack>
+      );
+    }
+    return <Icon name="XCircleSolid" size="$6" color="$iconCritical" />;
+  }, [status]);
+  const resultInfo = useMemo(() => {
+    if (status === 'loading') {
+      return (
+        <SizableText size="$bodyMd">
+          {intl.formatMessage({
+            id: ETranslations.device_auth_verifying_component_label,
+          })}
+        </SizableText>
+      );
+    }
+    if (status === 'success') {
+      if (releaseUrl) {
+        return (
+          <Anchor
+            href={releaseUrl}
+            color="$textSuccess"
+            size="$bodyMd"
+            target="_blank"
+            textDecorationLine="underline"
+          >
+            {result}
+          </Anchor>
+        );
+      }
+      return (
+        <SizableText size="$bodyMd" color="$textSuccess">
+          {result}
+        </SizableText>
+      );
+    }
+    if (status === 'error') {
+      return (
+        <SizableText size="$bodyMd" color="$textCritical">
+          {intl.formatMessage({ id: ETranslations.global_failed })}
+        </SizableText>
+      );
+    }
+
+    return null;
+  }, [intl, result, status, releaseUrl]);
+  return (
+    <XStack jc="space-between" ai="center">
+      <XStack gap="$2" ai="center">
+        {icon}
+        <SizableText size="$bodyMd">{title}</SizableText>
+      </XStack>
+      {resultInfo}
+    </XStack>
+  );
+}
+
+const keys = ['certificate', 'firmware', 'bluetooth', 'bootloader'];
+function VerifyHash({
+  certificateResult,
+  onActionPress,
+  initStatuses = {
+    certificate: 'loading',
+    firmware: 'init',
+    bluetooth: 'init',
+    bootloader: 'init',
+  },
+  versionCompareResult,
+}: {
+  certificateResult?: IFirmwareAuthenticationState;
+  versionCompareResult?: IDeviceVerifyVersionCompareResult;
+  onActionPress?: () => void;
+  initStatuses?: {
+    certificate: IVerifyHashRowStatus;
+    firmware: IVerifyHashRowStatus;
+    bluetooth: IVerifyHashRowStatus;
+    bootloader: IVerifyHashRowStatus;
+  };
+}) {
+  const [statues, setStatues] = useState(initStatuses);
+  const intl = useIntl();
+  const verifiedKeys = useRef(new Set<string>());
+
+  useEffect(() => {
+    keys.forEach((key) => {
+      if (
+        key !== 'certificate' &&
+        !verifiedKeys.current.has(key) &&
+        versionCompareResult?.[key as keyof IDeviceVerifyVersionCompareResult]
+      ) {
+        verifiedKeys.current.add(key);
+        setStatues((prev) => ({
+          ...prev,
+          [key]: versionCompareResult[
+            key as keyof IDeviceVerifyVersionCompareResult
+          ].isMatch
+            ? 'success'
+            : 'error',
+        }));
+      }
+    });
+  }, [versionCompareResult]);
+
+  useEffect(() => {
+    if (
+      certificateResult === 'official' ||
+      certificateResult === 'unofficial'
+    ) {
+      verifiedKeys.current.add('certificate');
+      setStatues((prev) => ({
+        ...prev,
+        certificate: certificateResult === 'official' ? 'success' : 'error',
+        ...(certificateResult === 'official' ? { firmware: 'loading' } : {}),
+      }));
+    }
+  }, [certificateResult]);
+
+  const titles = useMemo(
+    () => [
+      intl.formatMessage({ id: ETranslations.device_auth_certificate }),
+      intl.formatMessage({ id: ETranslations.global_firmware }),
+      intl.formatMessage({ id: ETranslations.global_bluetooth }),
+      'Bootloader',
+      'Security Element',
+    ],
+    [intl],
+  );
+
+  const isShowContinue =
+    Object.values(statues).filter((s) => s !== 'success').length === 0;
+
+  useAutoClose(() => onActionPress?.(), isShowContinue);
+
+  return (
+    <YStack>
+      {isShowContinue ? (
+        <Dialog.Header>
+          <Dialog.Icon icon="BadgeVerifiedSolid" tone="success" />
+          <Dialog.Title>
+            {intl.formatMessage({
+              id: ETranslations.device_auth_successful_title,
+            })}
+          </Dialog.Title>
+          <Dialog.Description>
+            {intl.formatMessage({
+              id: ETranslations.device_auth_successful_desc,
+            })}
+          </Dialog.Description>
+        </Dialog.Header>
+      ) : null}
+      <YStack gap="$2">
+        {keys.map((key, index) => (
+          <VerifyHashRow
+            key={key}
+            title={titles[index]}
+            status={statues[key as keyof typeof statues]}
+            result={
+              versionCompareResult?.[
+                key as keyof IDeviceVerifyVersionCompareResult
+              ]?.format ?? ''
+            }
+            releaseUrl={
+              versionCompareResult?.[
+                key as keyof IDeviceVerifyVersionCompareResult
+              ]?.releaseUrl
+            }
+          />
+        ))}
+      </YStack>
+    </YStack>
+  );
 }
 
 export function EnumBasicDialogContentContainer({
   contentType,
   onActionPress,
-  onContinuePress,
-  errorObj,
+  onDevSkipVerificationPress,
+  certificateResult,
+  versionCompareResult,
+  useNewProcess,
 }: {
   contentType: EFirmwareAuthenticationDialogContentType;
   errorObj: {
@@ -183,60 +516,41 @@ export function EnumBasicDialogContentContainer({
     message?: string;
   };
   onActionPress?: () => void;
-  onContinuePress?: () => void;
+  onDevSkipVerificationPress?: () => void;
+  certificateResult?: IFirmwareAuthenticationState;
+  versionCompareResult?: IDeviceVerifyVersionCompareResult;
+  useNewProcess?: boolean;
 }) {
   const intl = useIntl();
+  const dialogInstance = useDialogInstance();
+  const handleContactSupport = useCallback(async () => {
+    await dialogInstance.close();
+    await showIntercom();
+  }, [dialogInstance]);
+  const [devSkipUnlocked, setDevSkipUnlocked] = useState(false);
+  const [devSettings] = useDevSettingsPersistAtom();
+  const isUnofficial =
+    contentType ===
+      EFirmwareAuthenticationDialogContentType.unofficial_device_detected ||
+    contentType ===
+      EFirmwareAuthenticationDialogContentType.unofficial_firmware_detected;
+  const isFailure =
+    isUnofficial ||
+    contentType === EFirmwareAuthenticationDialogContentType.network_error ||
+    contentType ===
+      EFirmwareAuthenticationDialogContentType.verification_temporarily_unavailable ||
+    contentType === EFirmwareAuthenticationDialogContentType.error_fallback ||
+    contentType ===
+      EFirmwareAuthenticationDialogContentType.defective_firmware_detected;
+  const canDevSkip =
+    isFailure &&
+    (platformEnv.isDev ||
+      devSettings.enabled ||
+      (isUnofficial && devSkipUnlocked));
 
-  const [showRiskyWarning, setShowRiskyWarning] = useState(false);
-  const renderFooter = useCallback(
-    () => (
-      <Stack pt="$4">
-        {!showRiskyWarning ? (
-          <Button
-            $md={
-              {
-                size: 'large',
-              } as any
-            }
-            onPress={() => setShowRiskyWarning(true)}
-          >
-            {intl.formatMessage({
-              id: ETranslations.global_continue_anyway,
-            })}
-          </Button>
-        ) : (
-          <YStack
-            p="$5"
-            gap="$5"
-            bg="$bgCautionSubdued"
-            borderWidth={StyleSheet.hairlineWidth}
-            borderColor="$borderCautionSubdued"
-            borderRadius="$3"
-            borderCurve="continuous"
-          >
-            <SizableText size="$bodyLgMedium" color="$textCaution">
-              {intl.formatMessage({
-                id: ETranslations.device_auth_continue_anyway_warning_message,
-              })}
-            </SizableText>
-            <Button
-              $md={
-                {
-                  size: 'large',
-                } as any
-              }
-              onPress={onContinuePress}
-            >
-              {intl.formatMessage({
-                id: ETranslations.global_i_understand,
-              })}
-            </Button>
-          </YStack>
-        )}
-      </Stack>
-    ),
-    [intl, onContinuePress, showRiskyWarning],
-  );
+  useEffect(() => {
+    setDevSkipUnlocked(false);
+  }, [contentType]);
 
   const content = useMemo(() => {
     switch (contentType) {
@@ -249,7 +563,7 @@ export function EnumBasicDialogContentContainer({
                 id: ETranslations.device_auth_request_title,
               })}
             </Dialog.Title>
-            <Dialog.Description>
+            <Dialog.Description mb="$-5">
               {intl.formatMessage({
                 id: ETranslations.device_auth_request_desc,
               })}
@@ -257,10 +571,29 @@ export function EnumBasicDialogContentContainer({
           </Dialog.Header>
         );
       case EFirmwareAuthenticationDialogContentType.verifying:
+        if (useNewProcess) {
+          return (
+            <>
+              <Dialog.Header>
+                <Dialog.Icon icon="DocumentSearch2Outline" tone="success" />
+                <Dialog.Title>
+                  {intl.formatMessage({
+                    id: ETranslations.device_auth_verifying_title,
+                  })}
+                </Dialog.Title>
+              </Dialog.Header>
+              <VerifyHash
+                certificateResult={certificateResult}
+                versionCompareResult={versionCompareResult}
+                onActionPress={onActionPress}
+              />
+            </>
+          );
+        }
         return (
           <>
             <Dialog.Header>
-              <Dialog.Icon icon="DotHorOutline" tone="success" />
+              <Dialog.Icon icon="DocumentSearch2Outline" tone="success" />
               <Dialog.Title>
                 {intl.formatMessage({
                   id: ETranslations.device_auth_verifying_title,
@@ -284,34 +617,39 @@ export function EnumBasicDialogContentContainer({
             </Stack>
           </>
         );
-      case EFirmwareAuthenticationDialogContentType.verification_successful:
+      case EFirmwareAuthenticationDialogContentType.verification_verify:
         return (
           <>
             <Dialog.Header>
-              <Dialog.Icon icon="BadgeVerifiedSolid" tone="success" />
+              <Dialog.Icon icon="DocumentSearch2Outline" tone="success" />
               <Dialog.Title>
                 {intl.formatMessage({
-                  id: ETranslations.device_auth_successful_title,
+                  id: ETranslations.device_auth_verifying_title,
                 })}
               </Dialog.Title>
-              <Dialog.Description>
-                {intl.formatMessage({
-                  id: ETranslations.device_auth_successful_desc,
-                })}
-              </Dialog.Description>
             </Dialog.Header>
-            <Button
-              $md={
-                {
-                  size: 'large',
-                } as any
-              }
-              variant="primary"
-              onPress={onActionPress}
-            >
-              {intl.formatMessage({ id: ETranslations.global_continue })}
-            </Button>
+            <VerifyHash
+              certificateResult={certificateResult}
+              versionCompareResult={versionCompareResult}
+              onActionPress={onActionPress}
+            />
           </>
+        );
+      case EFirmwareAuthenticationDialogContentType.verification_successful:
+        return (
+          <Dialog.Header>
+            <Dialog.Icon icon="BadgeVerifiedSolid" tone="success" />
+            <Dialog.Title>
+              {intl.formatMessage({
+                id: ETranslations.device_auth_successful_title,
+              })}
+            </Dialog.Title>
+            <Dialog.Description>
+              {intl.formatMessage({
+                id: ETranslations.device_auth_successful_desc,
+              })}
+            </Dialog.Description>
+          </Dialog.Header>
         );
       case EFirmwareAuthenticationDialogContentType.network_error:
         return (
@@ -322,7 +660,6 @@ export function EnumBasicDialogContentContainer({
                 {intl.formatMessage({
                   id: ETranslations.global_network_error,
                 })}
-                <SizableText>{`(${errorObj.code})`}</SizableText>
               </Dialog.Title>
               <Dialog.Description>
                 {intl.formatMessage({
@@ -331,6 +668,7 @@ export function EnumBasicDialogContentContainer({
               </Dialog.Description>
             </Dialog.Header>
             <Button
+              testID="onboarding-btn"
               $md={
                 {
                   size: 'large',
@@ -341,7 +679,17 @@ export function EnumBasicDialogContentContainer({
             >
               {intl.formatMessage({ id: ETranslations.global_retry })}
             </Button>
-            {renderFooter()}
+            <Button
+              testID="onboarding-contact-support-btn"
+              $md={
+                {
+                  size: 'large',
+                } as any
+              }
+              onPress={handleContactSupport}
+            >
+              {intl.formatMessage({ id: ETranslations.global_contact_us })}
+            </Button>
           </>
         );
       case EFirmwareAuthenticationDialogContentType.unofficial_device_detected:
@@ -349,12 +697,13 @@ export function EnumBasicDialogContentContainer({
           <>
             <Dialog.Header>
               <Dialog.Icon icon="ErrorOutline" tone="destructive" />
-              <Dialog.Title>
-                {intl.formatMessage({
-                  id: ETranslations.device_auth_unofficial_device_detected,
-                })}
-                <SizableText>{`(${errorObj.code})`}</SizableText>
-              </Dialog.Title>
+              <MultipleClickStack onPress={() => setDevSkipUnlocked(true)}>
+                <Dialog.Title>
+                  {intl.formatMessage({
+                    id: ETranslations.device_auth_unofficial_device_detected,
+                  })}
+                </Dialog.Title>
+              </MultipleClickStack>
               <Dialog.Description>
                 {intl.formatMessage({
                   id: ETranslations.device_auth_unofficial_device_detected_help_text,
@@ -362,28 +711,55 @@ export function EnumBasicDialogContentContainer({
               </Dialog.Description>
             </Dialog.Header>
             <Button
+              testID="onboarding-btn"
               $md={
                 {
                   size: 'large',
                 } as any
               }
               variant="primary"
-              onPress={() => Linking.openURL(FIRMWARE_CONTACT_US_URL)}
+              onPress={handleContactSupport}
             >
               {intl.formatMessage({ id: ETranslations.global_contact_us })}
             </Button>
-            {platformEnv.isDev ? (
-              <Button
-                $md={
-                  {
-                    size: 'large',
-                  } as any
-                }
-                onPress={onContinuePress}
-              >
-                Skip it And Create Wallet(Only in Dev)
-              </Button>
-            ) : null}
+          </>
+        );
+      case EFirmwareAuthenticationDialogContentType.unofficial_firmware_detected:
+        return (
+          <>
+            <Dialog.Header>
+              <Dialog.Icon icon="ErrorOutline" tone="destructive" />
+              <MultipleClickStack onPress={() => setDevSkipUnlocked(true)}>
+                <Dialog.Title>
+                  {intl.formatMessage({
+                    id: ETranslations.device_auth_unofficial_device_detected,
+                  })}
+                </Dialog.Title>
+              </MultipleClickStack>
+              <Dialog.Description>
+                {intl.formatMessage({
+                  id: ETranslations.device_auth_unofficial_device_detected_help_text,
+                })}
+              </Dialog.Description>
+            </Dialog.Header>
+            <VerifyHash
+              certificateResult={certificateResult}
+              versionCompareResult={versionCompareResult}
+              onActionPress={onActionPress}
+            />
+            <Button
+              testID="onboarding-btn"
+              mt="$5"
+              $md={
+                {
+                  size: 'large',
+                } as any
+              }
+              variant="primary"
+              onPress={handleContactSupport}
+            >
+              {intl.formatMessage({ id: ETranslations.global_contact_us })}
+            </Button>
           </>
         );
       case EFirmwareAuthenticationDialogContentType.verification_temporarily_unavailable:
@@ -395,7 +771,6 @@ export function EnumBasicDialogContentContainer({
                 {intl.formatMessage({
                   id: ETranslations.device_auth_temporarily_unavailable,
                 })}
-                <SizableText>{`(${errorObj.code})`}</SizableText>
               </Dialog.Title>
               <Dialog.Description>
                 {intl.formatMessage({
@@ -404,6 +779,7 @@ export function EnumBasicDialogContentContainer({
               </Dialog.Description>
             </Dialog.Header>
             <Button
+              testID="onboarding-btn"
               $md={
                 {
                   size: 'large',
@@ -414,7 +790,47 @@ export function EnumBasicDialogContentContainer({
             >
               {intl.formatMessage({ id: ETranslations.global_retry })}
             </Button>
-            {renderFooter()}
+            <Button
+              testID="onboarding-contact-support-btn"
+              $md={
+                {
+                  size: 'large',
+                } as any
+              }
+              onPress={handleContactSupport}
+            >
+              {intl.formatMessage({ id: ETranslations.global_contact_us })}
+            </Button>
+          </>
+        );
+      case EFirmwareAuthenticationDialogContentType.defective_firmware_detected:
+        return (
+          <>
+            <Dialog.Header>
+              <Dialog.Icon icon="CrossedLargeOutline" tone="destructive" />
+              <Dialog.Title>
+                {intl.formatMessage({
+                  id: ETranslations.hardware_defective_firmware_error_title,
+                })}
+              </Dialog.Title>
+              <Dialog.Description>
+                {intl.formatMessage({
+                  id: ETranslations.hardware_defective_firmware_error,
+                })}
+              </Dialog.Description>
+            </Dialog.Header>
+            <Button
+              testID="onboarding-btn"
+              $md={
+                {
+                  size: 'large',
+                } as any
+              }
+              variant="primary"
+              onPress={handleContactSupport}
+            >
+              {intl.formatMessage({ id: ETranslations.global_contact_us })}
+            </Button>
           </>
         );
       default:
@@ -423,11 +839,9 @@ export function EnumBasicDialogContentContainer({
             <Dialog.Header>
               <Dialog.Icon tone="warning" icon="ErrorOutline" />
               <Dialog.Title>
-                {errorObj.message ||
-                  intl.formatMessage({
-                    id: ETranslations.global_unknown_error,
-                  })}
-                ({errorObj.code || 'unknown'})
+                {intl.formatMessage({
+                  id: ETranslations.send_verification_failure,
+                })}
               </Dialog.Title>
               <Dialog.Description>
                 {intl.formatMessage({
@@ -436,6 +850,7 @@ export function EnumBasicDialogContentContainer({
               </Dialog.Description>
             </Dialog.Header>
             <Button
+              testID="onboarding-btn"
               $md={
                 {
                   size: 'large',
@@ -446,42 +861,79 @@ export function EnumBasicDialogContentContainer({
             >
               {intl.formatMessage({ id: ETranslations.global_retry })}
             </Button>
-            {renderFooter()}
+            <Button
+              testID="onboarding-contact-support-btn"
+              $md={
+                {
+                  size: 'large',
+                } as any
+              }
+              onPress={handleContactSupport}
+            >
+              {intl.formatMessage({ id: ETranslations.global_contact_us })}
+            </Button>
           </>
         );
     }
   }, [
     contentType,
-    errorObj.code,
-    errorObj.message,
     intl,
+    useNewProcess,
+    certificateResult,
+    versionCompareResult,
     onActionPress,
-    onContinuePress,
-    renderFooter,
+    handleContactSupport,
   ]);
-  return <YStack>{content}</YStack>;
+  return (
+    <YStack>
+      {content}
+      {canDevSkip && onDevSkipVerificationPress ? (
+        <Button
+          testID="onboarding-dev-skip-verification-btn"
+          onPress={onDevSkipVerificationPress}
+        >
+          Skip it And Create Wallet(Only in Dev)
+        </Button>
+      ) : null}
+    </YStack>
+  );
 }
 
 export function FirmwareAuthenticationDialogContent({
   onContinue,
+  onDevSkipVerificationPress,
   device,
   skipDeviceCancel,
+  useNewProcess,
 }: {
   onContinue: (params: { checked: boolean }) => void;
+  onDevSkipVerificationPress?: () => void;
   device: SearchDevice | IDBDevice;
   skipDeviceCancel?: boolean;
+  useNewProcess?: boolean;
 }) {
-  const { result, reset, verify, contentType, setContentType, errorObj } =
-    useFirmwareVerifyBase({
-      device,
-      skipDeviceCancel,
-    });
+  const dialogInstance = useDialogInstance();
+  const {
+    result,
+    reset,
+    verify,
+    contentType,
+    setContentType,
+    errorObj,
+    versionCompareResult,
+  } = useFirmwareVerifyBase({
+    device,
+    skipDeviceCancel,
+    useNewProcess,
+  });
 
-  const requestsUrl = useHelpLink({ path: 'requests/new' });
-
-  const handleContinuePress = useCallback(() => {
-    onContinue({ checked: false });
-  }, [onContinue]);
+  useAutoClose(
+    () => onContinue({ checked: true }),
+    !useNewProcess &&
+      contentType ===
+        EFirmwareAuthenticationDialogContentType.verification_successful &&
+      result === 'official',
+  );
 
   const content = useMemo(() => {
     const propsMap: Record<
@@ -498,7 +950,8 @@ export function FirmwareAuthenticationDialogContent({
       },
       unofficial: {
         onPress: async () => {
-          await Linking.openURL(requestsUrl);
+          await dialogInstance.close();
+          await showIntercom();
         },
       },
       error: {
@@ -512,70 +965,173 @@ export function FirmwareAuthenticationDialogContent({
 
     return (
       <EnumBasicDialogContentContainer
+        useNewProcess={useNewProcess}
         errorObj={errorObj}
         contentType={contentType}
         onActionPress={propsMap[result].onPress}
-        onContinuePress={handleContinuePress}
+        onDevSkipVerificationPress={() => {
+          onDevSkipVerificationPress?.();
+          onContinue({ checked: false });
+        }}
+        certificateResult={result}
+        versionCompareResult={versionCompareResult}
       />
     );
   }, [
-    result,
+    useNewProcess,
     errorObj,
     contentType,
-    handleContinuePress,
+    result,
+    versionCompareResult,
     onContinue,
-    requestsUrl,
+    onDevSkipVerificationPress,
     reset,
     setContentType,
     verify,
+    dialogInstance,
   ]);
 
-  return <Stack gap="$5">{content}</Stack>;
+  return (
+    <HeightTransition initialHeight={0}>
+      <Stack gap="$5">{content}</Stack>
+    </HeightTransition>
+  );
 }
 
+export type IFirmwareVerifyDialogHost = Pick<typeof Dialog, 'show'>;
+
 export function useFirmwareVerifyDialog() {
+  const [isLoading, setIsLoading] = useState(false);
+  // OK-59934: the check plays as the stage's authenticity steps instead
+  // of this dialog — every caller inherits it here.
+  const { runDeviceStageFirmwareVerify } = useDeviceStageFirmwareVerify();
   const showFirmwareVerifyDialog = useCallback(
     async ({
       device,
+      features,
+      onVerified,
       onContinue,
+      onDevSkipVerificationPress,
+      onClose,
+      dialogHost = Dialog,
     }: {
       device: SearchDevice | IDBDevice;
+      features: IOneKeyDeviceFeatures | undefined;
       onContinue: (params: { checked: boolean }) => Promise<void> | void;
+      onClose: () => Promise<void> | void;
+      onVerified?: (params: { checked: boolean }) => Promise<void> | void;
+      onDevSkipVerificationPress?: () => void;
+      // A page-owned dialog host (useInPageDialog) renders this dialog into the
+      // page's own portal instead of the global full-window overlay. On iOS the
+      // global overlay stacks children by render order only, so a retry loop
+      // that re-mounts this dialog while the hardware checking Sheet is still
+      // exiting can strand a backdrop above it that swallows every tap.
+      dialogHost?: IFirmwareVerifyDialogHost;
     }) => {
-      const firmwareAuthenticationDialog = Dialog.show({
-        tone: 'success',
-        icon: 'DocumentSearch2Outline',
-        title: ' ',
-        description: ' ',
-        dismissOnOverlayPress: false,
-        showFooter: false,
-        renderContent: (
-          <FirmwareAuthenticationDialogContent
-            device={device}
-            onContinue={async ({ checked }) => {
-              await firmwareAuthenticationDialog.close();
-              await onContinue({ checked });
-            }}
-            {...{
-              skipDeviceCancel: true, // FirmwareAuthenticationDialogContent
-            }}
-          />
-        ),
-        async onClose() {
-          if (device.connectId) {
-            await backgroundApiProxy.serviceHardwareUI.closeHardwareUiStateDialog(
+      if (!deviceUtils.isFirmwareVerifySupported(device.deviceType)) {
+        await onContinue({ checked: false });
+        return;
+      }
+
+      let hasHandledClose = false;
+      const onCloseFn = async (extra?: { flag?: string }) => {
+        if (hasHandledClose) {
+          return;
+        }
+        hasHandledClose = true;
+        await onClose?.();
+        setIsLoading(false);
+        if (device.connectId) {
+          await backgroundApiProxy.serviceHardwareUI.closeHardwareUiStateDialog(
+            {
+              connectId: device.connectId,
+              skipDeviceCancel:
+                extra?.flag === FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG,
+              deviceType: device.deviceType,
+            },
+          );
+        }
+      };
+
+      // OK-59934: the stage replaced this dialog. The dialog itself is
+      // kept (not deleted) until the integration is proven on real
+      // devices — isLegacyHardwareUiActive() is the single step back.
+      if (isLegacyHardwareUiActive()) {
+        setIsLoading(true);
+        let shouldUseNewAuthenticateVersion = false;
+        try {
+          console.log('====> features: ', features);
+          // use old features to quick check if need new version
+          shouldUseNewAuthenticateVersion =
+            await backgroundApiProxy.serviceHardware.shouldAuthenticateFirmwareByHash(
               {
-                connectId: device.connectId,
-                skipDeviceCancel: true, // FirmwareAuthenticationDialogContent onClose
+                features,
               },
             );
-          }
-        },
-      });
+          console.log(
+            'shouldUseNewAuthenticateVersion: ====>>>: ',
+            shouldUseNewAuthenticateVersion,
+          );
+        } catch (error) {
+          await onCloseFn({ flag: FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG });
+          throw error;
+        } finally {
+          // await backgroundApiProxy.serviceApp.hideDialogLoading();
+        }
+        const firmwareAuthenticationDialog = dialogHost.show({
+          tone: 'success',
+          icon: 'DocumentSearch2Outline',
+          title: ' ',
+          description: ' ',
+          dismissOnOverlayPress: false,
+          showFooter: false,
+          renderContent: (
+            <FirmwareAuthenticationDialogContent
+              skipDeviceCancel
+              device={device}
+              onContinue={async ({ checked }) => {
+                await onVerified?.({ checked });
+                await firmwareAuthenticationDialog.close({
+                  flag: FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG,
+                });
+                await onContinue({ checked });
+              }}
+              onDevSkipVerificationPress={onDevSkipVerificationPress || noop}
+              useNewProcess={shouldUseNewAuthenticateVersion}
+            />
+          ),
+          onClose: onCloseFn,
+        });
+        return;
+      }
+
+      setIsLoading(true);
+      try {
+        const result = await runDeviceStageFirmwareVerify({
+          device,
+          features,
+          skipDeviceCancel: true,
+        });
+        if (result.closed) {
+          // The run ended with no verdict: either an abort code that must
+          // not cancel the device, or a dismissal the stage already
+          // answered with its own cancel. Either way, do not cancel twice.
+          await onCloseFn({ flag: FIRMWARE_VERIFY_SKIP_DEVICE_CANCEL_FLAG });
+          return;
+        }
+        if (!result.checked) {
+          onDevSkipVerificationPress?.();
+        }
+        await onVerified?.({ checked: result.checked });
+        await onContinue({ checked: result.checked });
+      } finally {
+        setIsLoading(false);
+      }
     },
-    [],
+    [runDeviceStageFirmwareVerify],
   );
   return {
     showFirmwareVerifyDialog,
+    isLoading,
   };
 }

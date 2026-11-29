@@ -23,6 +23,7 @@ function generateSemanticColors<
   primitiveColorName: keyof IPrimitiveColors[T],
   semanticKey: E,
   theme: T,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   count: F,
 ) {
   const colors = primitiveColors[theme];
@@ -51,7 +52,7 @@ function generateSemanticColorsWithDefaultCount<
   return generateSemanticColors(primitiveColorName, semanticKey, theme, 13);
 }
 
-/* 
+/*
   Light color theme
 */
 export const brand = generateSemanticColorsWithDefaultCount(
@@ -108,7 +109,67 @@ export const pink = generateSemanticColorsWithDefaultCount(
   'light',
 );
 
-/* 
+export const red = generateSemanticColorsWithDefaultCount(
+  'redA',
+  'red',
+  'light',
+);
+
+export const orange = generateSemanticColorsWithDefaultCount(
+  'orangeA',
+  'orange',
+  'light',
+);
+
+export const teal = generateSemanticColorsWithDefaultCount(
+  'tealA',
+  'teal',
+  'light',
+);
+
+export const blue = generateSemanticColorsWithDefaultCount(
+  'blueA',
+  'blue',
+  'light',
+);
+
+export const green = generateSemanticColorsWithDefaultCount(
+  'greenA',
+  'green',
+  'light',
+);
+
+export const cyan = generateSemanticColorsWithDefaultCount(
+  'cyanA',
+  'cyan',
+  'light',
+);
+
+export const amber = generateSemanticColorsWithDefaultCount(
+  'amberA',
+  'amber',
+  'light',
+);
+
+export const yellow = generateSemanticColorsWithDefaultCount(
+  'yellowA',
+  'yellow',
+  'light',
+);
+
+export const lime = generateSemanticColorsWithDefaultCount(
+  'limeA',
+  'lime',
+  'light',
+);
+
+export const jade = generateSemanticColorsWithDefaultCount(
+  'jadeA',
+  'jade',
+  'light',
+);
+
+/*
   Dark color theme
 */
 export const brandDark = generateSemanticColorsWithDefaultCount(
@@ -162,5 +223,65 @@ export const purpleDark = generateSemanticColorsWithDefaultCount(
 export const pinkDark = generateSemanticColorsWithDefaultCount(
   'pinkDarkA',
   'pink',
+  'dark',
+);
+
+export const redDark = generateSemanticColorsWithDefaultCount(
+  'redDarkA',
+  'red',
+  'dark',
+);
+
+export const orangeDark = generateSemanticColorsWithDefaultCount(
+  'orangeDarkA',
+  'orange',
+  'dark',
+);
+
+export const tealDark = generateSemanticColorsWithDefaultCount(
+  'tealDarkA',
+  'teal',
+  'dark',
+);
+
+export const blueDark = generateSemanticColorsWithDefaultCount(
+  'blueDarkA',
+  'blue',
+  'dark',
+);
+
+export const greenDark = generateSemanticColorsWithDefaultCount(
+  'greenDarkA',
+  'green',
+  'dark',
+);
+
+export const cyanDark = generateSemanticColorsWithDefaultCount(
+  'cyanDarkA',
+  'cyan',
+  'dark',
+);
+
+export const amberDark = generateSemanticColorsWithDefaultCount(
+  'amberDarkA',
+  'amber',
+  'dark',
+);
+
+export const yellowDark = generateSemanticColorsWithDefaultCount(
+  'yellowDarkA',
+  'yellow',
+  'dark',
+);
+
+export const limeDark = generateSemanticColorsWithDefaultCount(
+  'limeDarkA',
+  'lime',
+  'dark',
+);
+
+export const jadeDark = generateSemanticColorsWithDefaultCount(
+  'jadeDarkA',
+  'jade',
   'dark',
 );

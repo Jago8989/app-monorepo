@@ -3,17 +3,20 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
 
-import { Page, useForm } from '@onekeyhq/components';
+import { Page } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useDappApproveAction from '@onekeyhq/kit/src/hooks/useDappApproveAction';
 import useDappQuery from '@onekeyhq/kit/src/hooks/useDappQuery';
 import { usePromiseResult } from '@onekeyhq/kit/src/hooks/usePromiseResult';
-import { useSendConfirm } from '@onekeyhq/kit/src/hooks/useSendConfirm';
+import { useSignatureConfirm } from '@onekeyhq/kit/src/hooks/useSignatureConfirm';
 import DappOpenModalPage from '@onekeyhq/kit/src/views/DAppConnection/pages/DappOpenModalPage';
 import type { ITransferInfo } from '@onekeyhq/kit-bg/src/vaults/types';
 import { OneKeyError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import { EDAppModalPageStatus } from '@onekeyhq/shared/types/dappConnection';
+import { ELightningUnit } from '@onekeyhq/shared/types/lightning';
 
 import { DAppAccountListStandAloneItem } from '../../../DAppConnection/components/DAppAccountList';
 import {
@@ -38,8 +41,10 @@ function WeblnSendPaymentModal() {
     closeWindowAfterResolved: true,
   });
 
+  const [lnUnit, setLnUnit] = useState<ELightningUnit>(ELightningUnit.SATS);
+
   const [isLoading, setIsLoading] = useState(false);
-  const sendConfirm = useSendConfirm({ accountId, networkId });
+  const signatureConfirm = useSignatureConfirm({ accountId, networkId });
 
   const {
     showContinueOperate,
@@ -96,6 +101,11 @@ function WeblnSendPaymentModal() {
   const onConfirm = useCallback(
     async (close?: (extra?: { flag?: string }) => void) => {
       if (isLoading) return;
+      const isValid = await useFormReturn.trigger();
+      if (!isValid) {
+        return;
+      }
+
       setIsLoading(true);
 
       const formValue = useFormReturn.getValues();
@@ -106,14 +116,17 @@ function WeblnSendPaymentModal() {
           networkId,
           from: '',
           to: paymentRequest,
-          amount: formValue.amount,
+          amount:
+            lnUnit === ELightningUnit.BTC
+              ? chainValueUtils.convertBtcToSats(formValue.amount ?? 0)
+              : (formValue.amount ?? 0),
         };
         const transfersInfo: ITransferInfo[] = [
           {
             ...transferInfo,
           },
         ];
-        await sendConfirm.normalizeSendConfirm({
+        await signatureConfirm.normalizeTxConfirm({
           transfersInfo,
           sameModal: true,
           onSuccess: () => {
@@ -144,13 +157,14 @@ function WeblnSendPaymentModal() {
       }
     },
     [
+      isLoading,
+      useFormReturn,
       accountId,
       networkId,
-      isLoading,
-      dappApprove,
-      useFormReturn,
-      sendConfirm,
       paymentRequest,
+      lnUnit,
+      signatureConfirm,
+      dappApprove,
       paymentHash,
     ],
   );
@@ -178,6 +192,8 @@ function WeblnSendPaymentModal() {
               amountReadOnly={amount.toNumber() !== 0}
               commentAllowedLength={Number.MAX_SAFE_INTEGER}
               commentReadOnly
+              lnUnit={lnUnit}
+              setLnUnit={setLnUnit}
             />
           </DAppRequestLayout>
         </Page.Body>

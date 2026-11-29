@@ -3,10 +3,7 @@ import { useCallback, useState } from 'react';
 import { Button, Stack } from '@onekeyhq/components';
 import { AccountSelectorProviderMirror } from '@onekeyhq/kit/src/components/AccountSelector';
 import { useActiveAccount } from '@onekeyhq/kit/src/states/jotai/contexts/accountSelector';
-import {
-  useAllTokenListAtom,
-  useAllTokenListMapAtom,
-} from '@onekeyhq/kit/src/states/jotai/contexts/tokenList';
+import { useHomeTokenListSnapshot } from '@onekeyhq/kit/src/states/jotai/contexts/tokenList/cells';
 import { HomeTokenListProviderMirror } from '@onekeyhq/kit/src/views/Home/components/HomeTokenListProvider/HomeTokenListProviderMirror';
 import { ScanQrCode } from '@onekeyhq/kit/src/views/ScanQrCode/components';
 import useScanQrCode from '@onekeyhq/kit/src/views/ScanQrCode/hooks/useScanQrCode';
@@ -40,11 +37,14 @@ const ScanQRCodeGallery = () => {
   const {
     activeAccount: { account },
   } = useActiveAccount({ num: 0 });
-  const [allTokens] = useAllTokenListAtom();
-  const [map] = useAllTokenListMapAtom();
+  const {
+    tokens: allTokens,
+    keys: allTokensKeys,
+    map,
+  } = useHomeTokenListSnapshot();
   const openScanQrCodeModal = useCallback(
     async (values: {
-      autoHandleResult: boolean;
+      autoExecuteParsedAction: boolean;
       qrWalletScene?: boolean;
       showProTutorial?: boolean;
     }) => {
@@ -54,29 +54,30 @@ const ScanQRCodeGallery = () => {
           ...values,
           account,
           tokens: {
-            data: allTokens.tokens,
-            keys: allTokens.keys,
+            data: allTokens,
+            keys: allTokensKeys,
             map,
           },
         });
         console.log(result);
-      } catch (e) {
+      } catch (_e) {
         console.log('用户取消扫描');
       }
     },
-    [scanQrCode, account, allTokens, map],
+    [scanQrCode, account, allTokens, allTokensKeys, map],
   );
   return (
     <Layout
-      description=".."
-      suggestions={['...']}
-      boundaryConditions={['...']}
+      getFilePath={() => __CURRENT_FILE_PATH__}
+      componentName="ScanQrCode"
       elements={[
         {
           title: '命令式弹出 Modal(自动处理)',
           element: (
             <Button
-              onPress={() => openScanQrCodeModal({ autoHandleResult: true })}
+              onPress={() =>
+                openScanQrCodeModal({ autoExecuteParsedAction: true })
+              }
             >
               打开
             </Button>
@@ -89,7 +90,7 @@ const ScanQRCodeGallery = () => {
             <Button
               onPress={() =>
                 openScanQrCodeModal({
-                  autoHandleResult: false,
+                  autoExecuteParsedAction: false,
                   qrWalletScene: true,
                   showProTutorial: false,
                 })
@@ -106,7 +107,7 @@ const ScanQRCodeGallery = () => {
             <Button
               onPress={() =>
                 openScanQrCodeModal({
-                  autoHandleResult: false,
+                  autoExecuteParsedAction: false,
                   qrWalletScene: true,
                   showProTutorial: true,
                 })

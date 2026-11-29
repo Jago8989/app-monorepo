@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 
 import { Button, SizableText, YStack } from '@onekeyhq/components';
 import type { IPageNavigationProp } from '@onekeyhq/components/src/layouts/Navigation';
-import { useToOnBoardingPage } from '@onekeyhq/kit/src/views/Onboarding/pages';
+import { useToOnBoardingPage } from '@onekeyhq/kit/src/views/Onboarding/hooks/useToOnBoardingPage';
 import type { ITabDeveloperParamList } from '@onekeyhq/shared/src/routes';
 import {
   EModalRoutes,
@@ -12,16 +12,12 @@ import {
 import { EAccountSelectorSceneName } from '@onekeyhq/shared/types';
 
 import backgroundApiProxy from '../../../background/instance/backgroundApiProxy';
-import {
-  AccountSelectorProviderMirror,
-  AccountSelectorTriggerLegacy,
-} from '../../../components/AccountSelector';
+import { AccountSelectorProviderMirror } from '../../../components/AccountSelector';
 import useAppNavigation from '../../../hooks/useAppNavigation';
 
 function HomeAccountSelectorInfoDemo() {
   return (
     <YStack mx="$2" my="$4">
-      <AccountSelectorTriggerLegacy num={0} />
       <Button
         onPress={() => {
           // void backgroundApiProxy.serviceHardware.showEnterPinOnDeviceDialog();
@@ -64,10 +60,6 @@ export default function DemoHomePageHeaderView() {
     });
   }, [navigation]);
 
-  const navigateFullScreenSimpleModal = useCallback(() => {
-    void toOnBoardingPage({ isFullModal: true });
-  }, [toOnBoardingPage]);
-
   const navigateOnboardingModal = useCallback(() => {
     void toOnBoardingPage();
   }, [toOnBoardingPage]);
@@ -92,9 +84,6 @@ export default function DemoHomePageHeaderView() {
         <Button onPress={onNextPageCall}>下一页</Button>
         <Button onPress={navigateTestSimpleModal}>to TestSimpleModal</Button>
         <Button onPress={navigateOnboardingModal}>Onboarding</Button>
-        <Button onPress={navigateFullScreenSimpleModal}>
-          to fullScreen Onboarding
-        </Button>
       </YStack>
     ),
     [
@@ -102,7 +91,6 @@ export default function DemoHomePageHeaderView() {
       headerHeightCall,
       onNextPageCall,
       navigateTestSimpleModal,
-      navigateFullScreenSimpleModal,
       navigateOnboardingModal,
     ],
   );

@@ -13,6 +13,7 @@ import type {
 import {
   useAccountIsAutoCreatingAtom,
   useAccountManualCreatingAtom,
+  useIndexedAccountAddressCreationStateAtom,
 } from '@onekeyhq/kit-bg/src/states/jotai/atoms';
 import type { IAccountDeriveTypes } from '@onekeyhq/kit-bg/src/vaults/types';
 import errorToastUtils from '@onekeyhq/shared/src/errors/utils/errorToastUtils';
@@ -24,6 +25,7 @@ import timerUtils from '@onekeyhq/shared/src/utils/timerUtils';
 import backgroundApiProxy from '../../background/instance/backgroundApiProxy';
 
 import { useAccountSelectorCreateAddress } from './hooks/useAccountSelectorCreateAddress';
+import { AccountSelectorTestIDs } from './testIDs';
 
 export function AccountSelectorCreateAddressButton({
   num,
@@ -34,6 +36,8 @@ export function AccountSelectorCreateAddressButton({
   buttonRender,
   onCreateDone,
   onPressLog,
+  createAllDeriveTypes,
+  createAllEnabledNetworks,
 }: {
   num: number;
   children?: React.ReactNode;
@@ -43,7 +47,7 @@ export function AccountSelectorCreateAddressButton({
     walletId: IDBWalletId | undefined;
     networkId: string | undefined;
     indexedAccountId: string | undefined;
-    deriveType: IAccountDeriveTypes;
+    deriveType: IAccountDeriveTypes | undefined;
   };
   buttonRender?: (props: IButtonProps) => React.ReactNode;
   onCreateDone?: (
@@ -56,11 +60,14 @@ export function AccountSelectorCreateAddressButton({
       | undefined,
   ) => void;
   onPressLog?: () => void;
+  createAllDeriveTypes?: boolean;
+  createAllEnabledNetworks?: boolean;
 }) {
   const intl = useIntl();
-  const { serviceAccount } = backgroundApiProxy;
   const [accountIsAutoCreating, setAccountIsAutoCreating] =
     useAccountIsAutoCreatingAtom();
+  const [indexedAccountAddressCreationState] =
+    useIndexedAccountAddressCreationStateAtom();
   const isFocused = useIsFocused();
 
   const networkId = account?.networkId;
@@ -83,24 +90,35 @@ export function AccountSelectorCreateAddressButton({
   const [accountManualCreatingAtom, setAccountManualCreatingAtom] =
     useAccountManualCreatingAtom();
 
+  const [addressCreationState] = useIndexedAccountAddressCreationStateAtom();
+
   const isLoading = useMemo(
     () =>
       (accountManualCreatingAtom.isLoading &&
         accountManualCreatingAtom.key === manualCreatingKey) ||
+      (addressCreationState &&
+        addressCreationState?.indexedAccountId === indexedAccountId &&
+        addressCreationState?.walletId === walletId) ||
       (accountIsAutoCreating &&
         accountIsAutoCreating.walletId === walletId &&
         accountIsAutoCreating.indexedAccountId === indexedAccountId &&
         accountIsAutoCreating.networkId === networkId &&
-        accountIsAutoCreating.deriveType === deriveType),
+        accountIsAutoCreating.deriveType === deriveType) ||
+      (indexedAccountAddressCreationState?.indexedAccountId ===
+        indexedAccountId &&
+        indexedAccountAddressCreationState?.walletId === walletId),
     [
       accountManualCreatingAtom.isLoading,
       accountManualCreatingAtom.key,
       manualCreatingKey,
-      accountIsAutoCreating,
-      walletId,
+      addressCreationState,
       indexedAccountId,
+      walletId,
+      accountIsAutoCreating,
       networkId,
       deriveType,
+      indexedAccountAddressCreationState?.indexedAccountId,
+      indexedAccountAddressCreationState?.walletId,
     ],
   );
 
@@ -111,7 +129,13 @@ export function AccountSelectorCreateAddressButton({
   buttonRender =
     buttonRender ||
     ((props) => (
-      <Button size="small" borderWidth={0} variant="tertiary" {...props} />
+      <Button
+        testID={AccountSelectorTestIDs.createAddressButton}
+        size="small"
+        borderWidth={0}
+        variant="tertiary"
+        {...props}
+      />
     ));
 
   const doCreate = useCallback(async () => {
@@ -119,13 +143,21 @@ export function AccountSelectorCreateAddressButton({
     if (isLoadingRef.current) {
       return;
     }
+    if (!accountRef.current?.deriveType) {
+      return;
+    }
+    const deriveType0 = accountRef.current.deriveType;
     isLoadingRef.current = true;
     setAccountManualCreatingAtom((prev) => ({
       ...prev,
       key: manualCreatingKey,
       isLoading: true,
     }));
-    setAccountIsAutoCreating(accountRef.current);
+    const accountToCreate = {
+      ...accountRef.current,
+      deriveType: deriveType0,
+    };
+    setAccountIsAutoCreating(accountToCreate);
     let resp:
       | {
           walletId: string | undefined;
@@ -134,13 +166,30 @@ export function AccountSelectorCreateAddressButton({
         }
       | undefined;
     try {
-      if (process.env.NODE_ENV !== 'production' && account?.walletId) {
-        const wallet = await serviceAccount.getWallet({
-          walletId: account?.walletId,
-        });
-        console.log({ wallet });
+      const customNetworks: {
+        networkId: string;
+        deriveType: IAccountDeriveTypes;
+      }[] = [];
+
+      if (createAllEnabledNetworks) {
+        const { buildAllEnabledNetworkCustomNetworks } =
+          await import('./buildAllEnabledNetworkCustomNetworks');
+        customNetworks.push(
+          ...(await buildAllEnabledNetworkCustomNetworks({
+            walletId: accountToCreate.walletId,
+            networkId: accountToCreate.networkId,
+            indexedAccountId: accountToCreate.indexedAccountId,
+          })),
+        );
       }
-      resp = await createAddress({ num, selectAfterCreate, account });
+
+      resp = await createAddress({
+        num,
+        selectAfterCreate,
+        account: accountToCreate,
+        createAllDeriveTypes,
+        customNetworks,
+      });
       defaultLogger.account.accountCreatePerf.createAddressRunFinished();
       await timerUtils.wait(300);
     } finally {
@@ -153,14 +202,14 @@ export function AccountSelectorCreateAddressButton({
       onCreateDone?.(resp);
     }
   }, [
-    account,
-    createAddress,
+    setAccountManualCreatingAtom,
+    setAccountIsAutoCreating,
     manualCreatingKey,
+    createAllEnabledNetworks,
+    createAddress,
     num,
     selectAfterCreate,
-    serviceAccount,
-    setAccountIsAutoCreating,
-    setAccountManualCreatingAtom,
+    createAllDeriveTypes,
     onCreateDone,
   ]);
 
@@ -169,7 +218,7 @@ export function AccountSelectorCreateAddressButton({
       isFocused: boolean;
       walletId: string | undefined;
       networkId: string | undefined;
-      deriveType: IAccountDeriveTypes;
+      deriveType: IAccountDeriveTypes | undefined;
       autoCreateAddress: boolean | undefined;
     }) => {
       if (
@@ -226,6 +275,7 @@ export function AccountSelectorCreateAddressButton({
   }, [doCreate, onPressLog]);
 
   return buttonRender({
+    testID: 'account-selector-create-address-btn',
     loading: isLoading,
     onPress,
     children:

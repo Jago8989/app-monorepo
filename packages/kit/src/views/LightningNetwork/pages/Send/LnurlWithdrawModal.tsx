@@ -4,7 +4,8 @@ import { useRoute } from '@react-navigation/core';
 import BigNumber from 'bignumber.js';
 import { useIntl } from 'react-intl';
 
-import { Page, Toast, useForm } from '@onekeyhq/components';
+import { Page, Toast } from '@onekeyhq/components';
+import { useForm } from '@onekeyhq/components/src/hooks/useForm';
 import backgroundApiProxy from '@onekeyhq/kit/src/background/instance/backgroundApiProxy';
 import useDappApproveAction from '@onekeyhq/kit/src/hooks/useDappApproveAction';
 import useDappQuery from '@onekeyhq/kit/src/hooks/useDappQuery';
@@ -12,14 +13,16 @@ import DappOpenModalPage from '@onekeyhq/kit/src/views/DAppConnection/pages/Dapp
 import { OneKeyError } from '@onekeyhq/shared/src/errors';
 import { ETranslations } from '@onekeyhq/shared/src/locale';
 import type {
-  EModalSendRoutes,
-  IModalSendParamList,
+  EModalSignatureConfirmRoutes,
+  IModalSignatureConfirmParamList,
 } from '@onekeyhq/shared/src/routes';
+import chainValueUtils from '@onekeyhq/shared/src/utils/chainValueUtils';
 import { EDAppModalPageStatus } from '@onekeyhq/shared/types/dappConnection';
+import { ELightningUnit } from '@onekeyhq/shared/types/lightning';
 
 import {
   DAppAccountListStandAloneItem,
-  DAppAccountListStandAloneItemForHomeScene,
+  DAppAccountListStandAloneItemReadonly,
 } from '../../../DAppConnection/components/DAppAccountList';
 import {
   DAppRequestFooter,
@@ -34,12 +37,19 @@ import type { RouteProp } from '@react-navigation/core';
 function LnurlWithdrawModal() {
   const intl = useIntl();
   const route =
-    useRoute<RouteProp<IModalSendParamList, EModalSendRoutes.LnurlWithdraw>>();
+    useRoute<
+      RouteProp<
+        IModalSignatureConfirmParamList,
+        EModalSignatureConfirmRoutes.LnurlWithdraw
+      >
+    >();
 
   const routeParams = route.params;
   const { isSendFlow } = routeParams;
   const dAppQuery =
-    useDappQuery<IModalSendParamList[EModalSendRoutes.LnurlWithdraw]>();
+    useDappQuery<
+      IModalSignatureConfirmParamList[EModalSignatureConfirmRoutes.LnurlWithdraw]
+    >();
   const { $sourceInfo } = dAppQuery;
   const { accountId, networkId, lnurlDetails } = isSendFlow
     ? routeParams
@@ -80,21 +90,32 @@ function LnurlWithdrawModal() {
     },
   });
 
+  const [lnUnit, setLnUnit] = useState<ELightningUnit>(ELightningUnit.SATS);
+
   const onConfirm = useCallback(
     async (close?: (extra?: { flag?: string }) => void) => {
       if (!lnurlDetails) return;
       if (isLoading) return;
+      const isValid = await useFormReturn.trigger();
+      if (!isValid) {
+        return;
+      }
       setIsLoading(true);
 
       const { serviceLightning } = backgroundApiProxy;
       const formValue = useFormReturn.getValues();
 
-      const amount = new BigNumber(formValue.amount).times(1000).toNumber(); // convert to millisatoshis
+      const amountSats =
+        lnUnit === ELightningUnit.BTC
+          ? chainValueUtils.convertBtcToSats(formValue.amount ?? 0)
+          : (formValue.amount ?? 0);
+
+      const amount = new BigNumber(amountSats).toNumber();
       try {
         const invoice = await serviceLightning.createInvoice({
           networkId,
           accountId,
-          amount: new BigNumber(amount).toString(),
+          amount: new BigNumber(amount).toFixed(),
           description: lnurlDetails.defaultDescription,
         });
         const { callback, k1 } = lnurlDetails;
@@ -135,13 +156,14 @@ function LnurlWithdrawModal() {
       }
     },
     [
-      useFormReturn,
-      isLoading,
       lnurlDetails,
+      isLoading,
+      useFormReturn,
+      lnUnit,
       networkId,
       accountId,
-      dappApprove,
       isSendFlow,
+      dappApprove,
     ],
   );
 
@@ -159,7 +181,10 @@ function LnurlWithdrawModal() {
             urlSecurityInfo={urlSecurityInfo}
           >
             {isSendFlow ? (
-              <DAppAccountListStandAloneItemForHomeScene />
+              <DAppAccountListStandAloneItemReadonly
+                accountId={accountId}
+                networkId={networkId}
+              />
             ) : (
               <DAppAccountListStandAloneItem readonly />
             )}
@@ -172,6 +197,8 @@ function LnurlWithdrawModal() {
               minimumAmount={amountMin}
               maximumAmount={amountMax}
               memo={lnurlDetails.defaultDescription}
+              lnUnit={lnUnit}
+              setLnUnit={setLnUnit}
             />
           </DAppRequestLayout>
         </Page.Body>

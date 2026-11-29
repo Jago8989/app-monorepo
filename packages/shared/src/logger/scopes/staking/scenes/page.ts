@@ -4,18 +4,47 @@ import { BaseScene } from '../../../base/baseScene';
 import { LogToLocal, LogToServer } from '../../../base/decorators';
 
 export class PageScene extends BaseScene {
+  // OK-59196: first-trade risk disclaimer tracking
+  @LogToServer()
+  @LogToLocal()
+  public earnRiskDisclaimerAgree({
+    stakingProtocol,
+    tokenSymbol,
+    networkId,
+  }: {
+    stakingProtocol: string;
+    tokenSymbol: string;
+    networkId?: string;
+  }) {
+    return { stakingProtocol, tokenSymbol, networkId };
+  }
+
+  @LogToServer()
+  @LogToLocal()
+  public earnRiskDisclaimerReject({
+    stakingProtocol,
+    tokenSymbol,
+    networkId,
+  }: {
+    stakingProtocol: string;
+    tokenSymbol: string;
+    networkId?: string;
+  }) {
+    return { stakingProtocol, tokenSymbol, networkId };
+  }
+
   @LogToServer()
   @LogToLocal()
   public staking({
     token,
     stakingProtocol,
   }: {
-    token: IToken;
+    token?: IToken;
     stakingProtocol: string;
   }) {
     return {
-      tokenSymbol: token.symbol,
-      tokenAddress: token.address,
+      tokenSymbol: token?.symbol,
+      tokenAddress: token?.address,
       stakingProtocol,
     };
   }
@@ -26,12 +55,12 @@ export class PageScene extends BaseScene {
     token,
     stakingProtocol,
   }: {
-    token: IToken;
+    token?: IToken;
     stakingProtocol: string;
   }) {
     return {
-      tokenSymbol: token.symbol,
-      tokenAddress: token.address,
+      tokenSymbol: token?.symbol,
+      tokenAddress: token?.address,
       stakingProtocol,
     };
   }
@@ -40,6 +69,15 @@ export class PageScene extends BaseScene {
   @LogToLocal()
   public enterEarn() {
     return {};
+  }
+
+  @LogToServer()
+  @LogToLocal()
+  public earnModeSwitch(params: {
+    mode: 'earn' | 'borrow';
+    switchType: 'default' | 'tap' | 'swipe';
+  }) {
+    return params;
   }
 
   @LogToServer()
@@ -62,6 +100,13 @@ export class PageScene extends BaseScene {
     return {
       network,
       stakeProvider,
+    };
+  }
+
+  @LogToLocal()
+  public permitSignError({ error }: { error: string }) {
+    return {
+      error,
     };
   }
 }

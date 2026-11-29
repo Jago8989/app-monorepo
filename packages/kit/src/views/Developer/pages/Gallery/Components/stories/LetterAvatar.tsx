@@ -9,9 +9,8 @@ import { Layout } from './utils/Layout';
 
 const LetterAvatarGallery = () => (
   <Layout
-    description=""
-    suggestions={['']}
-    boundaryConditions={['']}
+    getFilePath={() => __CURRENT_FILE_PATH__}
+    componentName="LetterAvatar"
     elements={[
       {
         title: 'Default',

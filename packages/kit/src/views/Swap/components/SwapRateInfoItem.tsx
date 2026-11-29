@@ -3,13 +3,17 @@ import { useCallback, useMemo, useState } from 'react';
 import BigNumber from 'bignumber.js';
 
 import { SizableText, XStack } from '@onekeyhq/components';
+import type { INumberFormatProps } from '@onekeyhq/shared/src/utils/numberUtils';
 import { numberFormat } from '@onekeyhq/shared/src/utils/numberUtils';
 import type { ISwapToken } from '@onekeyhq/shared/types/swap/types';
 
+const formatter: INumberFormatProps = {
+  formatter: 'balance',
+};
 interface ISwapRateInfoItemProps {
-  rate: string;
-  fromToken: ISwapToken;
-  toToken: ISwapToken;
+  rate?: string;
+  fromToken?: ISwapToken;
+  toToken?: ISwapToken;
 }
 const SwapRateInfoItem = ({
   rate,
@@ -21,33 +25,35 @@ const SwapRateInfoItem = ({
     setRateSwitch((prev) => !prev);
   }, []);
 
+  const rateBN = useMemo(() => new BigNumber(rate ?? ''), [rate]);
+  const isValidRate = rateBN.isFinite() && rateBN.gt(0);
   const rateContent = useMemo(() => {
-    const rateBN = new BigNumber(rate ?? 0);
+    if (!isValidRate) {
+      return '--';
+    }
     const exchangeRate = new BigNumber(1).div(rateBN);
     const formatRate = numberFormat(
       rateSwitch ? exchangeRate.toFixed() : rateBN.toFixed(),
-      {
-        formatter: 'balance',
-      },
+      formatter,
     );
     if (rateSwitch) {
-      return `1 ${toToken.symbol.toUpperCase()} = ${
-        formatRate as string
-      } ${fromToken.symbol.toUpperCase()}`;
+      return `1 ${toToken?.symbol ?? ''} = ${formatRate} ${
+        fromToken?.symbol ?? ''
+      }`;
     }
-    return `1 ${fromToken.symbol.toUpperCase()} = ${
-      formatRate as string
-    } ${toToken.symbol.toUpperCase()}`;
-  }, [fromToken, rate, rateSwitch, toToken]);
+    return `1 ${fromToken?.symbol ?? ''} = ${formatRate} ${
+      toToken?.symbol ?? ''
+    }`;
+  }, [fromToken, isValidRate, rateBN, rateSwitch, toToken]);
 
   return (
     <XStack
       alignItems="center"
       gap="$2"
-      cursor="pointer"
-      onPress={handleExchangeRate}
+      cursor={isValidRate ? 'pointer' : 'default'}
+      onPress={isValidRate ? handleExchangeRate : undefined}
     >
-      <SizableText color="$textSubdued" size={14}>
+      <SizableText color="$textSubdued" size="$bodyMd">
         {rateContent}
       </SizableText>
     </XStack>
